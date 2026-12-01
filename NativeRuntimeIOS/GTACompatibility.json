@@ -1,0 +1,37 @@
+{
+  "schema": 2,
+  "validated_base": {
+    "bundle_id": "com.rockstargames.gta3sa",
+    "short_version": "2.2.21",
+    "build": "2025.0311.1526",
+    "executable": "gtasa",
+    "architecture": "arm64",
+    "minimum_ios": "13.0",
+    "sha256": "6b91787eb204849a47bbbec5c04b6ebdf02668fb3a856c6b1c70391761323417"
+  },
+  "zona_apple": {
+    "bundle_id": "com.zonaiple.game",
+    "runtime_mode": "gta-ios-host-injection-v2",
+    "server": "144.225.189.4:7778",
+    "api": "https://zonaapple.zonastudio.space",
+    "samp_protocol": "0.3.7-R4"
+  },
+  "capabilities": {
+    "mach_o_host_injection": true,
+    "data_manifest_download": true,
+    "sha256_validation": true,
+    "raknet_transport": true,
+    "samp_auth_key": true,
+    "samp_client_join": true,
+    "samp_init_game_detection": true,
+    "gta_aslr_detection": true,
+    "gta_gameplay_hooks": true,
+    "player_vehicle_world_sync": false,
+    "filesystem_path_redirect": true,
+    "samp_data_override": true,
+    "remote_ped_spawn": true,
+    "remote_ped_destroy": true,
+    "remote_onfoot_sync": true,
+    "local_spawn_bridge": true
+  }
+}

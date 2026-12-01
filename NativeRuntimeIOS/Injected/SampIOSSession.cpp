@@ -1,0 +1,1164 @@
+#include "SampIOSSession.h"
+
+#include <atomic>
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "RakClient.h"
+#include "BitStream.h"
+#include "PacketEnumerations.h"
+#include "StringCompressor.h"
+
+#if defined(__APPLE__)
+#include <dispatch/dispatch.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <pthread.h>
+#include "GTAIOSMappedEngine.h"
+#endif
+
+void gen_auth_key(char buf[260], char* auth_in);
+
+namespace zonaapple {
+namespace {
+constexpr int kRpcClientJoin = 25;
+constexpr int kRpcServerCommand = 50;
+constexpr int kRpcSpawn = 52;
+constexpr int kRpcDialogBox = 61;
+constexpr int kRpcDialogResponse = 62;
+constexpr int kRpcClientMessage = 93;
+constexpr int kRpcChat = 101;
+constexpr int kRpcRequestClass = 128;
+constexpr int kRpcRequestSpawn = 129;
+constexpr int kRpcServerJoin = 137;
+constexpr int kRpcServerQuit = 138;
+constexpr int kRpcInitGame = 139;
+constexpr int kRpcWorldPlayerAdd = 32;
+constexpr int kRpcWorldPlayerDeath = 166;
+constexpr int kRpcWorldPlayerRemove = 163;
+constexpr int kRpcSetPlayerSkin = 153;
+constexpr int kRpcSetPlayerPos = 12;
+constexpr int kRpcSetPlayerFacingAngle = 19;
+constexpr int kRpcSetSpawnInfo = 68;
+constexpr int kRpcSetArmedWeapon = 67;
+constexpr int kSampNetVersion = 4057;
+constexpr const char* kAuthBS = "15121F6F18550C00AC4B4F8A167D0379BB0ACA99043";
+constexpr const char* kClientVersion = "0.3.7-R4";
+constexpr float kPi = 3.14159265358979323846f;
+constexpr uint16_t kInvalidPlayerId = 0xFFFF;
+
+static std::atomic<void*> gActiveImpl{nullptr};
+
+#pragma pack(push, 1)
+struct SpawnInfoNet {
+    uint8_t team = 0;
+    int32_t skin = 0;
+    uint8_t unknown = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float rotationDegrees = 0.0f;
+    int32_t weapons[3]{};
+    int32_t ammo[3]{};
+};
+
+struct OnFootSyncRaw {
+    uint16_t lrAnalog = 0;
+    uint16_t udAnalog = 0;
+    uint16_t keys = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float quatW = 1.0f;
+    float quatX = 0.0f;
+    float quatY = 0.0f;
+    float quatZ = 0.0f;
+    uint8_t health = 100;
+    uint8_t armour = 0;
+    uint8_t currentWeapon = 0;
+    uint8_t specialAction = 0;
+    float moveX = 0.0f;
+    float moveY = 0.0f;
+    float moveZ = 0.0f;
+    float surfX = 0.0f;
+    float surfY = 0.0f;
+    float surfZ = 0.0f;
+    uint16_t surfId = 0;
+    uint32_t animation = 0x80000000u;
+};
+#pragma pack(pop)
+
+static_assert(sizeof(SpawnInfoNet) == 46, "SA-MP spawn info layout changed");
+static_assert(sizeof(OnFootSyncRaw) == 68, "SA-MP on-foot layout changed");
+
+static unsigned char packetIdentifier(Packet* packet) {
+    if (!packet || !packet->data || packet->length == 0) return 255;
+    // RakNetTime in this client is always a 32-bit value. sizeof(unsigned long)
+    // is 8 on arm64 iOS and must not be used here.
+    if (packet->data[0] == ID_TIMESTAMP && packet->length > 5) return packet->data[5];
+    return packet->data[0];
+}
+
+static float degreesToRadians(float degrees) {
+    return degrees * (kPi / 180.0f);
+}
+
+static float quaternionYaw(float w, float x, float y, float z) {
+    const float siny = 2.0f * (w * z + x * y);
+    const float cosy = 1.0f - 2.0f * (y * y + z * z);
+    return std::atan2(siny, cosy);
+}
+
+#if defined(__APPLE__)
+template <typename F>
+static void runOnMainSync(F&& f) {
+    if (pthread_main_np() != 0) {
+        f();
+        return;
+    }
+    std::function<void()> work(std::forward<F>(f));
+    dispatch_sync_f(dispatch_get_main_queue(), &work, [](void* context) {
+        (*static_cast<std::function<void()>*>(context))();
+    });
+}
+#endif
+} // namespace
+
+struct SampIOSSession::Impl {
+    struct RemotePedState {
+        uint16_t playerId = kInvalidPlayerId;
+        uint8_t team = 0;
+        int skin = 0;
+        float x = 0.0f;
+        float y = 0.0f;
+        float z = 0.0f;
+        float headingRadians = 0.0f;
+        uint8_t weapon = 0;
+        void* ped = nullptr;
+        bool pendingSpawn = true;
+        bool pendingModelChange = false;
+    };
+
+    struct PlayerDirectoryEntry {
+        std::string name;
+        uint32_t color = 0xFFFFFFFF;
+    };
+
+    struct OutgoingAction {
+        enum class Kind { Chat, Command, DialogResponse };
+        Kind kind = Kind::Chat;
+        std::string text;
+        int16_t dialogId = -1;
+        uint8_t buttonId = 0;
+        int16_t listItem = -1;
+    };
+
+    std::atomic<bool> shouldStop{false};
+    std::atomic<bool> isRunning{false};
+    std::thread worker;
+    mutable std::mutex mutex;
+    std::mutex outgoingMutex;
+    std::vector<OutgoingAction> outgoingQueue;
+    SampStatus current;
+    StatusCallback callback;
+    ChatCallback chatCallback;
+    DialogCallback dialogCallback;
+    RakClient* activeClient = nullptr;
+    std::string localNickname;
+
+    int rpcInitGame = kRpcInitGame;
+    int rpcClientJoin = kRpcClientJoin;
+    int rpcServerCommand = kRpcServerCommand;
+    int rpcDialogBox = kRpcDialogBox;
+    int rpcDialogResponse = kRpcDialogResponse;
+    int rpcClientMessage = kRpcClientMessage;
+    int rpcChat = kRpcChat;
+    int rpcRequestClass = kRpcRequestClass;
+    int rpcRequestSpawn = kRpcRequestSpawn;
+    int rpcSpawn = kRpcSpawn;
+    int rpcWorldPlayerAdd = kRpcWorldPlayerAdd;
+    int rpcWorldPlayerRemove = kRpcWorldPlayerRemove;
+    int rpcWorldPlayerDeath = kRpcWorldPlayerDeath;
+    int rpcServerJoin = kRpcServerJoin;
+    int rpcServerQuit = kRpcServerQuit;
+    int rpcSetPlayerSkin = kRpcSetPlayerSkin;
+    int rpcSetPlayerPos = kRpcSetPlayerPos;
+    int rpcSetPlayerFacingAngle = kRpcSetPlayerFacingAngle;
+    int rpcSetSpawnInfo = kRpcSetSpawnInfo;
+    int rpcSetArmedWeapon = kRpcSetArmedWeapon;
+
+    std::unordered_map<uint16_t, RemotePedState> remotePeds;
+    std::unordered_map<uint16_t, PlayerDirectoryEntry> playerDirectory;
+    SpawnInfoNet localSpawnInfo{};
+    bool hasLocalSpawnInfo = false;
+    bool localSpawnPending = false;
+    uint8_t localCurrentWeapon = 0;
+    int pendingLocalModel = -1;
+    int spawnsAvailable = 0;
+    std::chrono::steady_clock::time_point lastLocalSync{};
+
+    void emitChat(uint32_t rgbaColor, std::string text) {
+        ChatCallback cb;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            cb = chatCallback;
+        }
+        if (cb) cb(SampChatMessage{rgbaColor, std::move(text)});
+    }
+
+    void emitDialog(SampDialog dialog) {
+        DialogCallback cb;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            cb = dialogCallback;
+        }
+        if (cb) cb(dialog);
+    }
+
+    void publish(SampPhase phase, std::string message, RakClient* client = nullptr) {
+        SampStatus snapshot;
+        StatusCallback cb;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            current.phase = phase;
+            current.message = std::move(message);
+            if (client) {
+                current.transportConnected = client->IsConnected();
+                current.ping = client->GetLastPing();
+            }
+            current.remotePlayers = static_cast<int>(remotePeds.size());
+            snapshot = current;
+            cb = callback;
+        }
+        if (cb) cb(snapshot);
+    }
+
+    void updateGameplayStatus(const std::string& message) {
+        SampStatus snapshot;
+        StatusCallback cb;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            current.phase = current.localSpawned ? SampPhase::GameplayActive : current.phase;
+            current.gameplayActive = current.localSpawned;
+            current.remotePlayers = static_cast<int>(remotePeds.size());
+            current.message = message;
+            snapshot = current;
+            cb = callback;
+        }
+        if (cb) cb(snapshot);
+    }
+
+    static Impl* active() { return static_cast<Impl*>(gActiveImpl.load()); }
+    static void onInitGame(RPCParameters* p) { if (auto* impl = active()) impl->handleInitGame(p); }
+    static void onDialogBox(RPCParameters* p) { if (auto* impl = active()) impl->handleDialogBox(p); }
+    static void onClientMessage(RPCParameters* p) { if (auto* impl = active()) impl->handleClientMessage(p); }
+    static void onChat(RPCParameters* p) { if (auto* impl = active()) impl->handleChat(p); }
+    static void onRequestClass(RPCParameters* p) { if (auto* impl = active()) impl->handleRequestClass(p); }
+    static void onRequestSpawn(RPCParameters* p) { if (auto* impl = active()) impl->handleRequestSpawn(p); }
+    static void onWorldPlayerAdd(RPCParameters* p) { if (auto* impl = active()) impl->handleWorldPlayerAdd(p); }
+    static void onWorldPlayerRemove(RPCParameters* p) { if (auto* impl = active()) impl->handleWorldPlayerRemove(p); }
+    static void onWorldPlayerDeath(RPCParameters* p) { if (auto* impl = active()) impl->handleWorldPlayerRemove(p); }
+    static void onServerJoin(RPCParameters* p) { if (auto* impl = active()) impl->handleServerJoin(p); }
+    static void onServerQuit(RPCParameters* p) { if (auto* impl = active()) impl->handleServerQuit(p); }
+    static void onSetPlayerSkin(RPCParameters* p) { if (auto* impl = active()) impl->handleSetPlayerSkin(p); }
+    static void onSetPlayerPos(RPCParameters* p) { if (auto* impl = active()) impl->handleSetPlayerPos(p); }
+    static void onSetPlayerFacingAngle(RPCParameters* p) { if (auto* impl = active()) impl->handleSetPlayerFacingAngle(p); }
+    static void onSetSpawnInfo(RPCParameters* p) { if (auto* impl = active()) impl->handleSetSpawnInfo(p); }
+    static void onSetArmedWeapon(RPCParameters* p) { if (auto* impl = active()) impl->handleSetArmedWeapon(p); }
+
+    void registerGameplayRPCs(RakClient& client) {
+        client.RegisterAsRemoteProcedureCall(&rpcInitGame, &Impl::onInitGame);
+        client.RegisterAsRemoteProcedureCall(&rpcDialogBox, &Impl::onDialogBox);
+        client.RegisterAsRemoteProcedureCall(&rpcClientMessage, &Impl::onClientMessage);
+        client.RegisterAsRemoteProcedureCall(&rpcChat, &Impl::onChat);
+        client.RegisterAsRemoteProcedureCall(&rpcRequestClass, &Impl::onRequestClass);
+        client.RegisterAsRemoteProcedureCall(&rpcRequestSpawn, &Impl::onRequestSpawn);
+        client.RegisterAsRemoteProcedureCall(&rpcWorldPlayerAdd, &Impl::onWorldPlayerAdd);
+        client.RegisterAsRemoteProcedureCall(&rpcWorldPlayerRemove, &Impl::onWorldPlayerRemove);
+        client.RegisterAsRemoteProcedureCall(&rpcWorldPlayerDeath, &Impl::onWorldPlayerDeath);
+        client.RegisterAsRemoteProcedureCall(&rpcServerJoin, &Impl::onServerJoin);
+        client.RegisterAsRemoteProcedureCall(&rpcServerQuit, &Impl::onServerQuit);
+        client.RegisterAsRemoteProcedureCall(&rpcSetPlayerSkin, &Impl::onSetPlayerSkin);
+        client.RegisterAsRemoteProcedureCall(&rpcSetPlayerPos, &Impl::onSetPlayerPos);
+        client.RegisterAsRemoteProcedureCall(&rpcSetPlayerFacingAngle, &Impl::onSetPlayerFacingAngle);
+        client.RegisterAsRemoteProcedureCall(&rpcSetSpawnInfo, &Impl::onSetSpawnInfo);
+        client.RegisterAsRemoteProcedureCall(&rpcSetArmedWeapon, &Impl::onSetArmedWeapon);
+    }
+
+    void unregisterGameplayRPCs(RakClient& client) {
+        client.UnregisterAsRemoteProcedureCall(&rpcInitGame);
+        client.UnregisterAsRemoteProcedureCall(&rpcDialogBox);
+        client.UnregisterAsRemoteProcedureCall(&rpcClientMessage);
+        client.UnregisterAsRemoteProcedureCall(&rpcChat);
+        client.UnregisterAsRemoteProcedureCall(&rpcRequestClass);
+        client.UnregisterAsRemoteProcedureCall(&rpcRequestSpawn);
+        client.UnregisterAsRemoteProcedureCall(&rpcWorldPlayerAdd);
+        client.UnregisterAsRemoteProcedureCall(&rpcWorldPlayerRemove);
+        client.UnregisterAsRemoteProcedureCall(&rpcWorldPlayerDeath);
+        client.UnregisterAsRemoteProcedureCall(&rpcServerJoin);
+        client.UnregisterAsRemoteProcedureCall(&rpcServerQuit);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetPlayerSkin);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetPlayerPos);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetPlayerFacingAngle);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetSpawnInfo);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetArmedWeapon);
+    }
+
+    bool sendRequestClass(int classIndex) {
+        if (!activeClient) return false;
+        RakNet::BitStream bs;
+        bs.Write(static_cast<int32_t>(classIndex));
+        const bool ok = activeClient->RPC(&rpcRequestClass, &bs, HIGH_PRIORITY, RELIABLE, 0,
+                                          false, UNASSIGNED_NETWORK_ID, nullptr);
+        if (ok) publish(SampPhase::ClassRequested, "InitGame OK; requested initial class from server.", activeClient);
+        return ok;
+    }
+
+    bool sendRequestSpawn() {
+        if (!activeClient) return false;
+        RakNet::BitStream bs;
+        const bool ok = activeClient->RPC(&rpcRequestSpawn, &bs, HIGH_PRIORITY, RELIABLE, 0,
+                                          false, UNASSIGNED_NETWORK_ID, nullptr);
+        if (ok) publish(SampPhase::SpawnRequested, "Class accepted; requesting local player spawn.", activeClient);
+        return ok;
+    }
+
+    void pumpOutgoing(RakClient& client) {
+        std::vector<OutgoingAction> batch;
+        {
+            std::lock_guard<std::mutex> lock(outgoingMutex);
+            if (outgoingQueue.empty()) return;
+            batch.swap(outgoingQueue);
+        }
+
+        for (const auto& action : batch) {
+            if (action.kind == OutgoingAction::Kind::Command) {
+                const auto len = static_cast<int32_t>(std::min<size_t>(144, action.text.size()));
+                if (len <= 0) continue;
+                RakNet::BitStream bs;
+                bs.Write(len);
+                bs.Write(action.text.data(), len);
+                client.RPC(&rpcServerCommand, &bs, HIGH_PRIORITY, RELIABLE, 0,
+                           false, UNASSIGNED_NETWORK_ID, nullptr);
+            } else if (action.kind == OutgoingAction::Kind::Chat) {
+                const auto len = static_cast<uint8_t>(std::min<size_t>(144, action.text.size()));
+                if (len == 0) continue;
+                RakNet::BitStream bs;
+                bs.Write(len);
+                bs.Write(action.text.data(), len);
+                client.RPC(&rpcChat, &bs, HIGH_PRIORITY, RELIABLE, 0,
+                           false, UNASSIGNED_NETWORK_ID, nullptr);
+            } else if (action.kind == OutgoingAction::Kind::DialogResponse) {
+                const auto len = static_cast<uint8_t>(std::min<size_t>(128, action.text.size()));
+                RakNet::BitStream bs;
+                bs.Write(action.dialogId);
+                bs.Write(action.buttonId);
+                bs.Write(action.listItem);
+                bs.Write(len);
+                if (len > 0) bs.Write(action.text.data(), len);
+                client.RPC(&rpcDialogResponse, &bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0,
+                           false, UNASSIGNED_NETWORK_ID, nullptr);
+            }
+        }
+    }
+
+    void handleDialogBox(RPCParameters* params) {
+        if (!params || !params->input || params->numberOfBitsOfData <= 0) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+
+        SampDialog dialog{};
+        uint8_t len = 0;
+        char titleBuf[257] = {};
+        char btn1Buf[257] = {};
+        char btn2Buf[257] = {};
+        char infoBuf[4097] = {};
+
+        if (!bs.Read(dialog.id) || !bs.Read(dialog.style)) return;
+
+        if (!bs.Read(len)) return;
+        if (len > 0 && !bs.Read(titleBuf, len)) return;
+        titleBuf[len] = '\0';
+        dialog.title = titleBuf;
+
+        len = 0;
+        if (!bs.Read(len)) return;
+        if (len > 0 && !bs.Read(btn1Buf, len)) return;
+        btn1Buf[len] = '\0';
+        dialog.button1 = btn1Buf;
+
+        len = 0;
+        if (!bs.Read(len)) return;
+        if (len > 0 && !bs.Read(btn2Buf, len)) return;
+        btn2Buf[len] = '\0';
+        dialog.button2 = btn2Buf;
+
+        if (auto* sc = StringCompressor::Instance()) {
+            sc->DecodeString(infoBuf, 4096, &bs);
+        }
+        infoBuf[4096] = '\0';
+        dialog.info = infoBuf;
+
+        emitDialog(std::move(dialog));
+    }
+
+    void handleClientMessage(RPCParameters* params) {
+        if (!params || !params->input || params->numberOfBitsOfData <= 0) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+
+        uint32_t color = 0xFFFFFFFF;
+        uint32_t strLen = 0;
+        if (!bs.Read(color) || !bs.Read(strLen) || strLen > 255) return;
+
+        char msgBuf[256] = {};
+        if (strLen > 0 && !bs.Read(msgBuf, static_cast<int>(strLen))) return;
+        msgBuf[strLen] = '\0';
+        emitChat(color, msgBuf);
+    }
+
+    void handleChat(RPCParameters* params) {
+        if (!params || !params->input || params->numberOfBitsOfData <= 0) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+
+        uint16_t playerId = kInvalidPlayerId;
+        uint8_t msgLen = 0;
+        if (!bs.Read(playerId) || !bs.Read(msgLen)) return;
+
+        char msgBuf[256] = {};
+        if (msgLen > 0 && !bs.Read(msgBuf, msgLen)) return;
+        msgBuf[msgLen] = '\0';
+
+        uint16_t localId = kInvalidPlayerId;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            localId = current.localPlayerId;
+        }
+
+        std::string senderName;
+        uint32_t senderColor = 0xFFFFFFFF;
+        if (playerId == localId) {
+            senderName = localNickname.empty() ? "You" : localNickname;
+        } else {
+            auto it = playerDirectory.find(playerId);
+            if (it != playerDirectory.end() && !it->second.name.empty()) {
+                senderName = it->second.name;
+                if (it->second.color != 0) senderColor = it->second.color;
+            } else {
+                senderName = "Player_" + std::to_string(playerId);
+            }
+        }
+
+        std::string line = senderName + "[" + std::to_string(playerId) + "]: {FFFFFF}" + msgBuf;
+        emitChat(senderColor, std::move(line));
+    }
+
+    void handleServerJoin(RPCParameters* params) {
+        if (!params || !params->input || params->numberOfBitsOfData <= 0) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+
+        uint16_t playerId = kInvalidPlayerId;
+        uint32_t color = 0xFFFFFFFF;
+        uint8_t isNpc = 0;
+        uint8_t nameLen = 0;
+        if (!bs.Read(playerId) || !bs.Read(color) || !bs.Read(isNpc) || !bs.Read(nameLen)) return;
+        if (nameLen > 24) return;
+
+        char nameBuf[32] = {};
+        if (nameLen > 0 && !bs.Read(nameBuf, nameLen)) return;
+        nameBuf[nameLen] = '\0';
+        playerDirectory[playerId] = PlayerDirectoryEntry{nameBuf, color};
+    }
+
+    void handleInitGame(RPCParameters* params) {
+        if (!params || !params->input || params->numberOfBitsOfData <= 0) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+
+        bool zoneNames = false, useCJWalk = false, allowWeapons = false, limitChat = false;
+        bool stuntBonus = false, disableEnterExits = false, nameTagLOS = false, manualVeh = false;
+        float globalChatRadius = 0.0f, nameTagDistance = 0.0f;
+        int32_t spawns = 0;
+        uint16_t localId = kInvalidPlayerId;
+
+        const bool parsed = bs.ReadCompressed(zoneNames) &&
+            bs.ReadCompressed(useCJWalk) &&
+            bs.ReadCompressed(allowWeapons) &&
+            bs.ReadCompressed(limitChat) &&
+            bs.Read(globalChatRadius) &&
+            bs.ReadCompressed(stuntBonus) &&
+            bs.Read(nameTagDistance) &&
+            bs.ReadCompressed(disableEnterExits) &&
+            bs.ReadCompressed(nameTagLOS) &&
+            bs.ReadCompressed(manualVeh) &&
+            bs.Read(spawns) &&
+            bs.Read(localId);
+
+        std::string serverHostName;
+        if (parsed) {
+            bool showNameTags = false, lanMode = false, instagib = false;
+            int32_t showMarkers = 0, deathDrop = 0;
+            int32_t onFootRate = 0, inCarRate = 0, firingRate = 0, sendMult = 0, lagComp = 0;
+            uint8_t hour = 0, weather = 0, hostLen = 0;
+            float gravity = 0.0f;
+            if (bs.ReadCompressed(showNameTags) &&
+                bs.Read(showMarkers) &&
+                bs.Read(hour) &&
+                bs.Read(weather) &&
+                bs.Read(gravity) &&
+                bs.ReadCompressed(lanMode) &&
+                bs.Read(deathDrop) &&
+                bs.ReadCompressed(instagib) &&
+                bs.Read(onFootRate) &&
+                bs.Read(inCarRate) &&
+                bs.Read(firingRate) &&
+                bs.Read(sendMult) &&
+                bs.Read(lagComp) &&
+                bs.Read(hostLen) && hostLen > 0) {
+                char hostBuf[257] = {};
+                if (bs.Read(hostBuf, hostLen)) {
+                    hostBuf[hostLen] = '\0';
+                    serverHostName = hostBuf;
+                }
+            }
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            current.phase = SampPhase::InitGameReceived;
+            current.initGameReceived = true;
+            current.transportConnected = true;
+            current.localPlayerId = parsed ? localId : kInvalidPlayerId;
+            current.message = parsed
+                ? "InitGame received; preparing spawn, chat & dialogs."
+                : "InitGame received, but payload prefix could not be parsed.";
+            spawnsAvailable = parsed ? spawns : 0;
+        }
+        publish(SampPhase::InitGameReceived,
+                parsed ? "InitGame received; starting SA-MP spawn flow." : "InitGame received; unrecognized payload.",
+                activeClient);
+        if (!serverHostName.empty()) {
+            emitChat(0xA9C4E4FF, "Connected to {FFFFFF}" + serverHostName);
+        } else {
+            emitChat(0xA9C4E4FF, "Connected to SA-MP server.");
+        }
+        if (parsed && spawns > 0) sendRequestClass(0);
+    }
+
+    void handleRequestClass(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint8_t outcome = 0;
+        SpawnInfoNet info{};
+        bool ok = bs.Read(outcome);
+        ok = ok && bs.Read(info.team) && bs.Read(info.skin) && bs.Read(info.unknown) &&
+             bs.Read(info.x) && bs.Read(info.y) && bs.Read(info.z) && bs.Read(info.rotationDegrees);
+        for (int i = 0; ok && i < 3; ++i) ok = bs.Read(info.weapons[i]);
+        for (int i = 0; ok && i < 3; ++i) ok = bs.Read(info.ammo[i]);
+        if (!ok || outcome == 0) {
+            publish(SampPhase::InitGameReceived, "Server declined class 0; waiting for gamemode login/spawn flow.", activeClient);
+            return;
+        }
+        localSpawnInfo = info;
+        hasLocalSpawnInfo = true;
+        sendRequestSpawn();
+    }
+
+    void handleRequestSpawn(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint8_t outcome = 0;
+        if (!bs.Read(outcome) || outcome == 0 || !hasLocalSpawnInfo) {
+            publish(SampPhase::InitGameReceived, "Waiting for server to allow spawn (complete login/dialog if open).", activeClient);
+            return;
+        }
+        localSpawnPending = true;
+        pumpLocalSpawn();
+    }
+
+    void handleWorldPlayerAdd(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        RemotePedState state{};
+        uint32_t color = 0;
+        uint8_t fightingStyle = 0;
+        std::array<uint16_t, 11> skill{};
+        float rotationDegrees = 0.0f;
+        bool ok = bs.Read(state.playerId) && bs.Read(state.team) && bs.Read(state.skin) &&
+                  bs.Read(state.x) && bs.Read(state.y) && bs.Read(state.z) && bs.Read(rotationDegrees) &&
+                  bs.Read(color) && bs.Read(fightingStyle) &&
+                  bs.Read(reinterpret_cast<char*>(skill.data()), static_cast<int>(skill.size() * sizeof(uint16_t)));
+        if (!ok || state.playerId == kInvalidPlayerId) return;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (state.playerId == current.localPlayerId) return;
+        }
+        state.headingRadians = degreesToRadians(rotationDegrees);
+        state.pendingSpawn = true;
+
+        auto old = remotePeds.find(state.playerId);
+        if (old != remotePeds.end()) {
+#if defined(__APPLE__)
+            if (old->second.ped) {
+                void* ped = old->second.ped;
+                runOnMainSync([ped] { GTAIOSMappedEngine::shared().destroyRemoteCivilianPed(ped); });
+            }
+#endif
+            remotePeds.erase(old);
+        }
+        remotePeds[state.playerId] = state;
+        pumpRemoteSpawns();
+    }
+
+    void handleWorldPlayerRemove(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t playerId = kInvalidPlayerId;
+        if (!bs.Read(playerId)) return;
+        removeRemotePlayer(playerId);
+    }
+
+    void handleServerQuit(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t playerId = kInvalidPlayerId;
+        uint8_t reason = 0;
+        if (!bs.Read(playerId)) return;
+        bs.Read(reason);
+        playerDirectory.erase(playerId);
+        removeRemotePlayer(playerId);
+    }
+
+    void handleSetPlayerSkin(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        int32_t playerId = -1, model = -1;
+        if (!bs.Read(playerId) || !bs.Read(model) || model < 0 || model > 311) return;
+#if defined(__APPLE__)
+        uint16_t localId = kInvalidPlayerId;
+        { std::lock_guard<std::mutex> lock(mutex); localId = current.localPlayerId; }
+        if (playerId == static_cast<int32_t>(localId)) {
+            pendingLocalModel = model;
+            return;
+        }
+        auto it = remotePeds.find(static_cast<uint16_t>(playerId));
+        if (it != remotePeds.end()) {
+            it->second.skin = model;
+            it->second.pendingModelChange = it->second.ped != nullptr;
+        }
+#else
+        (void)playerId; (void)model;
+#endif
+    }
+
+    void handleSetSpawnInfo(RPCParameters* params) {
+        if (!params || !params->input || params->numberOfBitsOfData < static_cast<int>(sizeof(SpawnInfoNet) * 8)) return;
+        SpawnInfoNet info{};
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        if (!bs.Read(reinterpret_cast<char*>(&info), static_cast<int>(sizeof(info)))) return;
+        if (info.skin < 0 || info.skin > 311 || !std::isfinite(info.x) || !std::isfinite(info.y) ||
+            !std::isfinite(info.z) || !std::isfinite(info.rotationDegrees)) return;
+        localSpawnInfo = info;
+        hasLocalSpawnInfo = true;
+    }
+
+    void handleSetArmedWeapon(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint32_t weapon = 0;
+        if (!bs.Read(weapon) || weapon > 46) return;
+        localCurrentWeapon = static_cast<uint8_t>(weapon);
+#if defined(__APPLE__)
+        runOnMainSync([weapon] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            if (void* ped = engine.findPlayerPed(-1)) engine.setCurrentWeapon(ped, static_cast<int>(weapon));
+        });
+#endif
+    }
+
+    void handleSetPlayerPos(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        float x = 0, y = 0, z = 0;
+        if (!bs.Read(x) || !bs.Read(y) || !bs.Read(z)) return;
+#if defined(__APPLE__)
+        runOnMainSync([x, y, z] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            if (void* ped = engine.findPlayerPed(-1)) engine.setEntityPosition(ped, {x, y, z}, true);
+        });
+#endif
+    }
+
+    void handleSetPlayerFacingAngle(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        float degrees = 0.0f;
+        if (!bs.Read(degrees)) return;
+#if defined(__APPLE__)
+        const float radians = degreesToRadians(degrees);
+        runOnMainSync([radians] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            if (void* ped = engine.findPlayerPed(-1)) engine.setEntityHeadingRadians(ped, radians, true);
+        });
+#endif
+    }
+
+    void removeRemotePlayer(uint16_t playerId) {
+        auto it = remotePeds.find(playerId);
+        if (it == remotePeds.end()) return;
+#if defined(__APPLE__)
+        if (it->second.ped) {
+            void* ped = it->second.ped;
+            runOnMainSync([ped] { GTAIOSMappedEngine::shared().destroyRemoteCivilianPed(ped); });
+        }
+#endif
+        remotePeds.erase(it);
+        updateGameplayStatus("Remote player left stream.");
+    }
+
+    void clearRemotePlayers() {
+#if defined(__APPLE__)
+        std::vector<void*> peds;
+        for (auto& entry : remotePeds) if (entry.second.ped) peds.push_back(entry.second.ped);
+        if (!peds.empty()) {
+            runOnMainSync([&peds] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                for (void* ped : peds) engine.destroyRemoteCivilianPed(ped);
+            });
+        }
+#endif
+        remotePeds.clear();
+    }
+
+    void pumpLocalModelChange() {
+#if defined(__APPLE__)
+        if (pendingLocalModel < 0) return;
+        const int model = pendingLocalModel;
+        bool changed = false;
+        runOnMainSync([&] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            if (void* ped = engine.findPlayerPed(-1)) changed = engine.changePedModel(ped, model, 8);
+        });
+        if (changed && pendingLocalModel == model) pendingLocalModel = -1;
+#endif
+    }
+
+    void pumpRemoteSpawns() {
+#if defined(__APPLE__)
+        bool changed = false;
+        for (auto& pair : remotePeds) {
+            auto& state = pair.second;
+            if (state.ped && state.pendingModelChange) {
+                bool modelChanged = false;
+                void* ped = state.ped;
+                const int model = state.skin;
+                runOnMainSync([&] { modelChanged = GTAIOSMappedEngine::shared().changePedModel(ped, model, 8); });
+                if (modelChanged) {
+                    state.pendingModelChange = false;
+                    changed = true;
+                }
+            }
+            if (!state.pendingSpawn || state.ped) continue;
+            void* created = nullptr;
+            const int model = state.skin;
+            const int pedType = 4; // CIVMALE-compatible neutral remote representation.
+            const GTAVec3 pos{state.x, state.y, state.z};
+            const float heading = state.headingRadians;
+            runOnMainSync([&] {
+                created = GTAIOSMappedEngine::shared().createRemoteCivilianPed(model, pedType, pos, heading);
+            });
+            if (created) {
+                state.ped = created;
+                state.pendingSpawn = false;
+                changed = true;
+            }
+        }
+        if (changed) updateGameplayStatus("On-foot bridge active: remote players spawned.");
+#endif
+    }
+
+    void pumpLocalSpawn() {
+#if defined(__APPLE__)
+        if (!localSpawnPending || !hasLocalSpawnInfo || !activeClient) return;
+        bool applied = false;
+        const SpawnInfoNet info = localSpawnInfo;
+        runOnMainSync([&] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            if (!engine.prepareModel(info.skin, 8)) return;
+            void* ped = engine.findPlayerPed(-1);
+            if (!ped) return;
+            if (!engine.setPedModelIndex(ped, static_cast<unsigned>(info.skin))) return;
+            GTAVec3 position{info.x, info.y, info.z + 0.5f};
+            applied = engine.setEntityTransform(ped, position, degreesToRadians(info.rotationDegrees), true);
+        });
+        if (!applied) return;
+
+        RakNet::BitStream empty;
+        const bool sent = activeClient->RPC(&rpcSpawn, &empty, HIGH_PRIORITY, RELIABLE_ORDERED, 0,
+                                             false, UNASSIGNED_NETWORK_ID, nullptr);
+        if (!sent) return;
+        localSpawnPending = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            current.localSpawned = true;
+            current.gameplayActive = true;
+            current.phase = SampPhase::GameplayActive;
+        }
+        lastLocalSync = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+        updateGameplayStatus("Local spawn confirmed; on-foot sync & remote players active.");
+        emitChat(0x66EE88FF, "Spawned in Real Life Roleplay.");
+#endif
+    }
+
+    void handlePlayerSync(Packet* packet) {
+        if (!packet || !packet->data || packet->length < 4) return;
+        RakNet::BitStream bs(packet->data, packet->length, false);
+        if (packet->data[0] == ID_TIMESTAMP) {
+            // SA-MP/RakNet timestamp envelope is: ID_TIMESTAMP + uint32 time + real packet id.
+            if (packet->length <= 5) return;
+            bs.IgnoreBits(40);
+        }
+        uint8_t packetId = 0;
+        uint16_t playerId = kInvalidPlayerId;
+        bool hasLR = false, hasUD = false;
+        uint16_t lr = 0, ud = 0, keys = 0;
+        float x = 0, y = 0, z = 0;
+        float qw = 1, qx = 0, qy = 0, qz = 0;
+        uint8_t healthArmour = 0, weapon = 0, special = 0;
+        float moveX = 0, moveY = 0, moveZ = 0;
+        bool hasSurf = false, hasAnim = false;
+
+        if (!bs.Read(packetId) || packetId != ID_PLAYER_SYNC || !bs.Read(playerId) || !bs.Read(hasLR)) return;
+        if (hasLR && !bs.Read(lr)) return;
+        if (!bs.Read(hasUD)) return;
+        if (hasUD && !bs.Read(ud)) return;
+        if (!bs.Read(keys) || !bs.Read(x) || !bs.Read(y) || !bs.Read(z)) return;
+        if (!bs.ReadNormQuat(qw, qx, qy, qz)) return;
+        if (!bs.Read(healthArmour) || !bs.Read(weapon) || !bs.Read(special)) return;
+        if (!bs.ReadVector(moveX, moveY, moveZ)) return;
+        if (!bs.Read(hasSurf)) return;
+        if (hasSurf) {
+            uint16_t surf = 0; float sx = 0, sy = 0, sz = 0;
+            if (!bs.Read(surf) || !bs.Read(sx) || !bs.Read(sy) || !bs.Read(sz)) return;
+        }
+        if (!bs.Read(hasAnim)) return;
+        if (hasAnim) { uint32_t anim = 0; if (!bs.Read(anim)) return; }
+
+        auto it = remotePeds.find(playerId);
+        if (it == remotePeds.end()) return;
+        it->second.x = x; it->second.y = y; it->second.z = z;
+        it->second.headingRadians = quaternionYaw(qw, qx, qy, qz);
+        it->second.weapon = weapon & 0x3F;
+        if (!it->second.ped) { it->second.pendingSpawn = true; return; }
+
+#if defined(__APPLE__)
+        void* ped = it->second.ped;
+        const GTAVec3 pos{x, y, z};
+        const float heading = it->second.headingRadians;
+        const int currentWeapon = it->second.weapon;
+        runOnMainSync([ped, pos, heading, currentWeapon] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            engine.setEntityTransform(ped, pos, heading, true);
+            if (currentWeapon >= 0 && currentWeapon <= 46) engine.setCurrentWeapon(ped, currentWeapon);
+        });
+#else
+        (void)healthArmour; (void)special;
+#endif
+    }
+
+    void sendLocalOnFoot(RakClient& client, std::chrono::steady_clock::time_point now) {
+#if defined(__APPLE__)
+        bool spawned = false;
+        { std::lock_guard<std::mutex> lock(mutex); spawned = current.localSpawned; }
+        if (!spawned || now - lastLocalSync < std::chrono::milliseconds(100)) return;
+
+        OnFootSyncRaw sync{};
+        bool ok = false;
+        runOnMainSync([&] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            void* ped = engine.findPlayerPed(-1);
+            if (!ped) return;
+            GTAVec3 pos{};
+            if (!engine.getEntityPosition(ped, pos)) return;
+            const float heading = engine.getEntityHeadingRadians(ped);
+            sync.x = pos.x; sync.y = pos.y; sync.z = pos.z;
+            const float half = heading * 0.5f;
+            sync.quatW = std::cos(half);
+            sync.quatX = 0.0f;
+            sync.quatY = 0.0f;
+            sync.quatZ = std::sin(half);
+            sync.currentWeapon = localCurrentWeapon & 0x3F;
+            ok = true;
+        });
+        if (!ok) return;
+
+        RakNet::BitStream packet;
+        packet.Write(static_cast<uint8_t>(ID_PLAYER_SYNC));
+        packet.Write(reinterpret_cast<const char*>(&sync), sizeof(sync));
+        client.Send(&packet, HIGH_PRIORITY, UNRELIABLE_SEQUENCED, 1);
+        lastLocalSync = now;
+#else
+        (void)client; (void)now;
+#endif
+    }
+
+    void pumpGameplay(RakClient& client, std::chrono::steady_clock::time_point now) {
+        pumpOutgoing(client);
+        pumpLocalSpawn();
+        pumpLocalModelChange();
+        pumpRemoteSpawns();
+        sendLocalOnFoot(client, now);
+    }
+
+    void run(std::string host, unsigned short port, std::string nickname, std::string password) {
+        isRunning = true;
+        shouldStop = false;
+        localNickname = nickname;
+        gActiveImpl = this;
+
+        RakClient client;
+        activeClient = &client;
+        registerGameplayRPCs(client);
+        client.SetPassword(password.c_str());
+        publish(SampPhase::Connecting, "Connecting to " + host + ":" + std::to_string(port) + "...", &client);
+        emitChat(0xA9C4E4FF, "Connecting to " + host + ":" + std::to_string(port) + "...");
+
+        if (!client.Connect(host.c_str(), port, 0, 0, 2)) {
+            publish(SampPhase::ConnectionFailed, "RakNet failed to start UDP connection.", &client);
+            emitChat(0xFF5555FF, "Connection failed: RakNet could not open UDP socket.");
+            unregisterGameplayRPCs(client);
+            activeClient = nullptr;
+            gActiveImpl = nullptr;
+            isRunning = false;
+            return;
+        }
+
+        const auto startedAt = std::chrono::steady_clock::now();
+        auto lastTraffic = startedAt;
+        bool joinSent = false;
+
+        while (!shouldStop) {
+            bool receivedAny = false;
+            for (Packet* packet = client.Receive(); packet; packet = client.Receive()) {
+                receivedAny = true;
+                lastTraffic = std::chrono::steady_clock::now();
+                const auto id = packetIdentifier(packet);
+
+                if (id == ID_AUTH_KEY) {
+                    RakNet::BitStream input(packet->data, packet->length, false);
+                    input.IgnoreBits(8);
+                    uint8_t authLength = 0;
+                    char challenge[260] = {};
+                    if (input.Read(authLength) && input.Read(challenge, authLength)) {
+                        challenge[authLength] = '\0';
+                        char key[260] = {};
+                        gen_auth_key(key, challenge);
+                        const auto keyLength = static_cast<uint8_t>(std::min<size_t>(255, std::strlen(key)));
+                        RakNet::BitStream reply;
+                        reply.Write(static_cast<uint8_t>(ID_AUTH_KEY));
+                        reply.Write(keyLength);
+                        reply.Write(key, keyLength);
+                        client.Send(&reply, SYSTEM_PRIORITY, RELIABLE, 0);
+                        publish(SampPhase::Authenticated, "SA-MP auth key verified.", &client);
+                    }
+                } else if (id == ID_CONNECTION_REQUEST_ACCEPTED) {
+                    RakNet::BitStream accepted(packet->data, packet->length, true);
+                    PlayerID playerId{};
+                    unsigned int challenge = 0;
+                    accepted.IgnoreBits(8);
+                    accepted.IgnoreBits(32);
+                    accepted.IgnoreBits(16);
+                    accepted.Read(playerId);
+                    accepted.Read(challenge);
+                    challenge ^= kSampNetVersion;
+
+                    const uint8_t mod = 1;
+                    const auto nameLen = static_cast<uint8_t>(std::min<size_t>(24, nickname.size()));
+                    const auto authLen = static_cast<uint8_t>(std::strlen(kAuthBS));
+                    const auto versionLen = static_cast<uint8_t>(std::strlen(kClientVersion));
+                    RakNet::BitStream join;
+                    join.Write(kSampNetVersion);
+                    join.Write(mod);
+                    join.Write(nameLen);
+                    join.Write(nickname.data(), nameLen);
+                    join.Write(challenge);
+                    join.Write(authLen);
+                    join.Write(kAuthBS, authLen);
+                    join.Write(versionLen);
+                    join.Write(kClientVersion, versionLen);
+
+                    const bool sent = client.RPC(&rpcClientJoin, &join, HIGH_PRIORITY, RELIABLE, 0, false, UNASSIGNED_NETWORK_ID, nullptr);
+                    {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        current.joinSent = sent;
+                        current.transportConnected = true;
+                    }
+                    joinSent = sent;
+                    publish(sent ? SampPhase::JoinSent : SampPhase::ConnectionFailed,
+                            sent ? "ClientJoin 0.3.7-R4 sent; waiting for InitGame." : "Failed to send RPC_ClientJoin.", &client);
+                } else if (id == ID_PLAYER_SYNC) {
+                    handlePlayerSync(packet);
+                } else if (id == ID_CONNECTION_ATTEMPT_FAILED) {
+                    publish(SampPhase::ConnectionFailed, "Could not connect to SA-MP server. Check IP, port, Wi-Fi & firewall.", &client);
+                    emitChat(0xFF5555FF, "The server didn't respond. Check IP/port and local Wi-Fi firewall.");
+                    shouldStop = true;
+                } else if (id == ID_NO_FREE_INCOMING_CONNECTIONS) {
+                    publish(SampPhase::ServerFull, "Server is full.", &client);
+                    emitChat(0xFFAA44FF, "The server is full.");
+                    shouldStop = true;
+                } else if (id == ID_CONNECTION_BANNED) {
+                    publish(SampPhase::Banned, "You are banned from this server.", &client);
+                    emitChat(0xFF5555FF, "You are banned from this server.");
+                    shouldStop = true;
+                } else if (id == ID_INVALID_PASSWORD) {
+                    publish(SampPhase::InvalidPassword, "Incorrect server password.", &client);
+                    emitChat(0xFF5555FF, "Incorrect server password.");
+                    shouldStop = true;
+                } else if (id == ID_CONNECTION_LOST || id == ID_DISCONNECTION_NOTIFICATION) {
+                    publish(SampPhase::Disconnected, "Disconnected from server.", &client);
+                    emitChat(0xFFAA44FF, "Server closed the connection.");
+                    shouldStop = true;
+                }
+
+                client.DeallocatePacket(packet);
+            }
+
+            const auto now = std::chrono::steady_clock::now();
+            pumpGameplay(client, now);
+            if (!receivedAny) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+
+            if (!joinSent && now - startedAt > std::chrono::seconds(15)) {
+                publish(SampPhase::ConnectionFailed, "Handshake timeout (15s). Check server IP/UDP/firewall.", &client);
+                emitChat(0xFF5555FF, "Connection timed out after 15 seconds.");
+                shouldStop = true;
+            }
+            bool initReceived = false;
+            { std::lock_guard<std::mutex> lock(mutex); initReceived = current.initGameReceived; }
+            if (joinSent && !initReceived && now - lastTraffic > std::chrono::seconds(20)) {
+                publish(SampPhase::ConnectionFailed, "ClientJoin sent, but server did not send InitGame within 20s.", &client);
+                emitChat(0xFF5555FF, "Server did not send InitGame within 20 seconds.");
+                shouldStop = true;
+            }
+        }
+
+        clearRemotePlayers();
+        playerDirectory.clear();
+        {
+            std::lock_guard<std::mutex> lock(outgoingMutex);
+            outgoingQueue.clear();
+        }
+        client.Disconnect(100);
+        unregisterGameplayRPCs(client);
+        activeClient = nullptr;
+        gActiveImpl = nullptr;
+        isRunning = false;
+    }
+};
+
+SampIOSSession::SampIOSSession() : impl_(std::make_unique<Impl>()) {}
+SampIOSSession::~SampIOSSession() { stop(); }
+
+void SampIOSSession::setChatCallback(ChatCallback callback) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->chatCallback = std::move(callback);
+}
+
+void SampIOSSession::setDialogCallback(DialogCallback callback) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->dialogCallback = std::move(callback);
+}
+
+bool SampIOSSession::start(const std::string& host, unsigned short port, const std::string& nickname,
+                           const std::string& password, StatusCallback callback) {
+    if (impl_->isRunning) return false;
+    if (impl_->worker.joinable()) impl_->worker.join();
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->current = {};
+        impl_->callback = std::move(callback);
+    }
+    {
+        std::lock_guard<std::mutex> lock(impl_->outgoingMutex);
+        impl_->outgoingQueue.clear();
+    }
+    impl_->remotePeds.clear();
+    impl_->playerDirectory.clear();
+    impl_->hasLocalSpawnInfo = false;
+    impl_->localSpawnPending = false;
+    impl_->localCurrentWeapon = 0;
+    impl_->pendingLocalModel = -1;
+    impl_->worker = std::thread([this, host, port, nickname, password] {
+        impl_->run(host, port, nickname.empty() ? "RealLifePlayer" : nickname, password);
+    });
+    return true;
+}
+
+bool SampIOSSession::sendChatOrCommand(const std::string& text) {
+    if (!impl_->isRunning || text.empty()) return false;
+    Impl::OutgoingAction action{};
+    action.kind = text[0] == '/' ? Impl::OutgoingAction::Kind::Command : Impl::OutgoingAction::Kind::Chat;
+    action.text = text;
+    std::lock_guard<std::mutex> lock(impl_->outgoingMutex);
+    impl_->outgoingQueue.push_back(std::move(action));
+    return true;
+}
+
+bool SampIOSSession::sendDialogResponse(int16_t dialogId,
+                                        uint8_t buttonId,
+                                        int16_t listItem,
+                                        const std::string& inputText) {
+    if (!impl_->isRunning) return false;
+    Impl::OutgoingAction action{};
+    action.kind = Impl::OutgoingAction::Kind::DialogResponse;
+    action.dialogId = dialogId;
+    action.buttonId = buttonId;
+    action.listItem = listItem;
+    action.text = inputText;
+    std::lock_guard<std::mutex> lock(impl_->outgoingMutex);
+    impl_->outgoingQueue.push_back(std::move(action));
+    return true;
+}
+
+void SampIOSSession::stop() {
+    impl_->shouldStop = true;
+    if (!impl_->worker.joinable() || impl_->worker.get_id() == std::this_thread::get_id()) return;
+#if defined(__APPLE__)
+    // Gameplay work is marshalled synchronously onto the iOS main queue. If stop()
+    // is invoked by UIKit on the main thread, keep the run loop moving while the
+    // network worker exits so a pending engine call cannot deadlock the join.
+    if (pthread_main_np() != 0) {
+        while (impl_->isRunning) {
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
+        }
+    }
+#endif
+    impl_->worker.join();
+}
+
+bool SampIOSSession::running() const { return impl_->isRunning; }
+SampStatus SampIOSSession::status() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->current;
+}
+
+} // namespace zonaapple
