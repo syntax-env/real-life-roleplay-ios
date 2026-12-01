@@ -163,7 +163,7 @@ done
 info "Linkando runtime arm64"
 "$CLANGXX" -arch arm64 -isysroot "$SDK" -miphoneos-version-min=13.0 -dynamiclib \
   -Wl,-install_name,@rpath/$DYLIB_NAME -Wl,-dead_strip \
-  "${OBJECTS[@]}" -framework Foundation -framework UIKit -framework Security -framework SystemConfiguration \
+  "${OBJECTS[@]}" -framework Foundation -framework UIKit -framework CoreGraphics -framework QuartzCore -framework Security -framework SystemConfiguration \
   -o "$APP/Frameworks/$DYLIB_NAME"
 
 info "Injetando LC_LOAD_DYLIB no gtasa"
