@@ -1,0 +1,138 @@
+name: Build Real Life Roleplay GTA-host IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      gta_release_tag:
+        description: "Private Release tag containing the GTA SA iOS 2.2.21 IPA"
+        required: true
+        default: "gta-input"
+        type: string
+      gta_asset_name:
+        description: "Exact GTA IPA filename inside the Release"
+        required: true
+        default: "Grand-Theft-Auto-San-Andreas-v2.2.21.ipa"
+        type: string
+      server_host:
+        description: "SA-MP server IP or hostname"
+        required: false
+        default: "192.168.100.210"
+        type: string
+      server_port:
+        description: "SA-MP server port"
+        required: false
+        default: "7777"
+        type: string
+      api_base_url:
+        description: "API / game data server URL"
+        required: false
+        default: "http://192.168.100.210:3332"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-gta-host:
+    runs-on: macos-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout Real Life Roleplay
+        uses: actions/checkout@v4
+
+      - name: Build environment
+        run: |
+          set -euxo pipefail
+          uname -a
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          df -h
+          gh --version
+
+      - name: Download GTA IPA from private Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GTA_RELEASE_TAG: ${{ inputs.gta_release_tag }}
+          GTA_ASSET_NAME: ${{ inputs.gta_asset_name }}
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/gta-input"
+          gh release download "$GTA_RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "$GTA_ASSET_NAME" \
+            --dir "$RUNNER_TEMP/gta-input"
+          test -f "$RUNNER_TEMP/gta-input/$GTA_ASSET_NAME"
+          ls -lh "$RUNNER_TEMP/gta-input/$GTA_ASSET_NAME"
+
+      - name: Extract and verify GTA iOS 2.2.21
+        env:
+          GTA_ASSET_NAME: ${{ inputs.gta_asset_name }}
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/gta-extracted"
+          ditto -x -k "$RUNNER_TEMP/gta-input/$GTA_ASSET_NAME" "$RUNNER_TEMP/gta-extracted"
+
+          GTA_APP_PATH="$(find "$RUNNER_TEMP/gta-extracted/Payload" -maxdepth 1 -type d -name '*.app' -print -quit)"
+          test -n "$GTA_APP_PATH"
+          test -f "$GTA_APP_PATH/gtasa"
+          chmod +x "$GTA_APP_PATH/gtasa"
+
+          EXPECTED="6b91787eb204849a47bbbec5c04b6ebdf02668fb3a856c6b1c70391761323417"
+          ACTUAL="$(shasum -a 256 "$GTA_APP_PATH/gtasa" | awk '{print $1}')"
+          echo "GTA app: $GTA_APP_PATH"
+          echo "SHA-256: $ACTUAL"
+          test "$ACTUAL" = "$EXPECTED"
+
+          echo "GTA_APP_PATH=$GTA_APP_PATH" >> "$GITHUB_ENV"
+          df -h
+
+      - name: Compile runtime and build GTA-host IPA
+        env:
+          SIGNING_IDENTITY: "-"
+          OUT_DIR: ${{ runner.temp }}/reallife-gta-host
+          BUNDLE_ID: com.reallife.game
+          APP_NAME: Real Life Roleplay
+          IPA_NAME: RealLifeRoleplay.ipa
+          VERSION_NAME: "0.9.0"
+          VERSION_CODE: "9"
+          SERVER_HOST: ${{ inputs.server_host || '192.168.100.210' }}
+          SERVER_PORT: ${{ inputs.server_port || '7777' }}
+          API_BASE_URL: ${{ inputs.api_base_url || 'http://192.168.100.210:3332' }}
+        run: |
+          set -euxo pipefail
+          chmod +x Scripts/build_gta_host_ipa.sh
+          GTA_APP_PATH="$GTA_APP_PATH" \
+          SIGNING_IDENTITY="$SIGNING_IDENTITY" \
+          OUT_DIR="$OUT_DIR" \
+          BUNDLE_ID="$BUNDLE_ID" \
+          APP_NAME="$APP_NAME" \
+          IPA_NAME="$IPA_NAME" \
+          VERSION_NAME="$VERSION_NAME" \
+          VERSION_CODE="$VERSION_CODE" \
+          SERVER_HOST="$SERVER_HOST" \
+          SERVER_PORT="$SERVER_PORT" \
+          API_BASE_URL="$API_BASE_URL" \
+          ./Scripts/build_gta_host_ipa.sh
+
+      - name: Verify output
+        run: |
+          set -euxo pipefail
+          test -f "$RUNNER_TEMP/reallife-gta-host/RealLifeRoleplay.ipa"
+          test -f "$RUNNER_TEMP/reallife-gta-host/RealLifeRoleplay.ipa.sha256"
+          ls -lh "$RUNNER_TEMP/reallife-gta-host/RealLifeRoleplay.ipa" \
+                 "$RUNNER_TEMP/reallife-gta-host/RealLifeRoleplay.ipa.sha256"
+          cat "$RUNNER_TEMP/reallife-gta-host/RealLifeRoleplay.ipa.sha256"
+          unzip -l "$RUNNER_TEMP/reallife-gta-host/RealLifeRoleplay.ipa" | grep -E 'Payload/RealLifeRoleplay.app/(gtasa|Frameworks/libZonaAppleRuntime.dylib|ZonaAppleRuntime.json)' || true
+          df -h
+
+      - name: Upload GTA-host IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RealLifeRoleplay-GTA-host
+          path: |
+            ${{ runner.temp }}/reallife-gta-host/RealLifeRoleplay.ipa
+            ${{ runner.temp }}/reallife-gta-host/RealLifeRoleplay.ipa.sha256
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error

@@ -1,0 +1,6 @@
+build/
+build-gta-host/
+DerivedData/
+*.ipa
+*.xcarchive
+.DS_Store
