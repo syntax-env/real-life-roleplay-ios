@@ -1,14 +1,17 @@
 #import "ZonaApplePathRedirect.h"
 
 #import <Foundation/Foundation.h>
-#import <dlfcn.h>
 #import <fcntl.h>
 #import <stdarg.h>
+#import <stdio.h>
+#import <string.h>
 #import <sys/stat.h>
 #import <unistd.h>
+#include <atomic>
 
 namespace {
 
+static std::atomic<bool> gZARedirectReady{false};
 static thread_local bool gZAInRedirect = false;
 
 struct ZAGuard {
@@ -16,6 +19,25 @@ struct ZAGuard {
     ZAGuard() : active(!gZAInRedirect) { if (active) gZAInRedirect = true; }
     ~ZAGuard() { if (active) gZAInRedirect = false; }
 };
+
+static bool ZAIsSystemPathFast(const char *path) {
+    if (!path || !*path) return true;
+    if (path[0] == '/') {
+        if (strncmp(path, "/System/", 8) == 0 ||
+            strncmp(path, "/usr/", 5) == 0 ||
+            strncmp(path, "/dev/", 5) == 0 ||
+            strncmp(path, "/private/var/db/", 16) == 0 ||
+            strncmp(path, "/var/db/", 8) == 0 ||
+            strncmp(path, "/private/var/preferences/", 25) == 0) {
+            return true;
+        }
+        // Only absolute paths inside the .app bundle can be redirected.
+        if (strstr(path, ".app/") == nullptr && strstr(path, ".APP/") == nullptr) {
+            return true;
+        }
+    }
+    return false;
+}
 
 static NSArray<NSArray<NSString *> *> *ZARequiredAssetGroups(void) {
     return @[
@@ -218,48 +240,32 @@ static NSArray<NSString *> *ZACandidatePaths(NSString *relative) {
 }
 
 static NSString *ZAResolveRedirect(const char *raw) {
-    if (!raw || !*raw || gZAInRedirect) return nil;
-    ZAGuard guard;
-    NSString *relative = ZANormalizedRelativePath(raw);
-    if (!relative) return nil;
-    for (NSString *candidate in ZACandidatePaths(relative)) {
-        NSString *resolved = ZAResolveCaseInsensitive(ZonaApplePathRedirect.gameDataDirectory, candidate);
-        if (resolved) return resolved;
+    if (!gZARedirectReady.load(std::memory_order_acquire) || gZAInRedirect || ZAIsSystemPathFast(raw)) {
+        return nil;
     }
-    return nil;
+    ZAGuard guard;
+    @autoreleasepool {
+        NSString *relative = ZANormalizedRelativePath(raw);
+        if (!relative) return nil;
+        for (NSString *candidate in ZACandidatePaths(relative)) {
+            NSString *resolved = ZAResolveCaseInsensitive(ZonaApplePathRedirect.gameDataDirectory, candidate);
+            if (resolved) return resolved;
+        }
+        return nil;
+    }
 }
 
-
-using fopen_fn = FILE *(*)(const char *, const char *);
-using open_fn = int (*)(const char *, int, ...);
-using access_fn = int (*)(const char *, int);
-using stat_fn = int (*)(const char *, struct stat *);
-
-static fopen_fn ZAOriginalFopen(void) {
-    static fopen_fn fn = (fopen_fn)dlsym(RTLD_NEXT, "fopen");
-    return fn;
-}
-static open_fn ZAOriginalOpen(void) {
-    static open_fn fn = (open_fn)dlsym(RTLD_NEXT, "open");
-    return fn;
-}
-static access_fn ZAOriginalAccess(void) {
-    static access_fn fn = (access_fn)dlsym(RTLD_NEXT, "access");
-    return fn;
-}
-static stat_fn ZAOriginalStat(void) {
-    static stat_fn fn = (stat_fn)dlsym(RTLD_NEXT, "stat");
-    return fn;
-}
-static stat_fn ZAOriginalLstat(void) {
-    static stat_fn fn = (stat_fn)dlsym(RTLD_NEXT, "lstat");
-    return fn;
-}
-
+// Note: With Apple dyld __DATA,__interpose, calls made directly from inside
+// this interposing dylib bypass interposition and invoke the real libSystem
+// implementations without needing dlsym(RTLD_NEXT, ...) during early dyld init.
 static FILE *ZAFopen(const char *path, const char *mode) {
-    NSString *redirect = ZAResolveRedirect(path);
-    fopen_fn fn = ZAOriginalFopen();
-    return fn ? fn(redirect ? redirect.fileSystemRepresentation : path, mode) : nullptr;
+    if (!gZARedirectReady.load(std::memory_order_acquire) || gZAInRedirect || ZAIsSystemPathFast(path)) {
+        return fopen(path, mode);
+    }
+    @autoreleasepool {
+        NSString *redirect = ZAResolveRedirect(path);
+        return fopen(redirect ? redirect.fileSystemRepresentation : path, mode);
+    }
 }
 
 static int ZAOpen(const char *path, int flags, ...) {
@@ -270,29 +276,48 @@ static int ZAOpen(const char *path, int flags, ...) {
         mode = (mode_t)va_arg(ap, int);
         va_end(ap);
     }
-    NSString *redirect = ZAResolveRedirect(path);
-    const char *target = redirect ? redirect.fileSystemRepresentation : path;
-    open_fn fn = ZAOriginalOpen();
-    if (!fn) return -1;
-    return (flags & O_CREAT) ? fn(target, flags, mode) : fn(target, flags);
+    if (!gZARedirectReady.load(std::memory_order_acquire) || gZAInRedirect || ZAIsSystemPathFast(path)) {
+        return (flags & O_CREAT) ? open(path, flags, mode) : open(path, flags);
+    }
+    @autoreleasepool {
+        NSString *redirect = ZAResolveRedirect(path);
+        const char *target = redirect ? redirect.fileSystemRepresentation : path;
+        return (flags & O_CREAT) ? open(target, flags, mode) : open(target, flags);
+    }
 }
 
 static int ZAAccess(const char *path, int mode) {
-    NSString *redirect = ZAResolveRedirect(path);
-    access_fn fn = ZAOriginalAccess();
-    return fn ? fn(redirect ? redirect.fileSystemRepresentation : path, mode) : -1;
+    if (!gZARedirectReady.load(std::memory_order_acquire) || gZAInRedirect || ZAIsSystemPathFast(path)) {
+        return access(path, mode);
+    }
+    @autoreleasepool {
+        NSString *redirect = ZAResolveRedirect(path);
+        return access(redirect ? redirect.fileSystemRepresentation : path, mode);
+    }
 }
 
 static int ZAStat(const char *path, struct stat *buf) {
-    NSString *redirect = ZAResolveRedirect(path);
-    stat_fn fn = ZAOriginalStat();
-    return fn ? fn(redirect ? redirect.fileSystemRepresentation : path, buf) : -1;
+    if (!gZARedirectReady.load(std::memory_order_acquire) || gZAInRedirect || ZAIsSystemPathFast(path)) {
+        return stat(path, buf);
+    }
+    @autoreleasepool {
+        NSString *redirect = ZAResolveRedirect(path);
+        return stat(redirect ? redirect.fileSystemRepresentation : path, buf);
+    }
 }
 
 static int ZALstat(const char *path, struct stat *buf) {
-    NSString *redirect = ZAResolveRedirect(path);
-    stat_fn fn = ZAOriginalLstat();
-    return fn ? fn(redirect ? redirect.fileSystemRepresentation : path, buf) : -1;
+    if (!gZARedirectReady.load(std::memory_order_acquire) || gZAInRedirect || ZAIsSystemPathFast(path)) {
+        return lstat(path, buf);
+    }
+    @autoreleasepool {
+        NSString *redirect = ZAResolveRedirect(path);
+        return lstat(redirect ? redirect.fileSystemRepresentation : path, buf);
+    }
+}
+
+__attribute__((constructor)) static void ZAPathRedirectActivate(void) {
+    gZARedirectReady.store(true, std::memory_order_release);
 }
 
 #define ZA_INTERPOSE(_replacement, _replacee) \
