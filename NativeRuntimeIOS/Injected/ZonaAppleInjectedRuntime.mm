@@ -6,6 +6,7 @@
 #include <string>
 
 #import "ZonaAppleDataSync.h"
+#import "ZonaApplePathRedirect.h"
 #include "SampIOSSession.h"
 #include "GTAIOSBridge.h"
 
@@ -1244,6 +1245,9 @@ static BOOL gDelegateReplaced = NO;
     if (self.gameBooted) return;
     self.gameBooted = YES;
 
+    // Activate GTA/SA-MP filesystem redirection only now that UIKit & downloaded data are ready.
+    [ZonaApplePathRedirect activateRedirect];
+
     id<UIApplicationDelegate> delegate = self.realDelegate;
     UIApplication *app = self.capturedApp ?: UIApplication.sharedApplication;
     NSDictionary *launchOptions = self.capturedLaunchOptions;
@@ -1305,7 +1309,7 @@ static BOOL RLNeedsPrebootUpdaterGate(void) {
 }
 
 extern "C" __attribute__((visibility("default"))) const char *zonaapple_runtime_build(void) {
-    return "Real Life Roleplay GTA-host runtime 0.9.1 / SA-MP 0.3.7-R4";
+    return "Real Life Roleplay GTA-host runtime 0.9.2 / SA-MP 0.3.7-R4";
 }
 
 extern "C" __attribute__((visibility("default"))) int zonaapple_runtime_gameplay_ready(void) {
@@ -1322,6 +1326,7 @@ __attribute__((constructor)) static void ZonaAppleInjectedBootstrap(void) {
                 return;
             }
         }
+        [ZonaApplePathRedirect activateRedirect];
         dispatch_async(dispatch_get_main_queue(), ^{
             [[ZonaAppleRuntimeUI shared] installWhenReady];
         });

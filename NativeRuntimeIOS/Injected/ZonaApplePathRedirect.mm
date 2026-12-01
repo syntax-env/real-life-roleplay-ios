@@ -7,11 +7,12 @@
 #import <string.h>
 #import <sys/stat.h>
 #import <unistd.h>
-#include <atomic>
 
 namespace {
 
-static std::atomic<bool> gZARedirectReady{false};
+// Zero-initialized in .bss before dyld runs; stays 0 until explicitly enabled
+// after UIKit/Foundation init (and right before GTA boots in Slim IPA mode).
+static volatile int gZARedirectReady = 0;
 static thread_local bool gZAInRedirect = false;
 
 struct ZAGuard {
@@ -240,7 +241,7 @@ static NSArray<NSString *> *ZACandidatePaths(NSString *relative) {
 }
 
 static NSString *ZAResolveRedirect(const char *raw) {
-    if (!gZARedirectReady.load(std::memory_order_acquire) || gZAInRedirect || ZAIsSystemPathFast(raw)) {
+    if (!gZARedirectReady || gZAInRedirect || ZAIsSystemPathFast(raw)) {
         return nil;
     }
     ZAGuard guard;
@@ -259,7 +260,7 @@ static NSString *ZAResolveRedirect(const char *raw) {
 // this interposing dylib bypass interposition and invoke the real libSystem
 // implementations without needing dlsym(RTLD_NEXT, ...) during early dyld init.
 static FILE *ZAFopen(const char *path, const char *mode) {
-    if (!gZARedirectReady.load(std::memory_order_acquire) || gZAInRedirect || ZAIsSystemPathFast(path)) {
+    if (!gZARedirectReady || gZAInRedirect || ZAIsSystemPathFast(path)) {
         return fopen(path, mode);
     }
     @autoreleasepool {
@@ -276,7 +277,7 @@ static int ZAOpen(const char *path, int flags, ...) {
         mode = (mode_t)va_arg(ap, int);
         va_end(ap);
     }
-    if (!gZARedirectReady.load(std::memory_order_acquire) || gZAInRedirect || ZAIsSystemPathFast(path)) {
+    if (!gZARedirectReady || gZAInRedirect || ZAIsSystemPathFast(path)) {
         return (flags & O_CREAT) ? open(path, flags, mode) : open(path, flags);
     }
     @autoreleasepool {
@@ -287,7 +288,7 @@ static int ZAOpen(const char *path, int flags, ...) {
 }
 
 static int ZAAccess(const char *path, int mode) {
-    if (!gZARedirectReady.load(std::memory_order_acquire) || gZAInRedirect || ZAIsSystemPathFast(path)) {
+    if (!gZARedirectReady || gZAInRedirect || ZAIsSystemPathFast(path)) {
         return access(path, mode);
     }
     @autoreleasepool {
@@ -297,7 +298,7 @@ static int ZAAccess(const char *path, int mode) {
 }
 
 static int ZAStat(const char *path, struct stat *buf) {
-    if (!gZARedirectReady.load(std::memory_order_acquire) || gZAInRedirect || ZAIsSystemPathFast(path)) {
+    if (!gZARedirectReady || gZAInRedirect || ZAIsSystemPathFast(path)) {
         return stat(path, buf);
     }
     @autoreleasepool {
@@ -307,17 +308,13 @@ static int ZAStat(const char *path, struct stat *buf) {
 }
 
 static int ZALstat(const char *path, struct stat *buf) {
-    if (!gZARedirectReady.load(std::memory_order_acquire) || gZAInRedirect || ZAIsSystemPathFast(path)) {
+    if (!gZARedirectReady || gZAInRedirect || ZAIsSystemPathFast(path)) {
         return lstat(path, buf);
     }
     @autoreleasepool {
         NSString *redirect = ZAResolveRedirect(path);
         return lstat(redirect ? redirect.fileSystemRepresentation : path, buf);
     }
-}
-
-__attribute__((constructor)) static void ZAPathRedirectActivate(void) {
-    gZARedirectReady.store(true, std::memory_order_release);
 }
 
 #define ZA_INTERPOSE(_replacement, _replacee) \
@@ -335,6 +332,13 @@ ZA_INTERPOSE(ZALstat, lstat);
 } // namespace
 
 @implementation ZonaApplePathRedirect
+
++ (void)activateRedirect {
+    // Prime cached directory while redirect is still disabled, then enable atomically.
+    (void)[self gameDataDirectory];
+    __sync_synchronize();
+    gZARedirectReady = 1;
+}
 
 + (NSURL *)gameDataDirectory {
     static NSURL *cachedDir = nil;

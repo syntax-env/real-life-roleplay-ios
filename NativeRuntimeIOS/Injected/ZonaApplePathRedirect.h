@@ -3,6 +3,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 @interface ZonaApplePathRedirect : NSObject
++ (void)activateRedirect;
 + (NSURL *)gameDataDirectory;
 + (nullable NSString *)redirectedPathForPath:(const char *)path;
 + (BOOL)hasMinimumGameData;
