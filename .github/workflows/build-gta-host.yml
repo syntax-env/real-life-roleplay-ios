@@ -28,13 +28,23 @@ on:
         required: false
         default: "http://192.168.100.210:3332"
         type: string
+      runner:
+        description: "macOS runner (use Intel if ARM64 queue is busy)"
+        required: false
+        default: "macos-15-intel"
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-14
+          - macos-latest
 
 permissions:
   contents: read
 
 jobs:
   build-gta-host:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 90
 
     steps:
