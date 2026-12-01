@@ -28,6 +28,11 @@ on:
         required: false
         default: "http://192.168.100.210:3332"
         type: string
+      slim_ipa:
+        description: "Build slim ~15MB IPA (auto-downloads game data from API on launch)"
+        required: false
+        default: true
+        type: boolean
       runner:
         description: "macOS runner (use Intel if ARM64 queue is busy)"
         required: false
@@ -109,6 +114,7 @@ jobs:
           SERVER_HOST: ${{ inputs.server_host || '192.168.100.210' }}
           SERVER_PORT: ${{ inputs.server_port || '7777' }}
           API_BASE_URL: ${{ inputs.api_base_url || 'http://192.168.100.210:3332' }}
+          SLIM_IPA: ${{ inputs.slim_ipa && '1' || '0' }}
         run: |
           set -euxo pipefail
           chmod +x Scripts/build_gta_host_ipa.sh
@@ -123,6 +129,7 @@ jobs:
           SERVER_HOST="$SERVER_HOST" \
           SERVER_PORT="$SERVER_PORT" \
           API_BASE_URL="$API_BASE_URL" \
+          SLIM_IPA="$SLIM_IPA" \
           ./Scripts/build_gta_host_ipa.sh
 
       - name: Verify output

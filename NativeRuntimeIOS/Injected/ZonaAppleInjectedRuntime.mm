@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
+#import <objc/runtime.h>
 
 #include <memory>
 #include <string>
@@ -9,6 +10,7 @@
 #include "GTAIOSBridge.h"
 
 static NSString * const RLNicknameKey = @"RealLifeRP.nickname";
+static NSString * const RLCustomAPIURLKey = @"RealLifeRP.apiBaseURL";
 static const NSUInteger kMaxChatLines = 80;
 
 static NSDictionary *RLConfig(void) {
@@ -30,7 +32,11 @@ static NSInteger RLInteger(NSString *key, NSInteger fallback) {
     id value = RLConfig()[key];
     return [value respondsToSelector:@selector(integerValue)] ? [value integerValue] : fallback;
 }
-static NSString *RLAPIBase(void) { return RLString(@"api_base_url", @"http://192.168.100.210:3332"); }
+static NSString *RLAPIBase(void) {
+    NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:RLCustomAPIURLKey];
+    if (saved.length > 0) return saved;
+    return RLString(@"api_base_url", @"http://192.168.100.210:3332");
+}
 static NSString *RLServerHost(void) { return RLString(@"server_host", @"192.168.100.210"); }
 static NSInteger RLServerPort(void) { return RLInteger(@"server_port", 7777); }
 
@@ -952,8 +958,349 @@ static NSString *RLStripSampColors(NSString *text) {
 
 @end
 
+#pragma mark - Pre-Boot Auto-Updater Gate (Slim IPA Mode)
+
+typedef void (*RLSetDelegateIMP)(id, SEL, id<UIApplicationDelegate>);
+typedef BOOL (*RLDidFinishLaunchingIMP)(id, SEL, UIApplication *, NSDictionary *);
+
+static RLSetDelegateIMP gOrigSetDelegate = NULL;
+static RLDidFinishLaunchingIMP gOrigDidFinishLaunching = NULL;
+static BOOL gDelegateHookInstalled = NO;
+
+@interface RLPrebootUpdaterController : UIViewController <UITextFieldDelegate>
+@property(nonatomic, strong) ZonaAppleDataSync *dataSync;
+@property(nonatomic, strong) UILabel *titleLabel;
+@property(nonatomic, strong) UILabel *subtitleLabel;
+@property(nonatomic, strong) UITextField *apiField;
+@property(nonatomic, strong) UIProgressView *progressView;
+@property(nonatomic, strong) UILabel *percentLabel;
+@property(nonatomic, strong) UILabel *statusLabel;
+@property(nonatomic, strong) UIButton *retryButton;
+@property(nonatomic, strong) UIButton *launchButton;
+@property(nonatomic, assign) BOOL startedInitialCheck;
+@property(nonatomic, copy) void (^onReadyToBootGame)(void);
+@end
+
+@implementation RLPrebootUpdaterController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.dataSync = [ZonaAppleDataSync new];
+    self.view.backgroundColor = [UIColor colorWithRed:0.04 green:0.06 blue:0.10 alpha:1.0];
+
+    UIView *card = [UIView new];
+    card.backgroundColor = [UIColor colorWithRed:0.08 green:0.10 blue:0.16 alpha:0.96];
+    card.layer.cornerRadius = 18;
+    card.layer.borderWidth = 1;
+    card.layer.borderColor = [UIColor colorWithRed:0.18 green:0.53 blue:1.0 alpha:0.55].CGColor;
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:card];
+
+    self.titleLabel = [UILabel new];
+    self.titleLabel.text = @"REAL LIFE ROLEPLAY";
+    self.titleLabel.textColor = UIColor.whiteColor;
+    self.titleLabel.font = [UIFont systemFontOfSize:22 weight:UIFontWeightBlack];
+    self.titleLabel.textAlignment = NSTextAlignmentCenter;
+
+    self.subtitleLabel = [UILabel new];
+    self.subtitleLabel.text = @"Game Data Auto-Updater • SA-MP iOS";
+    self.subtitleLabel.textColor = [UIColor colorWithRed:0.55 green:0.76 blue:1.0 alpha:1.0];
+    self.subtitleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    self.subtitleLabel.textAlignment = NSTextAlignmentCenter;
+
+    self.apiField = [UITextField new];
+    self.apiField.text = RLAPIBase();
+    self.apiField.textColor = UIColor.whiteColor;
+    self.apiField.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightMedium];
+    self.apiField.backgroundColor = [UIColor colorWithWhite:0.14 alpha:1.0];
+    self.apiField.layer.cornerRadius = 10;
+    self.apiField.layer.borderWidth = 1;
+    self.apiField.layer.borderColor = [UIColor colorWithWhite:0.28 alpha:1.0].CGColor;
+    self.apiField.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    self.apiField.autocorrectionType = UITextAutocorrectionTypeNo;
+    self.apiField.keyboardType = UIKeyboardTypeURL;
+    self.apiField.returnKeyType = UIReturnKeyDone;
+    self.apiField.delegate = self;
+    UIView *pad = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 10, 1)];
+    self.apiField.leftView = pad;
+    self.apiField.leftViewMode = UITextFieldViewModeAlways;
+
+    self.progressView = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+    self.progressView.progressTintColor = [UIColor colorWithRed:0.14 green:0.54 blue:1.0 alpha:1.0];
+    self.progressView.trackTintColor = [UIColor colorWithWhite:0.20 alpha:1.0];
+    self.progressView.progress = 0.0f;
+
+    self.percentLabel = [UILabel new];
+    self.percentLabel.text = @"0%";
+    self.percentLabel.textColor = UIColor.whiteColor;
+    self.percentLabel.font = [UIFont monospacedDigitSystemFontOfSize:14 weight:UIFontWeightBold];
+    self.percentLabel.textAlignment = NSTextAlignmentCenter;
+
+    self.statusLabel = [UILabel new];
+    self.statusLabel.text = @"Checking game data...";
+    self.statusLabel.textColor = [UIColor colorWithWhite:0.84 alpha:1.0];
+    self.statusLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
+    self.statusLabel.textAlignment = NSTextAlignmentCenter;
+    self.statusLabel.numberOfLines = 3;
+
+    self.retryButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.retryButton setTitle:@"Download / Retry" forState:UIControlStateNormal];
+    [self.retryButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    self.retryButton.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
+    self.retryButton.backgroundColor = [UIColor colorWithRed:0.10 green:0.46 blue:0.95 alpha:1.0];
+    self.retryButton.layer.cornerRadius = 10;
+    self.retryButton.hidden = YES;
+    [self.retryButton addTarget:self action:@selector(startSync) forControlEvents:UIControlEventTouchUpInside];
+
+    self.launchButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.launchButton setTitle:@"Launch Game" forState:UIControlStateNormal];
+    [self.launchButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    self.launchButton.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
+    self.launchButton.backgroundColor = [UIColor colorWithRed:0.12 green:0.62 blue:0.34 alpha:1.0];
+    self.launchButton.layer.cornerRadius = 10;
+    self.launchButton.hidden = YES;
+    [self.launchButton addTarget:self action:@selector(launchGameNow) forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[self.retryButton, self.launchButton]];
+    buttons.axis = UILayoutConstraintAxisHorizontal;
+    buttons.spacing = 10;
+    buttons.distribution = UIStackViewDistributionFillEqually;
+
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[
+        self.titleLabel, self.subtitleLabel, self.apiField,
+        self.progressView, self.percentLabel, self.statusLabel, buttons
+    ]];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 10;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:stack];
+
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [card.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        [card.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
+        [card.widthAnchor constraintLessThanOrEqualToConstant:440],
+        [card.widthAnchor constraintEqualToAnchor:safe.widthAnchor multiplier:0.86],
+        [stack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:20],
+        [stack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-20],
+        [stack.topAnchor constraintEqualToAnchor:card.topAnchor constant:18],
+        [stack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-18],
+        [self.apiField.heightAnchor constraintEqualToConstant:36],
+        [buttons.heightAnchor constraintEqualToConstant:40]
+    ]];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (self.startedInitialCheck) return;
+    self.startedInitialCheck = YES;
+    [self runStartupCheck];
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    [textField resignFirstResponder];
+    return YES;
+}
+
+- (NSURL *)resolvedAPIURL {
+    NSString *trimmed = [self.apiField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (trimmed.length > 0) {
+        [NSUserDefaults.standardUserDefaults setObject:trimmed forKey:RLCustomAPIURLKey];
+        [NSUserDefaults.standardUserDefaults synchronize];
+    }
+    NSString *target = trimmed.length > 0 ? trimmed : RLAPIBase();
+    return [NSURL URLWithString:target];
+}
+
+- (void)runStartupCheck {
+    NSURL *apiURL = [self resolvedAPIURL];
+    if (!apiURL) {
+        self.statusLabel.text = @"Invalid API URL. Enter your server address (e.g. http://192.168.100.210:3332).";
+        self.retryButton.hidden = NO;
+        self.launchButton.hidden = ![ZonaAppleDataSync isGameDataReady];
+        return;
+    }
+
+    self.retryButton.hidden = YES;
+    self.launchButton.hidden = YES;
+    self.statusLabel.text = @"Checking for game data updates...";
+
+    __weak RLPrebootUpdaterController *weakSelf = self;
+    [self.dataSync checkUpdateAvailableFromAPI:apiURL completion:^(BOOL needsUpdate, NSString * _Nullable remoteRevision, NSString *summary) {
+        RLPrebootUpdaterController *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.statusLabel.text = summary;
+        if (!needsUpdate && [ZonaAppleDataSync isGameDataReady]) {
+            strongSelf.progressView.progress = 1.0f;
+            strongSelf.percentLabel.text = @"100%";
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [strongSelf launchGameNow];
+            });
+            return;
+        }
+        [strongSelf startSync];
+    }];
+}
+
+- (void)startSync {
+    [self.apiField resignFirstResponder];
+    NSURL *apiURL = [self resolvedAPIURL];
+    if (!apiURL) {
+        self.statusLabel.text = @"Invalid API URL.";
+        self.retryButton.hidden = NO;
+        return;
+    }
+
+    self.retryButton.hidden = YES;
+    self.launchButton.hidden = YES;
+    self.apiField.enabled = NO;
+    UIApplication.sharedApplication.idleTimerDisabled = YES;
+
+    __weak RLPrebootUpdaterController *weakSelf = self;
+    [self.dataSync syncFromAPI:apiURL progress:^(double progress, NSString *message) {
+        RLPrebootUpdaterController *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.progressView.progress = (float)progress;
+        strongSelf.percentLabel.text = [NSString stringWithFormat:@"%d%%", (int)(progress * 100.0 + 0.5)];
+        strongSelf.statusLabel.text = message;
+    } completion:^(BOOL success, NSString *message) {
+        RLPrebootUpdaterController *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        UIApplication.sharedApplication.idleTimerDisabled = NO;
+        strongSelf.apiField.enabled = YES;
+        strongSelf.statusLabel.text = message;
+        if (success && [ZonaAppleDataSync isGameDataReady]) {
+            strongSelf.progressView.progress = 1.0f;
+            strongSelf.percentLabel.text = @"100%";
+            strongSelf.statusLabel.text = @"Game data ready! Launching Real Life Roleplay...";
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [strongSelf launchGameNow];
+            });
+        } else {
+            strongSelf.retryButton.hidden = NO;
+            strongSelf.launchButton.hidden = ![ZonaAppleDataSync isGameDataReady];
+        }
+    }];
+}
+
+- (void)launchGameNow {
+    UIApplication.sharedApplication.idleTimerDisabled = NO;
+    if (self.onReadyToBootGame) {
+        void (^cb)(void) = self.onReadyToBootGame;
+        self.onReadyToBootGame = nil;
+        cb();
+    }
+}
+
+@end
+
+@interface RLPrebootGate : NSObject
+@property(nonatomic, strong) UIWindow *updaterWindow;
+@property(nonatomic, strong) id<UIApplicationDelegate> capturedDelegate;
+@property(nonatomic, strong) UIApplication *capturedApp;
+@property(nonatomic, copy) NSDictionary *capturedLaunchOptions;
+@property(nonatomic, assign) BOOL gameBooted;
++ (instancetype)shared;
+- (BOOL)handleDidFinishLaunchingWithDelegate:(id<UIApplicationDelegate>)delegate
+                                 application:(UIApplication *)application
+                               launchOptions:(NSDictionary *)launchOptions;
+@end
+
+@implementation RLPrebootGate
+
++ (instancetype)shared {
+    static RLPrebootGate *instance;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ instance = [RLPrebootGate new]; });
+    return instance;
+}
+
+- (BOOL)handleDidFinishLaunchingWithDelegate:(id<UIApplicationDelegate>)delegate
+                                 application:(UIApplication *)application
+                               launchOptions:(NSDictionary *)launchOptions {
+    self.capturedDelegate = delegate;
+    self.capturedApp = application;
+    self.capturedLaunchOptions = launchOptions;
+
+    RLPrebootUpdaterController *vc = [RLPrebootUpdaterController new];
+    __weak RLPrebootGate *weakSelf = self;
+    vc.onReadyToBootGame = ^{
+        [weakSelf bootRealGame];
+    };
+
+    self.updaterWindow = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    self.updaterWindow.backgroundColor = [UIColor colorWithRed:0.04 green:0.06 blue:0.10 alpha:1.0];
+    self.updaterWindow.rootViewController = vc;
+    self.updaterWindow.windowLevel = UIWindowLevelNormal + 1;
+    [self.updaterWindow makeKeyAndVisible];
+    return YES;
+}
+
+- (void)bootRealGame {
+    if (self.gameBooted) return;
+    self.gameBooted = YES;
+
+    id<UIApplicationDelegate> delegate = self.capturedDelegate;
+    UIApplication *app = self.capturedApp;
+    NSDictionary *launchOptions = self.capturedLaunchOptions;
+
+    UIWindow *gameWindow = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    if ([delegate respondsToSelector:@selector(setWindow:)]) {
+        [(id)delegate setWindow:gameWindow];
+    }
+
+    NSString *sbName = NSBundle.mainBundle.infoDictionary[@"ZAOriginalMainStoryboard"];
+    if ([sbName isKindOfClass:NSString.class] && sbName.length > 0) {
+        UIStoryboard *sb = [UIStoryboard storyboardWithName:sbName bundle:NSBundle.mainBundle];
+        gameWindow.rootViewController = [sb instantiateInitialViewController];
+    }
+
+    if (gOrigDidFinishLaunching) {
+        gOrigDidFinishLaunching(delegate, @selector(application:didFinishLaunchingWithOptions:), app, launchOptions);
+    }
+
+    [gameWindow makeKeyAndVisible];
+    self.updaterWindow.hidden = YES;
+    self.updaterWindow.rootViewController = nil;
+    self.updaterWindow = nil;
+    self.capturedDelegate = nil;
+    self.capturedApp = nil;
+    self.capturedLaunchOptions = nil;
+
+    [[ZonaAppleRuntimeUI shared] installWhenReady];
+}
+
+@end
+
+static BOOL RLHookedDidFinishLaunching(id self, SEL _cmd, UIApplication *application, NSDictionary *launchOptions) {
+    return [[RLPrebootGate shared] handleDidFinishLaunchingWithDelegate:self
+                                                            application:application
+                                                          launchOptions:launchOptions];
+}
+
+static void RLHookedSetDelegate(id self, SEL _cmd, id<UIApplicationDelegate> delegate) {
+    if (gOrigSetDelegate) gOrigSetDelegate(self, _cmd, delegate);
+    if (!delegate || gDelegateHookInstalled) return;
+    gDelegateHookInstalled = YES;
+
+    Class cls = object_getClass(delegate);
+    SEL sel = @selector(application:didFinishLaunchingWithOptions:);
+    Method m = class_getInstanceMethod(cls, sel);
+    if (m) {
+        gOrigDidFinishLaunching = (RLDidFinishLaunchingIMP)method_getImplementation(m);
+        method_setImplementation(m, (IMP)RLHookedDidFinishLaunching);
+    } else {
+        class_addMethod(cls, sel, (IMP)RLHookedDidFinishLaunching, "B@:@@");
+    }
+}
+
+static BOOL RLNeedsPrebootUpdaterGate(void) {
+    NSString *sb = NSBundle.mainBundle.infoDictionary[@"ZAOriginalMainStoryboard"];
+    return [sb isKindOfClass:NSString.class] && sb.length > 0;
+}
+
 extern "C" __attribute__((visibility("default"))) const char *zonaapple_runtime_build(void) {
-    return "Real Life Roleplay GTA-host runtime 0.9.0 / SA-MP 0.3.7-R4";
+    return "Real Life Roleplay GTA-host runtime 0.9.1 / SA-MP 0.3.7-R4";
 }
 
 extern "C" __attribute__((visibility("default"))) int zonaapple_runtime_gameplay_ready(void) {
@@ -962,6 +1309,14 @@ extern "C" __attribute__((visibility("default"))) int zonaapple_runtime_gameplay
 
 __attribute__((constructor)) static void ZonaAppleInjectedBootstrap(void) {
     @autoreleasepool {
+        if (RLNeedsPrebootUpdaterGate()) {
+            Method m = class_getInstanceMethod(UIApplication.class, @selector(setDelegate:));
+            if (m) {
+                gOrigSetDelegate = (RLSetDelegateIMP)method_getImplementation(m);
+                method_setImplementation(m, (IMP)RLHookedSetDelegate);
+                return;
+            }
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             [[ZonaAppleRuntimeUI shared] installWhenReady];
         });

@@ -25,6 +25,7 @@ VERSION_CODE="${VERSION_CODE:-9}"
 SERVER_HOST="${SERVER_HOST:-192.168.100.210}"
 SERVER_PORT="${SERVER_PORT:-7777}"
 API_BASE_URL="${API_BASE_URL:-http://192.168.100.210:3332}"
+SLIM_IPA="${SLIM_IPA:-1}"
 EXPECTED_GTA_SHA256="6b91787eb204849a47bbbec5c04b6ebdf02668fb3a856c6b1c70391761323417"
 DYLIB_NAME="libZonaAppleRuntime.dylib"
 DYLIB_LOAD="@executable_path/Frameworks/$DYLIB_NAME"
@@ -57,6 +58,10 @@ mkdir -p "$OUT_DIR/Payload"
 APP="$OUT_DIR/Payload/RealLifeRoleplay.app"
 cp -a "$GTA_APP_PATH" "$APP"
 rm -rf "$APP/_CodeSignature" "$APP/SC_Info" "$APP/embedded.mobileprovision"
+if [[ "$SLIM_IPA" == "1" ]]; then
+  info "SLIM_IPA=1: removendo assets pesados (audio/texdb/anim/data/models/text/textures) para download automático via API"
+  rm -rf "$APP/audio" "$APP/texdb" "$APP/anim" "$APP/data" "$APP/models" "$APP/text" "$APP/textures"
+fi
 mkdir -p "$APP/Frameworks" "$OUT_DIR/obj"
 
 info "Configurando bundle $BUNDLE_ID"
@@ -73,14 +78,19 @@ set_plist ZAOriginalGTAVersion string "2.2.21"
 set_plist ZAOriginalGTABuild string "2025.0311.1526"
 set_plist ZARuntimeMode string "gta-ios-host-injection-v2"
 
-python3 - "$APP/Info.plist" "$BUNDLE_ID" <<'PY'
+python3 - "$APP/Info.plist" "$BUNDLE_ID" "$SLIM_IPA" <<'PY'
 import plistlib,sys
-p,bundle=sys.argv[1],sys.argv[2]
+p,bundle,slim=sys.argv[1],sys.argv[2],sys.argv[3]
 d=plistlib.load(open(p,'rb'))
 scheme={'CFBundleTypeRole':'Viewer','CFBundleURLName':bundle,'CFBundleURLSchemes':['reallifegame']}
 d['CFBundleURLTypes']=[scheme]
 d['NSLocalNetworkUsageDescription']='Real Life Roleplay uses your local Wi-Fi network to connect to the SA-MP server and download game data.'
 d['NSAppTransportSecurity']={'NSAllowsArbitraryLoads':True,'NSAllowsLocalNetworking':True}
+if slim == '1':
+    sb = d.pop('UIMainStoryboardFile', None)
+    if sb:
+        d['ZAOriginalMainStoryboard'] = sb
+    d['ZASlimIPA'] = True
 with open(p,'wb') as f: plistlib.dump(d,f,fmt=plistlib.FMT_BINARY)
 PY
 
