@@ -1,6 +1,0 @@
-.DS_Store
-DerivedData/
-*.xcuserstate
-xcuserdata/
-Backend/.env
-Backend/node_modules/
