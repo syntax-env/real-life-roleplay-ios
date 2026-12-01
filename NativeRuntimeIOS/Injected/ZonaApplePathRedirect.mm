@@ -9,6 +9,14 @@
 
 namespace {
 
+static thread_local bool gZAInRedirect = false;
+
+struct ZAGuard {
+    bool active;
+    ZAGuard() : active(!gZAInRedirect) { if (active) gZAInRedirect = true; }
+    ~ZAGuard() { if (active) gZAInRedirect = false; }
+};
+
 static NSArray<NSArray<NSString *> *> *ZARequiredAssetGroups(void) {
     return @[
         @[@"texdb/gta3/gta3.img", @"texdb/gta3.img", @"gta3.img"],
@@ -210,6 +218,8 @@ static NSArray<NSString *> *ZACandidatePaths(NSString *relative) {
 }
 
 static NSString *ZAResolveRedirect(const char *raw) {
+    if (!raw || !*raw || gZAInRedirect) return nil;
+    ZAGuard guard;
     NSString *relative = ZANormalizedRelativePath(raw);
     if (!relative) return nil;
     for (NSString *candidate in ZACandidatePaths(relative)) {
@@ -302,8 +312,14 @@ ZA_INTERPOSE(ZALstat, lstat);
 @implementation ZonaApplePathRedirect
 
 + (NSURL *)gameDataDirectory {
-    NSURL *base = [[[NSFileManager defaultManager] URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
-    return [[base URLByAppendingPathComponent:@"ZonaApple" isDirectory:YES] URLByAppendingPathComponent:@"GameData" isDirectory:YES];
+    static NSURL *cachedDir = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        ZAGuard guard;
+        NSURL *base = [[[NSFileManager defaultManager] URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
+        cachedDir = [[base URLByAppendingPathComponent:@"ZonaApple" isDirectory:YES] URLByAppendingPathComponent:@"GameData" isDirectory:YES];
+    });
+    return cachedDir;
 }
 
 + (NSString *)redirectedPathForPath:(const char *)path {

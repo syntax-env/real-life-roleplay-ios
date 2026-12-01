@@ -88,6 +88,7 @@ d['NSLocalNetworkUsageDescription']='Real Life Roleplay uses your local Wi-Fi ne
 d['NSAppTransportSecurity']={'NSAllowsArbitraryLoads':True,'NSAllowsLocalNetworking':True}
 if slim == '1':
     sb = d.pop('UIMainStoryboardFile', None)
+    d.pop('UIMainStoryboardFile~ipad', None)
     if sb:
         d['ZAOriginalMainStoryboard'] = sb
     d['ZASlimIPA'] = True

@@ -961,11 +961,9 @@ static NSString *RLStripSampColors(NSString *text) {
 #pragma mark - Pre-Boot Auto-Updater Gate (Slim IPA Mode)
 
 typedef void (*RLSetDelegateIMP)(id, SEL, id<UIApplicationDelegate>);
-typedef BOOL (*RLDidFinishLaunchingIMP)(id, SEL, UIApplication *, NSDictionary *);
 
 static RLSetDelegateIMP gOrigSetDelegate = NULL;
-static RLDidFinishLaunchingIMP gOrigDidFinishLaunching = NULL;
-static BOOL gDelegateHookInstalled = NO;
+static BOOL gDelegateReplaced = NO;
 
 @interface RLPrebootUpdaterController : UIViewController <UITextFieldDelegate>
 @property(nonatomic, strong) ZonaAppleDataSync *dataSync;
@@ -982,6 +980,14 @@ static BOOL gDelegateHookInstalled = NO;
 @end
 
 @implementation RLPrebootUpdaterController
+
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    return UIInterfaceOrientationMaskLandscape;
+}
+
+- (BOOL)shouldAutorotate {
+    return YES;
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -1194,16 +1200,14 @@ static BOOL gDelegateHookInstalled = NO;
 
 @end
 
-@interface RLPrebootGate : NSObject
-@property(nonatomic, strong) UIWindow *updaterWindow;
-@property(nonatomic, strong) id<UIApplicationDelegate> capturedDelegate;
-@property(nonatomic, strong) UIApplication *capturedApp;
+@interface RLPrebootGate : NSObject <UIApplicationDelegate>
+@property(nonatomic, strong) UIWindow *window;
+@property(nonatomic, strong) id<UIApplicationDelegate> realDelegate;
+@property(nonatomic, weak) UIApplication *capturedApp;
 @property(nonatomic, copy) NSDictionary *capturedLaunchOptions;
 @property(nonatomic, assign) BOOL gameBooted;
 + (instancetype)shared;
-- (BOOL)handleDidFinishLaunchingWithDelegate:(id<UIApplicationDelegate>)delegate
-                                 application:(UIApplication *)application
-                               launchOptions:(NSDictionary *)launchOptions;
+- (void)bootRealGame;
 @end
 
 @implementation RLPrebootGate
@@ -1215,10 +1219,11 @@ static BOOL gDelegateHookInstalled = NO;
     return instance;
 }
 
-- (BOOL)handleDidFinishLaunchingWithDelegate:(id<UIApplicationDelegate>)delegate
-                                 application:(UIApplication *)application
-                               launchOptions:(NSDictionary *)launchOptions {
-    self.capturedDelegate = delegate;
+- (UIInterfaceOrientationMask)application:(UIApplication *)application supportedInterfaceOrientationsForWindow:(UIWindow *)window {
+    return UIInterfaceOrientationMaskLandscape;
+}
+
+- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     self.capturedApp = application;
     self.capturedLaunchOptions = launchOptions;
 
@@ -1228,11 +1233,10 @@ static BOOL gDelegateHookInstalled = NO;
         [weakSelf bootRealGame];
     };
 
-    self.updaterWindow = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-    self.updaterWindow.backgroundColor = [UIColor colorWithRed:0.04 green:0.06 blue:0.10 alpha:1.0];
-    self.updaterWindow.rootViewController = vc;
-    self.updaterWindow.windowLevel = UIWindowLevelNormal + 1;
-    [self.updaterWindow makeKeyAndVisible];
+    self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    self.window.backgroundColor = [UIColor colorWithRed:0.04 green:0.06 blue:0.10 alpha:1.0];
+    self.window.rootViewController = vc;
+    [self.window makeKeyAndVisible];
     return YES;
 }
 
@@ -1240,9 +1244,13 @@ static BOOL gDelegateHookInstalled = NO;
     if (self.gameBooted) return;
     self.gameBooted = YES;
 
-    id<UIApplicationDelegate> delegate = self.capturedDelegate;
-    UIApplication *app = self.capturedApp;
+    id<UIApplicationDelegate> delegate = self.realDelegate;
+    UIApplication *app = self.capturedApp ?: UIApplication.sharedApplication;
     NSDictionary *launchOptions = self.capturedLaunchOptions;
+
+    if (delegate && gOrigSetDelegate) {
+        gOrigSetDelegate(app, @selector(setDelegate:), delegate);
+    }
 
     UIWindow *gameWindow = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     if ([delegate respondsToSelector:@selector(setWindow:)]) {
@@ -1255,16 +1263,23 @@ static BOOL gDelegateHookInstalled = NO;
         gameWindow.rootViewController = [sb instantiateInitialViewController];
     }
 
-    if (gOrigDidFinishLaunching) {
-        gOrigDidFinishLaunching(delegate, @selector(application:didFinishLaunchingWithOptions:), app, launchOptions);
+    if ([delegate respondsToSelector:@selector(application:willFinishLaunchingWithOptions:)]) {
+        [delegate application:app willFinishLaunchingWithOptions:launchOptions];
+    }
+    if ([delegate respondsToSelector:@selector(application:didFinishLaunchingWithOptions:)]) {
+        [delegate application:app didFinishLaunchingWithOptions:launchOptions];
     }
 
     [gameWindow makeKeyAndVisible];
-    self.updaterWindow.hidden = YES;
-    self.updaterWindow.rootViewController = nil;
-    self.updaterWindow = nil;
-    self.capturedDelegate = nil;
-    self.capturedApp = nil;
+    self.window.hidden = YES;
+    self.window.rootViewController = nil;
+    self.window = nil;
+
+    if ([delegate respondsToSelector:@selector(applicationDidBecomeActive:)]) {
+        [delegate applicationDidBecomeActive:app];
+    }
+
+    self.realDelegate = nil;
     self.capturedLaunchOptions = nil;
 
     [[ZonaAppleRuntimeUI shared] installWhenReady];
@@ -1272,25 +1287,15 @@ static BOOL gDelegateHookInstalled = NO;
 
 @end
 
-static BOOL RLHookedDidFinishLaunching(id self, SEL _cmd, UIApplication *application, NSDictionary *launchOptions) {
-    return [[RLPrebootGate shared] handleDidFinishLaunchingWithDelegate:self
-                                                            application:application
-                                                          launchOptions:launchOptions];
-}
-
 static void RLHookedSetDelegate(id self, SEL _cmd, id<UIApplicationDelegate> delegate) {
-    if (gOrigSetDelegate) gOrigSetDelegate(self, _cmd, delegate);
-    if (!delegate || gDelegateHookInstalled) return;
-    gDelegateHookInstalled = YES;
-
-    Class cls = object_getClass(delegate);
-    SEL sel = @selector(application:didFinishLaunchingWithOptions:);
-    Method m = class_getInstanceMethod(cls, sel);
-    if (m) {
-        gOrigDidFinishLaunching = (RLDidFinishLaunchingIMP)method_getImplementation(m);
-        method_setImplementation(m, (IMP)RLHookedDidFinishLaunching);
-    } else {
-        class_addMethod(cls, sel, (IMP)RLHookedDidFinishLaunching, "B@:@@");
+    if (!delegate || delegate == [RLPrebootGate shared] || gDelegateReplaced) {
+        if (gOrigSetDelegate) gOrigSetDelegate(self, _cmd, delegate);
+        return;
+    }
+    gDelegateReplaced = YES;
+    [RLPrebootGate shared].realDelegate = delegate;
+    if (gOrigSetDelegate) {
+        gOrigSetDelegate(self, _cmd, [RLPrebootGate shared]);
     }
 }
 
