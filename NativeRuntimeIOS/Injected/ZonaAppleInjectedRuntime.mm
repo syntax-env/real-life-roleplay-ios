@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -1100,6 +1101,84 @@ static void RLUncaughtExceptionHandler(NSException *exception) {
     RLWriteCrashReportText("NSException", 0, nullptr, msg.UTF8String);
 }
 
+static uintptr_t RLGtasaImageBase(void) {
+    uint32_t count = _dyld_image_count();
+    for (uint32_t i = 0; i < count; ++i) {
+        const char *name = _dyld_get_image_name(i);
+        if (!name) continue;
+        const char *slash = std::strrchr(name, '/');
+        const char *leaf = slash ? slash + 1 : name;
+        if (std::strcmp(leaf, "gtasa") == 0) {
+            return (uintptr_t)_dyld_get_image_header(i);
+        }
+    }
+    return count ? (uintptr_t)_dyld_get_image_header(0) : 0;
+}
+
+static void RLRockstarNoOp0(id self, SEL _cmd) { (void)self; (void)_cmd; }
+static void RLRockstarNoOp1(id self, SEL _cmd, id a) { (void)self; (void)_cmd; (void)a; }
+static void RLRockstarNoOp2(id self, SEL _cmd, id a, id b) { (void)self; (void)_cmd; (void)a; (void)b; }
+static BOOL RLRockstarInTrial(id self, SEL _cmd) { (void)self; (void)_cmd; return NO; }
+
+static void RLRockstarShowGate(id self, SEL _cmd, int gate) {
+    (void)self; (void)_cmd;
+    // Immediately report gate=passed(true) via gtasa's native C++ gate callback (RVA 0x3a9ac in v2.2.21).
+    uintptr_t base = RLGtasaImageBase();
+    if (!base) return;
+    const uint32_t *prologue = (const uint32_t *)(base + 0x3a9ac);
+    if (*prologue == 0xd10183ffu) {
+        typedef void (*RLGateCallbackFn)(int, bool);
+        RLGateCallbackFn cb = (RLGateCallbackFn)(base + 0x3a9ac);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            cb(gate, true);
+        });
+    }
+}
+
+static void RLInstallRockstarMobileBypass(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        SEL setupSel = sel_registerName("rockstarSetup:options:");
+        Class targetCls = NSClassFromString(@"_TtC5gtasaP33_96E35FC45676EDB0B02285BAED4CCAB620ImplPlatformServices");
+        if (!targetCls || !class_getInstanceMethod(targetCls, setupSel)) {
+            targetCls = Nil;
+            unsigned int count = 0;
+            Class *classes = objc_copyClassList(&count);
+            if (classes) {
+                for (unsigned int i = 0; i < count; ++i) {
+                    const char *cname = class_getName(classes[i]);
+                    if (cname && std::strstr(cname, "ImplPlatformServices") != nullptr) {
+                        if (class_getInstanceMethod(classes[i], setupSel)) {
+                            targetCls = classes[i];
+                            break;
+                        }
+                    }
+                }
+                free(classes);
+            }
+        }
+        if (!targetCls) return;
+
+        auto replace = [&](const char *selName, IMP imp) {
+            Method m = class_getInstanceMethod(targetCls, sel_registerName(selName));
+            if (m) method_setImplementation(m, imp);
+        };
+
+        // Bypass RockstarMobile.Rockstar.setup() which crashes with Swift `try!` SIGTRAP
+        // on sideloaded/ESign builds lacking the 'rockstar' shared keychain entitlement.
+        replace("rockstarSetup:options:", (IMP)RLRockstarNoOp2);
+        replace("rockstarInTrial", (IMP)RLRockstarInTrial);
+        replace("rockstarShowGate:", (IMP)RLRockstarShowGate);
+        replace("rockstarShowInitial", (IMP)RLRockstarNoOp0);
+        replace("rockstarSignIn", (IMP)RLRockstarNoOp0);
+        replace("rockstarSignOut", (IMP)RLRockstarNoOp0);
+        replace("rockstarDeleteAccount", (IMP)RLRockstarNoOp0);
+        replace("rockstarSetLocalePriority:", (IMP)RLRockstarNoOp1);
+        replace("rockstarShowCloudDisabled", (IMP)RLRockstarNoOp0);
+        replace("rockstarRequestReview", (IMP)RLRockstarNoOp0);
+    });
+}
+
 static void RLInstallCrashHandlers(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -1449,6 +1528,8 @@ static void RLInstallCrashHandlers(void) {
     self.gameBooted = YES;
 
     RLInstallCrashHandlers();
+    gRLBootStage = "bypassRockstarMobile";
+    RLInstallRockstarMobileBypass();
     gRLBootStage = "activateRedirect";
 
     // Activate GTA/SA-MP filesystem redirection only now that UIKit & downloaded data are ready.
@@ -1558,6 +1639,7 @@ __attribute__((constructor)) static void ZonaAppleInjectedBootstrap(void) {
                 return;
             }
         }
+        RLInstallRockstarMobileBypass();
         [ZonaApplePathRedirect activateRedirect];
         dispatch_async(dispatch_get_main_queue(), ^{
             [[ZonaAppleRuntimeUI shared] installWhenReady];
