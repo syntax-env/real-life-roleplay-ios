@@ -1130,7 +1130,7 @@ static void RLInstallCrashHandlers(void) {
 @property(nonatomic, strong) UILabel *percentLabel;
 @property(nonatomic, strong) UILabel *statusLabel;
 @property(nonatomic, strong) UITextView *crashLogView;
-@property(nonatomic, strong) UIButton *copyCrashButton;
+@property(nonatomic, strong) UIButton *crashCopyButton;
 @property(nonatomic, strong) UIButton *retryButton;
 @property(nonatomic, strong) UIButton *launchButton;
 @property(nonatomic, assign) BOOL startedInitialCheck;
@@ -1218,14 +1218,14 @@ static void RLInstallCrashHandlers(void) {
     self.crashLogView.layer.borderColor = [UIColor colorWithRed:0.95 green:0.30 blue:0.30 alpha:0.6].CGColor;
     self.crashLogView.hidden = YES;
 
-    self.copyCrashButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.copyCrashButton setTitle:@"Copy Crash" forState:UIControlStateNormal];
-    [self.copyCrashButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    self.copyCrashButton.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
-    self.copyCrashButton.backgroundColor = [UIColor colorWithRed:0.75 green:0.22 blue:0.22 alpha:1.0];
-    self.copyCrashButton.layer.cornerRadius = 10;
-    self.copyCrashButton.hidden = YES;
-    [self.copyCrashButton addTarget:self action:@selector(copyCrashLog) forControlEvents:UIControlEventTouchUpInside];
+    self.crashCopyButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.crashCopyButton setTitle:@"Copy Crash" forState:UIControlStateNormal];
+    [self.crashCopyButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    self.crashCopyButton.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+    self.crashCopyButton.backgroundColor = [UIColor colorWithRed:0.75 green:0.22 blue:0.22 alpha:1.0];
+    self.crashCopyButton.layer.cornerRadius = 10;
+    self.crashCopyButton.hidden = YES;
+    [self.crashCopyButton addTarget:self action:@selector(handleCopyCrashLog) forControlEvents:UIControlEventTouchUpInside];
 
     self.retryButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.retryButton setTitle:@"Download / Retry" forState:UIControlStateNormal];
@@ -1245,7 +1245,7 @@ static void RLInstallCrashHandlers(void) {
     self.launchButton.hidden = YES;
     [self.launchButton addTarget:self action:@selector(launchGameNow) forControlEvents:UIControlEventTouchUpInside];
 
-    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[self.copyCrashButton, self.retryButton, self.launchButton]];
+    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[self.crashCopyButton, self.retryButton, self.launchButton]];
     buttons.axis = UILayoutConstraintAxisHorizontal;
     buttons.spacing = 8;
     buttons.distribution = UIStackViewDistributionFillEqually;
@@ -1276,7 +1276,7 @@ static void RLInstallCrashHandlers(void) {
     ]];
 }
 
-- (void)copyCrashLog {
+- (void)handleCopyCrashLog {
     if (self.crashLogView.text.length > 0) {
         UIPasteboard.generalPasteboard.string = self.crashLogView.text;
         self.statusLabel.text = @"Crash log copied to clipboard! Paste it to debug.";
@@ -1293,7 +1293,7 @@ static void RLInstallCrashHandlers(void) {
     if (prevCrash.length > 0) {
         self.crashLogView.text = prevCrash;
         self.crashLogView.hidden = NO;
-        self.copyCrashButton.hidden = NO;
+        self.crashCopyButton.hidden = NO;
         self.retryButton.hidden = NO;
         self.launchButton.hidden = ![ZonaAppleDataSync isGameDataReady];
         self.progressView.progress = [ZonaAppleDataSync isGameDataReady] ? 1.0f : 0.0f;
