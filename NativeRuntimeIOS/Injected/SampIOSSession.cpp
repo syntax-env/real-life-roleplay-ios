@@ -2177,7 +2177,7 @@ struct SampIOSSession::Impl {
             if (created) {
                 st.vehicle = created;
                 st.pendingSpawn = false;
-            } else if (++st.spawnAttempts >= 3) {
+            } else if (++st.spawnAttempts >= 40) {
                 st.pendingSpawn = false;
             }
         }
@@ -2206,7 +2206,7 @@ struct SampIOSSession::Impl {
             if (created) {
                 st.object = created;
                 st.pendingSpawn = false;
-            } else if (++st.spawnAttempts >= 2) {
+            } else if (++st.spawnAttempts >= 40) {
                 st.pendingSpawn = false;
             }
         }

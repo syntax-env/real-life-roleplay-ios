@@ -74,8 +74,11 @@ constexpr size_t    kPlayerInfoStride           = 0x1D8;
 constexpr size_t    kPedPoolStride              = 0x9C8;
 constexpr size_t    kCivilianPedAllocationSize  = 0x988;
 constexpr size_t    kObjectAllocationSize       = 0x1F8;
-constexpr uintptr_t kStreamingModelStateRVA     = 0x0086762C; // state byte; stride 0x14
+constexpr uintptr_t kStreamingModelInfoBaseRVA  = 0x0086761C; // CStreaming::ms_aInfoForModel[26316], stride 0x14
+constexpr uintptr_t kStreamingModelStateRVA     = 0x0086762C; // +0x10 m_nLoadState (0=None, 1=Loaded, 2=Requested, 3=Channeled, 4=Finishing)
 constexpr size_t    kStreamingModelStride       = 0x14;
+constexpr uintptr_t kStreamingFilesBaseRVA      = 0x008E8064; // CStreaming::ms_files[8], stride 0x30 (+0x2C = stream handle)
+constexpr size_t    kStreamingFileStride        = 0x30;
 
 // Entity / CPlaceable / CVehicle fields confirmed from ARM64 read/write paths.
 constexpr size_t kSimplePosXOffset    = 0x08;
@@ -288,10 +291,27 @@ float GTAIOSMappedEngine::findPlayerHeading(int player) const {
     return std::isfinite(value) ? value : 0.0f;
 }
 
+static bool hasValidStreamArchiveEntry(uintptr_t base, int model) {
+    if (!base || model < 0 || model >= 20000) return false;
+    const uint8_t* info = reinterpret_cast<const uint8_t*>(
+        base + kStreamingModelInfoBaseRVA + static_cast<size_t>(model) * kStreamingModelStride);
+    if (info[0x10] == 1) return true; // already LOADSTATE_LOADED
+    const uint32_t cdSize = *reinterpret_cast<const uint32_t*>(info + 0x0C);
+    const uint8_t imgId   = info[0x07];
+    if (cdSize == 0 || imgId == 0 || imgId >= 8) return false;
+    const uint8_t* fileEntry = reinterpret_cast<const uint8_t*>(
+        base + kStreamingFilesBaseRVA + static_cast<size_t>(imgId) * kStreamingFileStride);
+    const uint32_t streamHandle = *reinterpret_cast<const uint32_t*>(fileEntry + 0x2C);
+    return streamHandle != 0;
+}
+
 bool GTAIOSMappedEngine::requestModel(int model, int flags) const {
-    const auto st = validate(); if (!st.streamingCoreReady || model < 0 || model >= 20000) return false;
+    const auto st = validate();
+    if (!st.streamingCoreReady || model < 0 || model >= 20000) return false;
+    const uintptr_t base = imageBase();
+    if (!hasValidStreamArchiveEntry(base, model)) return false;
     using Fn = void (*)(int, uint32_t);
-    reinterpret_cast<Fn>(imageBase() + kStreamingRequestModelRVA)(model, static_cast<uint32_t>(flags));
+    reinterpret_cast<Fn>(base + kStreamingRequestModelRVA)(model, static_cast<uint32_t>(flags));
     return true;
 }
 
@@ -306,19 +326,26 @@ bool GTAIOSMappedEngine::isModelLoaded(int model) const {
     const auto st = validate();
     if (!st.streamingCoreReady || model < 0 || model >= 20000) return false;
     const uintptr_t state = imageBase() + kStreamingModelStateRVA + static_cast<uintptr_t>(model) * kStreamingModelStride;
-    return *reinterpret_cast<const uint8_t*>(state) == 2;
+    // GTA SA iOS 2.2.21 CStreamingInfo::m_nLoadState: 1 = LOADSTATE_LOADED, 2 = LOADSTATE_REQUESTED.
+    return *reinterpret_cast<const uint8_t*>(state) == 1;
 }
 
 bool GTAIOSMappedEngine::prepareModel(int model, int flags) const {
     if (model < 0 || model >= 20000) return false;
     const uintptr_t base = imageBase();
     if (!base) return false;
-    // Never request a model slot that has no CBaseModelInfo entry (prevents streaming/CWorld crashes).
+    // Never request a model slot without a valid CBaseModelInfo AND a valid CD archive entry
+    // (otherwise CdStreamThread calls OS_FileSetPosition(NULL, offset) -> SIGSEGV fault=0x8!).
     void* mi = reinterpret_cast<void* const*>(base + kModelInfoPtrsRVA)[model];
     if (!mi) return false;
-    if (isModelLoaded(model)) return true;
-    if (!requestModel(model, flags)) return false;
-    if (!loadRequestedModels()) return false;
+    const uint8_t loadState = *reinterpret_cast<const uint8_t*>(
+        base + kStreamingModelStateRVA + static_cast<uintptr_t>(model) * kStreamingModelStride);
+    if (loadState == 1) return true; // LOADSTATE_LOADED
+    if (!hasValidStreamArchiveEntry(base, model)) return false;
+    if (loadState == 0) {
+        if (!requestModel(model, flags)) return false;
+    }
+    loadRequestedModels();
     return isModelLoaded(model);
 }
 
