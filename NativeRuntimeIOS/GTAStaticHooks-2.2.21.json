@@ -23,6 +23,30 @@
       "rva": "0x0016091C",
       "expected_bytes": ["0xFF", "0xC3", "0x01", "0xD1", "0xFC", "0x6F", "0x01", "0xA9"],
       "enabled": true
+    },
+    {
+      "name": "CModelInfo::AddPedModel",
+      "rva": "0x0022DC38",
+      "expected_bytes": ["0xF4", "0x4F", "0xBE", "0xA9", "0xFD", "0x7B", "0x01", "0xA9"],
+      "enabled": true
+    },
+    {
+      "name": "CModelInfo::AddVehicleModel",
+      "rva": "0x0022DBE0",
+      "expected_bytes": ["0xF4", "0x4F", "0xBE", "0xA9", "0xFD", "0x7B", "0x01", "0xA9"],
+      "enabled": true
+    },
+    {
+      "name": "CModelInfo::AddAtomicModel",
+      "rva": "0x0022D3D8",
+      "expected_bytes": ["0xF4", "0x4F", "0xBE", "0xA9", "0xFD", "0x7B", "0x01", "0xA9"],
+      "enabled": true
+    },
+    {
+      "name": "CModelInfo::AddTimeModel",
+      "rva": "0x0022DAD8",
+      "expected_bytes": ["0xF4", "0x4F", "0xBE", "0xA9", "0xFD", "0x7B", "0x01", "0xA9"],
+      "enabled": true
     }
   ]
 }

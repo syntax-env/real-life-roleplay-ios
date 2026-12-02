@@ -68,6 +68,7 @@ public:
     bool destroyWorldObject(void* object) const;
 
     // Boot state machine & full SA-MP RP script opcode bridge (GTA SA iOS 2.2.21).
+    bool installModelLimitAdjusterHooks() const;
     uint32_t gameState() const;
     bool isWorldRunning() const;
     bool unblockRockstarBootFlags() const;

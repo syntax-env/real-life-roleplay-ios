@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include "GTAIOSMappedEngine.h"
@@ -51,6 +52,21 @@ constexpr uintptr_t kScriptCommandTableRVA      = 0x0049AB08; // 27 x {fn, adj} 
 constexpr uintptr_t kScriptBucket0FnRVA         = 0x000DD1B4; // ProcessCommands0To99 anchor
 constexpr uintptr_t kVehiclePoolPtrRVA          = 0x00734FE0; // CPools::ms_pVehiclePool
 constexpr size_t    kVehiclePoolStride          = 0xC68;
+// CModelInfo fixed CStore addresses, capacities, and constructors (GTA SA iOS 2.2.21).
+constexpr uintptr_t kModelInfoPtrsRVA           = 0x007BC170; // CBaseModelInfo* ms_modelInfoPtrs[20000]
+constexpr uintptr_t kBaseModelInfoCtorRVA       = 0x0022C470;
+constexpr uintptr_t kVehicleModelInfoCtorRVA    = 0x0022F5AC;
+constexpr uintptr_t kPedStoreCountRVA           = 0x0065FA70; // capacity 278 (0x8250 / 0x78)
+constexpr int32_t   kPedStoreVanillaCap         = 278;
+constexpr uintptr_t kPedModelInfoVTableRVA      = 0x004A6A50; // 0x4A6A40 + 0x10
+constexpr uintptr_t kVehicleStoreCountRVA       = 0x006070A8; // capacity 212 (0x589C0 / 0x6B0)
+constexpr int32_t   kVehicleStoreVanillaCap     = 212;
+constexpr uintptr_t kAtomicStoreCountRVA        = 0x00509608; // capacity 14000 (0xF6180 / 0x48)
+constexpr int32_t   kAtomicStoreVanillaCap      = 14000;
+constexpr uintptr_t kAtomicModelInfoVTableRVA   = 0x004A6588; // 0x4A6578 + 0x10
+constexpr uintptr_t kTimeStoreCountRVA          = 0x00600D78; // capacity 169
+constexpr int32_t   kTimeStoreVanillaCap        = 169;
+constexpr uintptr_t kTimeModelInfoVTableRVA     = 0x004A68F0; // 0x4A68E0 + 0x10
 constexpr size_t    kPlayerInfoStride           = 0x1D8;
 constexpr size_t    kPedPoolStride              = 0x9C8;
 constexpr size_t    kCivilianPedAllocationSize  = 0x988;
@@ -579,7 +595,118 @@ static_assert(offsetof(GTAScriptThreadIOS, localVars) == 0x6C, "localVars offset
 static_assert(offsetof(GTAScriptThreadIOS, condResult) == 0x115, "condResult offset mismatch");
 static_assert(offsetof(GTAScriptThreadIOS, notFlag) == 0x122, "notFlag offset mismatch");
 static_assert(sizeof(GTAScriptThreadIOS) == 0x130, "GTAScriptThreadIOS size mismatch");
+
+using AddModelFn = void* (*)(int);
+static AddModelFn gOrigAddPedModel = nullptr;
+static AddModelFn gOrigAddVehicleModel = nullptr;
+static AddModelFn gOrigAddAtomicModel = nullptr;
+static AddModelFn gOrigAddTimeModel = nullptr;
+static uintptr_t  gLimitHookGtasaBase = 0;
+
+static void* allocateHeapModelInfo(int modelId, size_t sizeBytes, uintptr_t vtableRva,
+                                   bool zeroOff60, bool setTimeLink) {
+    const uintptr_t base = gLimitHookGtasaBase;
+    if (!base || modelId < 0 || modelId >= 20000) return nullptr;
+    void* obj = std::calloc(1, sizeBytes);
+    if (!obj) return nullptr;
+
+    using CtorFn = void (*)(void*);
+    reinterpret_cast<CtorFn>(base + kBaseModelInfoCtorRVA)(obj);
+    const uintptr_t vtable = base + vtableRva;
+    *reinterpret_cast<uintptr_t*>(obj) = vtable;
+    if (zeroOff60) {
+        *reinterpret_cast<uint64_t*>(reinterpret_cast<uint8_t*>(obj) + 0x60) = 0;
+    }
+    if (setTimeLink) {
+        *reinterpret_cast<uint16_t*>(reinterpret_cast<uint8_t*>(obj) + 0x4A) = 0xFFFFu;
+    }
+    // Call virtual Init() at vtable + 0x38 (identical to CModelInfo::Add*Model).
+    using InitFn = void (*)(void*);
+    auto initFn = *reinterpret_cast<InitFn const*>(vtable + 0x38);
+    if (initFn) initFn(obj);
+
+    auto** table = reinterpret_cast<void**>(base + kModelInfoPtrsRVA);
+    table[modelId] = obj;
+    return obj;
+}
+
+static void* RLHookAddPedModel(int modelId) {
+    const uintptr_t base = gLimitHookGtasaBase;
+    if (base && gOrigAddPedModel) {
+        const int32_t count = *reinterpret_cast<const int32_t*>(base + kPedStoreCountRVA);
+        if (count < kPedStoreVanillaCap) {
+            return gOrigAddPedModel(modelId);
+        }
+    }
+    return allocateHeapModelInfo(modelId, 0x78, kPedModelInfoVTableRVA, true, false);
+}
+
+static void* RLHookAddVehicleModel(int modelId) {
+    const uintptr_t base = gLimitHookGtasaBase;
+    if (base && gOrigAddVehicleModel) {
+        const int32_t count = *reinterpret_cast<const int32_t*>(base + kVehicleStoreCountRVA);
+        if (count < kVehicleStoreVanillaCap) {
+            return gOrigAddVehicleModel(modelId);
+        }
+    }
+    if (!base || modelId < 0 || modelId >= 20000) return nullptr;
+    void* obj = std::calloc(1, 0x6B0);
+    if (!obj) return nullptr;
+    using VehCtorFn = void (*)(void*);
+    reinterpret_cast<VehCtorFn>(base + kVehicleModelInfoCtorRVA)(obj);
+    const uintptr_t vtable = *reinterpret_cast<const uintptr_t*>(obj);
+    using InitFn = void (*)(void*);
+    if (vtable) {
+        auto initFn = *reinterpret_cast<InitFn const*>(vtable + 0x38);
+        if (initFn) initFn(obj);
+    }
+    auto** table = reinterpret_cast<void**>(base + kModelInfoPtrsRVA);
+    table[modelId] = obj;
+    return obj;
+}
+
+static void* RLHookAddAtomicModel(int modelId) {
+    const uintptr_t base = gLimitHookGtasaBase;
+    if (base && gOrigAddAtomicModel) {
+        const int32_t count = *reinterpret_cast<const int32_t*>(base + kAtomicStoreCountRVA);
+        if (count < kAtomicStoreVanillaCap) {
+            return gOrigAddAtomicModel(modelId);
+        }
+    }
+    return allocateHeapModelInfo(modelId, 0x48, kAtomicModelInfoVTableRVA, false, false);
+}
+
+static void* RLHookAddTimeModel(int modelId) {
+    const uintptr_t base = gLimitHookGtasaBase;
+    if (base && gOrigAddTimeModel) {
+        const int32_t count = *reinterpret_cast<const int32_t*>(base + kTimeStoreCountRVA);
+        if (count < kTimeStoreVanillaCap) {
+            return gOrigAddTimeModel(modelId);
+        }
+    }
+    return allocateHeapModelInfo(modelId, 0x50, kTimeModelInfoVTableRVA, false, true);
+}
 } // namespace
+
+bool GTAIOSMappedEngine::installModelLimitAdjusterHooks() const {
+    const uintptr_t base = imageBase();
+    if (!base) return false;
+    gLimitHookGtasaBase = base;
+    auto& hooks = GTAIOSStaticHooks::shared();
+    bool pedOk = hooks.install("CModelInfo::AddPedModel",
+                               reinterpret_cast<void*>(&RLHookAddPedModel),
+                               reinterpret_cast<void**>(&gOrigAddPedModel));
+    hooks.install("CModelInfo::AddVehicleModel",
+                  reinterpret_cast<void*>(&RLHookAddVehicleModel),
+                  reinterpret_cast<void**>(&gOrigAddVehicleModel));
+    hooks.install("CModelInfo::AddAtomicModel",
+                  reinterpret_cast<void*>(&RLHookAddAtomicModel),
+                  reinterpret_cast<void**>(&gOrigAddAtomicModel));
+    hooks.install("CModelInfo::AddTimeModel",
+                  reinterpret_cast<void*>(&RLHookAddTimeModel),
+                  reinterpret_cast<void**>(&gOrigAddTimeModel));
+    return pedOk;
+}
 
 uint32_t GTAIOSMappedEngine::gameState() const {
     const uintptr_t base = imageBase();

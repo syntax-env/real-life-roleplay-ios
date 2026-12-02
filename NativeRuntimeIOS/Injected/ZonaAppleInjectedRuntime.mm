@@ -1768,6 +1768,8 @@ static void RLInstallCrashHandlers(void) {
     RLInstallCrashHandlers();
     gRLBootStage = "bypassRockstarMobile";
     RLInstallRockstarMobileBypass();
+    gRLBootStage = "installLimitAdjuster";
+    zonaapple::GTAIOSMappedEngine::shared().installModelLimitAdjusterHooks();
     gRLBootStage = "activateRedirect";
 
     // Activate GTA/SA-MP filesystem redirection only now that UIKit & downloaded data are ready.
