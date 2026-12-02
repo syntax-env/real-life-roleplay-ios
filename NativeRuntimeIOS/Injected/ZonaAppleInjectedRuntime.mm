@@ -21,6 +21,7 @@
 #import "RealLifeFlutterBridge.h"
 #include "SampIOSSession.h"
 #include "GTAIOSBridge.h"
+#include "GTAIOSMappedEngine.h"
 
 static NSString * const RLNicknameKey = @"RealLifeRP.nickname";
 static NSString * const RLCustomAPIURLKey = @"RealLifeRP.apiBaseURL";
@@ -189,8 +190,22 @@ static NSString *RLStripSampColors(NSString *text) {
 @property(nonatomic, assign) NSInteger lastTappedRow;
 @property(nonatomic, assign) NSTimeInterval lastTapTimestamp;
 
+// FPS counter & SA-MP GameText center banner
+@property(nonatomic, strong) UILabel *fpsLabel;
+@property(nonatomic, strong) UILabel *gameTextLabel;
+@property(nonatomic, strong) CADisplayLink *fpsLink;
+@property(nonatomic, assign) CFTimeInterval fpsLastTimestamp;
+@property(nonatomic, assign) NSInteger fpsFrameCount;
+@property(nonatomic, strong) NSTimer *bootDriverTimer;
+@property(nonatomic, assign) BOOL loadingSceneApplied;
+@property(nonatomic, assign) BOOL serverCameraTookOver;
+@property(nonatomic, assign) NSInteger gameTextGeneration;
+
 + (instancetype)shared;
 - (void)installWhenReady;
+- (void)startBoot3DWorldDriver;
+- (void)showGameText:(NSString *)rawText durationMs:(NSInteger)durationMs;
+- (void)markServerCameraActive;
 @end
 
 @implementation ZonaAppleRuntimeUI {
@@ -286,6 +301,8 @@ static NSString *RLStripSampColors(NSString *text) {
 }
 
 - (void)dealloc {
+    [self.fpsLink invalidate];
+    [self.bootDriverTimer invalidate];
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
@@ -477,6 +494,38 @@ static NSString *RLStripSampColors(NSString *text) {
     self.panel.layer.zPosition = 10001;
     self.chatInputBar.layer.zPosition = 10002;
 
+    // --- 4b. Compact FPS pill (matches SA-MP Mobile HUD) & GameText Banner ---
+    self.fpsLabel = [UILabel new];
+    self.fpsLabel.text = @"FPS --";
+    self.fpsLabel.textColor = [UIColor colorWithWhite:0.96 alpha:0.92];
+    self.fpsLabel.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.52];
+    self.fpsLabel.font = [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightBold];
+    self.fpsLabel.textAlignment = NSTextAlignmentCenter;
+    self.fpsLabel.layer.cornerRadius = 6;
+    self.fpsLabel.clipsToBounds = YES;
+    self.fpsLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.fpsLabel.layer.zPosition = 9998;
+    [window addSubview:self.fpsLabel];
+
+    self.gameTextLabel = [UILabel new];
+    self.gameTextLabel.text = @"";
+    self.gameTextLabel.textColor = UIColor.whiteColor;
+    self.gameTextLabel.font = [UIFont systemFontOfSize:24 weight:UIFontWeightHeavy];
+    self.gameTextLabel.textAlignment = NSTextAlignmentCenter;
+    self.gameTextLabel.numberOfLines = 4;
+    self.gameTextLabel.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.85];
+    self.gameTextLabel.shadowOffset = CGSizeMake(1.5, 1.5);
+    self.gameTextLabel.userInteractionEnabled = NO;
+    self.gameTextLabel.hidden = YES;
+    self.gameTextLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.gameTextLabel.layer.zPosition = 9998;
+    [window addSubview:self.gameTextLabel];
+
+    if (!self.fpsLink) {
+        self.fpsLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onFpsDisplayLink:)];
+        [self.fpsLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    }
+
     // --- 5. SA-MP Dialog Modal ---
     self.dialogBackdrop = [UIView new];
     self.dialogBackdrop.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.62];
@@ -561,6 +610,15 @@ static NSString *RLStripSampColors(NSString *text) {
         [self.chatTextView.trailingAnchor constraintEqualToAnchor:self.chatContainer.trailingAnchor],
         [self.chatTextView.topAnchor constraintEqualToAnchor:self.chatContainer.topAnchor],
         [self.chatTextView.bottomAnchor constraintEqualToAnchor:self.chatContainer.bottomAnchor],
+
+        // FPS pill & GameText banner
+        [self.fpsLabel.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
+        [self.fpsLabel.topAnchor constraintEqualToAnchor:self.chatContainer.bottomAnchor constant:8],
+        [self.fpsLabel.widthAnchor constraintEqualToConstant:58],
+        [self.fpsLabel.heightAnchor constraintEqualToConstant:22],
+        [self.gameTextLabel.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        [self.gameTextLabel.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor constant:-28],
+        [self.gameTextLabel.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor multiplier:0.78],
 
         // Chat input bar
         [self.chatInputBar.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
@@ -648,6 +706,95 @@ static NSString *RLStripSampColors(NSString *text) {
     NSString *dataStatus = [ZonaAppleDataSync gameDataDiagnostic];
     self.statusLabel.text = [NSString stringWithFormat:@"%@\n%@", engineStatus, dataStatus];
     if (!info.isGTAHost) self.connectButton.enabled = NO;
+    [self startBoot3DWorldDriver];
+}
+
+- (void)onFpsDisplayLink:(CADisplayLink *)link {
+    if (self.fpsLastTimestamp == 0) {
+        self.fpsLastTimestamp = link.timestamp;
+        return;
+    }
+    self.fpsFrameCount++;
+    CFTimeInterval dt = link.timestamp - self.fpsLastTimestamp;
+    if (dt >= 0.5) {
+        NSInteger fps = (NSInteger)llround((double)self.fpsFrameCount / dt);
+        self.fpsLabel.text = [NSString stringWithFormat:@"FPS %ld", (long)fps];
+        self.fpsFrameCount = 0;
+        self.fpsLastTimestamp = link.timestamp;
+    }
+}
+
+- (void)startBoot3DWorldDriver {
+    if (self.bootDriverTimer) return;
+    __weak ZonaAppleRuntimeUI *weakSelf = self;
+    self.bootDriverTimer = [NSTimer scheduledTimerWithTimeInterval:0.15 repeats:YES block:^(NSTimer * _Nonnull timer) {
+        ZonaAppleRuntimeUI *strongSelf = weakSelf;
+        if (!strongSelf) { [timer invalidate]; return; }
+
+        auto& engine = zonaapple::GTAIOSMappedEngine::shared();
+        const uint32_t gs = engine.gameState();
+        if (gs == 3 || gs == 5 || gs == 8) {
+            engine.triggerSkipMainMenuToWorld();
+            return;
+        }
+        if (gs == 10 && engine.findPlayerPed(-1) != nullptr) {
+            // Ensure IOSViewController's native splash overlay is dismissed so 3D EAGLView is visible.
+            UIWindow *win = strongSelf.hostWindow ?: [strongSelf targetWindow];
+            UIViewController *rootVC = win.rootViewController;
+            SEL hideSplashSel = sel_registerName("hideSplashScreen");
+            if (rootVC && [rootVC respondsToSelector:hideSplashSel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+                [rootVC performSelector:hideSplashSel];
+#pragma clang diagnostic pop
+            }
+            if (!strongSelf.loadingSceneApplied && !strongSelf.serverCameraTookOver) {
+                strongSelf.loadingSceneApplied = YES;
+                engine.applySampLoadingScene();
+                [strongSelf appendChatText:@"SA-MP 0.3.DL-R1 Started" rgba:0xA9C4E4FFu];
+            } else if (!strongSelf.serverCameraTookOver) {
+                engine.suppressSinglePlayerTraffic();
+            }
+        }
+    }];
+}
+
+- (void)markServerCameraActive {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.serverCameraTookOver = YES;
+    });
+}
+
+- (void)showGameText:(NSString *)rawText durationMs:(NSInteger)durationMs {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!rawText.length) {
+            self.gameTextLabel.hidden = YES;
+            return;
+        }
+        // Convert GTA ~n~ newlines and strip ~x~ color codes cleanly.
+        NSMutableString *clean = [NSMutableString stringWithCapacity:rawText.length];
+        NSUInteger len = rawText.length;
+        for (NSUInteger i = 0; i < len; ++i) {
+            unichar c = [rawText characterAtIndex:i];
+            if (c == '~' && i + 2 < len && [rawText characterAtIndex:i + 2] == '~') {
+                unichar code = [rawText characterAtIndex:i + 1];
+                if (code == 'n' || code == 'N') [clean appendString:@"\n"];
+                i += 2;
+                continue;
+            }
+            [clean appendFormat:@"%C", c];
+        }
+        self.gameTextLabel.text = clean;
+        self.gameTextLabel.hidden = NO;
+        NSInteger gen = ++self.gameTextGeneration;
+        NSTimeInterval sec = MAX(1.0, MIN(12.0, (double)durationMs / 1000.0));
+        __weak ZonaAppleRuntimeUI *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(sec * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (weakSelf && weakSelf.gameTextGeneration == gen) {
+                weakSelf.gameTextLabel.hidden = YES;
+            }
+        });
+    });
 }
 
 #pragma mark - Keyboard Handling
@@ -1154,17 +1301,32 @@ static void RLRockstarNoOp1(id self, SEL _cmd, id a) { (void)self; (void)_cmd; (
 static BOOL RLRockstarInTrial(id self, SEL _cmd) { (void)self; (void)_cmd; return NO; }
 
 static void RLInvokeRockstarStateDone(void) {
-    // Notify gtasa's native C++ stateChanged / rockstarShowInitial callback (RVA 0x3a3b0 in v2.2.21)
-    // with empty userId ("") so GTA:SA leaves the Rockstar launch gate and starts rendering.
-    uintptr_t base = RLGtasaImageBase();
-    if (!base) return;
-    const uint32_t *prologue = (const uint32_t *)(base + 0x3a3b0);
-    if (*prologue == 0xd10243ffu) {
-        typedef void (*RLStateCallbackFn)(const char *);
-        RLStateCallbackFn cb = (RLStateCallbackFn)(base + 0x3a3b0);
-        dispatch_async(dispatch_get_main_queue(), ^{
+    // 1. Set GTA:SA's native boot completion flags (0x43ab30 -> +0x6771b8, 0x43ab44 -> +0x6771b9)
+    //    so gGameState leaves Case 3 / Case 5 instead of stalling on a black screen.
+    // 2. Notify gtasa's native C++ stateChanged callback (RVA 0x3a3b0 in v2.2.21) with empty userId.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        zonaapple::GTAIOSMappedEngine::shared().unblockRockstarBootFlags();
+        uintptr_t base = RLGtasaImageBase();
+        if (!base) return;
+        const uint32_t *prologue = (const uint32_t *)(base + 0x3a3b0);
+        if (*prologue == 0xd10243ffu) {
+            typedef void (*RLStateCallbackFn)(const char *);
+            RLStateCallbackFn cb = (RLStateCallbackFn)(base + 0x3a3b0);
             cb("");
-        });
+        }
+    });
+}
+
+extern "C" void RLShowGameText(const char *text, int durationMs) {
+    @autoreleasepool {
+        NSString *s = text ? [NSString stringWithUTF8String:text] : @"";
+        [[ZonaAppleRuntimeUI shared] showGameText:s durationMs:durationMs];
+    }
+}
+
+extern "C" void RLNotifyServerCameraActive(void) {
+    @autoreleasepool {
+        [[ZonaAppleRuntimeUI shared] markServerCameraActive];
     }
 }
 
@@ -1633,6 +1795,13 @@ static void RLInstallCrashHandlers(void) {
         UIStoryboard *sb = [UIStoryboard storyboardWithName:sbName bundle:NSBundle.mainBundle];
         UIViewController *initialVC = [sb instantiateInitialViewController];
         gameWindow.rootViewController = initialVC;
+        SEL setVCSel = sel_registerName("setViewController:");
+        if ([delegate respondsToSelector:setVCSel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+            [(id)delegate performSelector:setVCSel withObject:initialVC];
+#pragma clang diagnostic pop
+        }
         [initialVC loadViewIfNeeded];
     }
 

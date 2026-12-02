@@ -266,12 +266,14 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
         wv.backgroundColor = UIColor.clearColor;
         wv.scrollView.backgroundColor = UIColor.clearColor;
         wv.scrollView.bounces = NO;
+        wv.scrollView.scrollEnabled = NO;
         if (@available(iOS 11.0, *)) {
             wv.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
         }
         wv.navigationDelegate = self;
         wv.hidden = hidden;
         wv.userInteractionEnabled = focused;
+        wv.layer.zPosition = 100.0;
         wv.tag = 94000 + browserId;
 
         [host addSubview:wv];
@@ -326,7 +328,12 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
 - (void)setBrowserLayer:(NSInteger)browserId layer:(NSInteger)layer {
     dispatch_async(dispatch_get_main_queue(), ^{
         WKWebView *wv = self.browsers[@(browserId)];
-        if (wv) wv.layer.zPosition = (CGFloat)layer;
+        if (wv) {
+            CGFloat z = 100.0 + (CGFloat)layer;
+            if (z < 10.0) z = 10.0;
+            if (z > 9000.0) z = 9000.0;
+            wv.layer.zPosition = z;
+        }
     });
 }
 

@@ -17,6 +17,7 @@ struct GTAIOSMappedStatus {
     bool remotePedCoreReady = false;
     bool vehicleCoreReady = false;
     bool objectCoreReady = false;
+    bool scriptCoreReady = false;
     bool staticHooksReady = false;
     bool gtaImageResolved = false;
     uint32_t gtaImageIndex = UINT32_MAX;
@@ -61,9 +62,52 @@ public:
     bool destroyVehicle(void* vehicle) const;
     bool setVehicleHealth(void* vehicle, float health) const;
     bool setVehicleColors(void* vehicle, int color1, int color2) const;
+    int32_t getVehicleHandle(void* vehicle) const;
 
     void* createWorldObject(int modelId, const GTAVec3& position, float headingRadians) const;
     bool destroyWorldObject(void* object) const;
+
+    // Boot state machine & full SA-MP RP script opcode bridge (GTA SA iOS 2.2.21).
+    uint32_t gameState() const;
+    bool isWorldRunning() const;
+    bool unblockRockstarBootFlags() const;
+    bool triggerSkipMainMenuToWorld() const;
+    int runScriptCommand(uint16_t opcode, const char* fmt, ...) const;
+
+    // Camera, HUD, World, Player, Vehicle & Map RP helpers.
+    int32_t getLocalPlayerActorHandle() const;
+    bool applySampLoadingScene() const;
+    bool setCameraPos(float x, float y, float z) const;
+    bool setCameraLookAt(float x, float y, float z, int cutStyle = 2) const;
+    bool interpolateCameraPos(float fx, float fy, float fz, float tx, float ty, float tz, int timeMs, int cutStyle) const;
+    bool interpolateCameraLookAt(float fx, float fy, float fz, float tx, float ty, float tz, int timeMs, int cutStyle) const;
+    bool setCameraBehindPlayer() const;
+    bool cameraFade(int timeMs, int direction) const;
+    bool setDisplayHud(bool show) const;
+    bool setDisplayRadar(bool show) const;
+    bool setPlayerControllable(bool controllable) const;
+    bool setPlayerInterior(int interiorId) const;
+    bool setPlayerHealth(float health) const;
+    bool setPlayerArmour(float armour) const;
+    bool setPlayerMoney(int32_t money) const;
+    bool givePlayerWeapon(int weaponId, int ammo) const;
+    bool resetPlayerWeapons() const;
+    bool setWorldTime(int hour, int minute) const;
+    bool setWorldWeather(int weatherId) const;
+    bool playSound(int soundId, float x, float y, float z) const;
+    bool loadSceneAt(float x, float y, float z) const;
+    bool applyLocalAnimation(const char* lib, const char* name, float delta,
+                             bool loop, bool lockX, bool lockY, bool freeze, int timeMs) const;
+    bool clearLocalAnimations() const;
+    bool putLocalPlayerInVehicleHandle(int32_t vehHandle, int seatId) const;
+    bool removeLocalPlayerFromVehicle(float x, float y, float z) const;
+    int32_t createScriptPickup(int modelId, int type, float x, float y, float z) const;
+    bool destroyScriptPickup(int32_t handle) const;
+    int32_t createScriptCheckpoint(int type, float x, float y, float z, float nx, float ny, float nz, float radius) const;
+    bool destroyScriptCheckpoint(int32_t handle) const;
+    int32_t createScriptMapIcon(float x, float y, float z, int iconId) const;
+    bool destroyScriptMapIcon(int32_t handle) const;
+    bool suppressSinglePlayerTraffic() const;
 
 private:
     GTAIOSMappedEngine() = default;

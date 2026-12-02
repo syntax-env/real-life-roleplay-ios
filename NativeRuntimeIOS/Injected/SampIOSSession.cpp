@@ -25,6 +25,8 @@
 #include "GTAIOSMappedEngine.h"
 extern "C" void RLStartOmpCef(const char* host, uint16_t gamePort, int32_t playerId);
 extern "C" void RLStopOmpCef(void);
+extern "C" void RLShowGameText(const char* text, int durationMs);
+extern "C" void RLNotifyServerCameraActive(void);
 #endif
 
 void gen_auth_key(char buf[260], char* auth_in);
@@ -56,6 +58,41 @@ constexpr int kRpcSetPlayerPos = 12;
 constexpr int kRpcSetPlayerFacingAngle = 19;
 constexpr int kRpcSetSpawnInfo = 68;
 constexpr int kRpcSetArmedWeapon = 67;
+// Full RP world, camera, player, vehicle, checkpoint, pickup & UI RPCs
+constexpr int kRpcSetPlayerPosFindZ = 13;
+constexpr int kRpcSetPlayerHealth = 14;
+constexpr int kRpcTogglePlayerControllable = 15;
+constexpr int kRpcPlaySound = 16;
+constexpr int kRpcGivePlayerMoney = 18;
+constexpr int kRpcResetPlayerMoney = 20;
+constexpr int kRpcResetPlayerWeapons = 21;
+constexpr int kRpcGivePlayerWeapon = 22;
+constexpr int kRpcSetPlayerTime = 29;
+constexpr int kRpcDisableCheckpoint = 37;
+constexpr int kRpcSetRaceCheckpoint = 38;
+constexpr int kRpcDisableRaceCheckpoint = 39;
+constexpr int kRpcSetPlayerMapIcon = 56;
+constexpr int kRpcDestroyPickup = 63;
+constexpr int kRpcSetPlayerArmour = 66;
+constexpr int kRpcPutPlayerInVehicle = 70;
+constexpr int kRpcRemovePlayerFromVehicle = 71;
+constexpr int kRpcScrDisplayGameText = 73;
+constexpr int kRpcInterpolateCamera = 82;
+constexpr int kRpcApplyAnimation = 86;
+constexpr int kRpcClearAnimations = 87;
+constexpr int kRpcSetWorldTime = 94;
+constexpr int kRpcCreatePickup = 95;
+constexpr int kRpcSetCheckpoint = 107;
+constexpr int kRpcTogglePlayerSpectating = 124;
+constexpr int kRpcRemovePlayerMapIcon = 144;
+constexpr int kRpcSetVehicleHealth = 147;
+constexpr int kRpcSetWeather = 152;
+constexpr int kRpcSetPlayerInterior = 156;
+constexpr int kRpcSetPlayerCameraPos = 157;
+constexpr int kRpcSetPlayerCameraLookAt = 158;
+constexpr int kRpcSetVehiclePos = 159;
+constexpr int kRpcSetVehicleZAngle = 160;
+constexpr int kRpcSetCameraBehindPlayer = 162;
 constexpr uint8_t kPktVehicleSync = 200;
 constexpr uint8_t kPktCef = 220;
 constexpr uint8_t kPktZoneDome = 253;
@@ -212,7 +249,17 @@ struct SampIOSSession::Impl {
     DialogCallback dialogCallback;
     CustomPacketCallback customPacketCallback;
     RakClient* activeClient = nullptr;
+    std::string activeHost;
+    unsigned short activePort = 7777;
+    bool cefStarted = false;
     std::string localNickname;
+    int32_t localMoney = 0;
+    uint8_t localHealth = 100;
+    uint8_t localArmour = 0;
+    int32_t activeCheckpointHandle = 0;
+    int32_t activeRaceCheckpointHandle = 0;
+    std::unordered_map<int32_t, int32_t> scriptPickups; // sampPickupId -> gtaHandle
+    std::unordered_map<uint8_t, int32_t> scriptMapIcons; // iconSlot -> gtaHandle
 
     int rpcInitGame = kRpcInitGame;
     int rpcClientJoin = kRpcClientJoin;
@@ -239,6 +286,40 @@ struct SampIOSSession::Impl {
     int rpcSetPlayerFacingAngle = kRpcSetPlayerFacingAngle;
     int rpcSetSpawnInfo = kRpcSetSpawnInfo;
     int rpcSetArmedWeapon = kRpcSetArmedWeapon;
+    int rpcSetPlayerPosFindZ = kRpcSetPlayerPosFindZ;
+    int rpcSetPlayerHealth = kRpcSetPlayerHealth;
+    int rpcTogglePlayerControllable = kRpcTogglePlayerControllable;
+    int rpcPlaySound = kRpcPlaySound;
+    int rpcGivePlayerMoney = kRpcGivePlayerMoney;
+    int rpcResetPlayerMoney = kRpcResetPlayerMoney;
+    int rpcResetPlayerWeapons = kRpcResetPlayerWeapons;
+    int rpcGivePlayerWeapon = kRpcGivePlayerWeapon;
+    int rpcSetPlayerTime = kRpcSetPlayerTime;
+    int rpcDisableCheckpoint = kRpcDisableCheckpoint;
+    int rpcSetRaceCheckpoint = kRpcSetRaceCheckpoint;
+    int rpcDisableRaceCheckpoint = kRpcDisableRaceCheckpoint;
+    int rpcSetPlayerMapIcon = kRpcSetPlayerMapIcon;
+    int rpcDestroyPickup = kRpcDestroyPickup;
+    int rpcSetPlayerArmour = kRpcSetPlayerArmour;
+    int rpcPutPlayerInVehicle = kRpcPutPlayerInVehicle;
+    int rpcRemovePlayerFromVehicle = kRpcRemovePlayerFromVehicle;
+    int rpcScrDisplayGameText = kRpcScrDisplayGameText;
+    int rpcInterpolateCamera = kRpcInterpolateCamera;
+    int rpcApplyAnimation = kRpcApplyAnimation;
+    int rpcClearAnimations = kRpcClearAnimations;
+    int rpcSetWorldTime = kRpcSetWorldTime;
+    int rpcCreatePickup = kRpcCreatePickup;
+    int rpcSetCheckpoint = kRpcSetCheckpoint;
+    int rpcTogglePlayerSpectating = kRpcTogglePlayerSpectating;
+    int rpcRemovePlayerMapIcon = kRpcRemovePlayerMapIcon;
+    int rpcSetVehicleHealth = kRpcSetVehicleHealth;
+    int rpcSetWeather = kRpcSetWeather;
+    int rpcSetPlayerInterior = kRpcSetPlayerInterior;
+    int rpcSetPlayerCameraPos = kRpcSetPlayerCameraPos;
+    int rpcSetPlayerCameraLookAt = kRpcSetPlayerCameraLookAt;
+    int rpcSetVehiclePos = kRpcSetVehiclePos;
+    int rpcSetVehicleZAngle = kRpcSetVehicleZAngle;
+    int rpcSetCameraBehindPlayer = kRpcSetCameraBehindPlayer;
 
     std::unordered_map<uint16_t, RemotePedState> remotePeds;
     std::unordered_map<uint16_t, RemoteVehicleState> remoteVehicles;
@@ -343,6 +424,40 @@ struct SampIOSSession::Impl {
     static void onSetPlayerFacingAngle(RPCParameters* p) { if (auto* impl = active()) impl->handleSetPlayerFacingAngle(p); }
     static void onSetSpawnInfo(RPCParameters* p) { if (auto* impl = active()) impl->handleSetSpawnInfo(p); }
     static void onSetArmedWeapon(RPCParameters* p) { if (auto* impl = active()) impl->handleSetArmedWeapon(p); }
+    static void onSetPlayerPosFindZ(RPCParameters* p) { if (auto* impl = active()) impl->handleSetPlayerPosFindZ(p); }
+    static void onSetPlayerHealth(RPCParameters* p) { if (auto* impl = active()) impl->handleSetPlayerHealth(p); }
+    static void onTogglePlayerControllable(RPCParameters* p) { if (auto* impl = active()) impl->handleTogglePlayerControllable(p); }
+    static void onPlaySound(RPCParameters* p) { if (auto* impl = active()) impl->handlePlaySound(p); }
+    static void onGivePlayerMoney(RPCParameters* p) { if (auto* impl = active()) impl->handleGivePlayerMoney(p); }
+    static void onResetPlayerMoney(RPCParameters* p) { if (auto* impl = active()) impl->handleResetPlayerMoney(p); }
+    static void onResetPlayerWeapons(RPCParameters* p) { if (auto* impl = active()) impl->handleResetPlayerWeapons(p); }
+    static void onGivePlayerWeapon(RPCParameters* p) { if (auto* impl = active()) impl->handleGivePlayerWeapon(p); }
+    static void onSetPlayerTime(RPCParameters* p) { if (auto* impl = active()) impl->handleSetPlayerTime(p); }
+    static void onDisableCheckpoint(RPCParameters* p) { if (auto* impl = active()) impl->handleDisableCheckpoint(p); }
+    static void onSetRaceCheckpoint(RPCParameters* p) { if (auto* impl = active()) impl->handleSetRaceCheckpoint(p); }
+    static void onDisableRaceCheckpoint(RPCParameters* p) { if (auto* impl = active()) impl->handleDisableRaceCheckpoint(p); }
+    static void onSetPlayerMapIcon(RPCParameters* p) { if (auto* impl = active()) impl->handleSetPlayerMapIcon(p); }
+    static void onDestroyPickup(RPCParameters* p) { if (auto* impl = active()) impl->handleDestroyPickup(p); }
+    static void onSetPlayerArmour(RPCParameters* p) { if (auto* impl = active()) impl->handleSetPlayerArmour(p); }
+    static void onPutPlayerInVehicle(RPCParameters* p) { if (auto* impl = active()) impl->handlePutPlayerInVehicle(p); }
+    static void onRemovePlayerFromVehicle(RPCParameters* p) { if (auto* impl = active()) impl->handleRemovePlayerFromVehicle(p); }
+    static void onScrDisplayGameText(RPCParameters* p) { if (auto* impl = active()) impl->handleScrDisplayGameText(p); }
+    static void onInterpolateCamera(RPCParameters* p) { if (auto* impl = active()) impl->handleInterpolateCamera(p); }
+    static void onApplyAnimation(RPCParameters* p) { if (auto* impl = active()) impl->handleApplyAnimation(p); }
+    static void onClearAnimations(RPCParameters* p) { if (auto* impl = active()) impl->handleClearAnimations(p); }
+    static void onSetWorldTime(RPCParameters* p) { if (auto* impl = active()) impl->handleSetWorldTime(p); }
+    static void onCreatePickup(RPCParameters* p) { if (auto* impl = active()) impl->handleCreatePickup(p); }
+    static void onSetCheckpoint(RPCParameters* p) { if (auto* impl = active()) impl->handleSetCheckpoint(p); }
+    static void onTogglePlayerSpectating(RPCParameters* p) { if (auto* impl = active()) impl->handleTogglePlayerSpectating(p); }
+    static void onRemovePlayerMapIcon(RPCParameters* p) { if (auto* impl = active()) impl->handleRemovePlayerMapIcon(p); }
+    static void onSetVehicleHealth(RPCParameters* p) { if (auto* impl = active()) impl->handleSetVehicleHealth(p); }
+    static void onSetWeather(RPCParameters* p) { if (auto* impl = active()) impl->handleSetWeather(p); }
+    static void onSetPlayerInterior(RPCParameters* p) { if (auto* impl = active()) impl->handleSetPlayerInterior(p); }
+    static void onSetPlayerCameraPos(RPCParameters* p) { if (auto* impl = active()) impl->handleSetPlayerCameraPos(p); }
+    static void onSetPlayerCameraLookAt(RPCParameters* p) { if (auto* impl = active()) impl->handleSetPlayerCameraLookAt(p); }
+    static void onSetVehiclePos(RPCParameters* p) { if (auto* impl = active()) impl->handleSetVehiclePos(p); }
+    static void onSetVehicleZAngle(RPCParameters* p) { if (auto* impl = active()) impl->handleSetVehicleZAngle(p); }
+    static void onSetCameraBehindPlayer(RPCParameters* p) { if (auto* impl = active()) impl->handleSetCameraBehindPlayer(p); }
 
     void registerGameplayRPCs(RakClient& client) {
         client.RegisterAsRemoteProcedureCall(&rpcInitGame, &Impl::onInitGame);
@@ -366,6 +481,40 @@ struct SampIOSSession::Impl {
         client.RegisterAsRemoteProcedureCall(&rpcSetPlayerFacingAngle, &Impl::onSetPlayerFacingAngle);
         client.RegisterAsRemoteProcedureCall(&rpcSetSpawnInfo, &Impl::onSetSpawnInfo);
         client.RegisterAsRemoteProcedureCall(&rpcSetArmedWeapon, &Impl::onSetArmedWeapon);
+        client.RegisterAsRemoteProcedureCall(&rpcSetPlayerPosFindZ, &Impl::onSetPlayerPosFindZ);
+        client.RegisterAsRemoteProcedureCall(&rpcSetPlayerHealth, &Impl::onSetPlayerHealth);
+        client.RegisterAsRemoteProcedureCall(&rpcTogglePlayerControllable, &Impl::onTogglePlayerControllable);
+        client.RegisterAsRemoteProcedureCall(&rpcPlaySound, &Impl::onPlaySound);
+        client.RegisterAsRemoteProcedureCall(&rpcGivePlayerMoney, &Impl::onGivePlayerMoney);
+        client.RegisterAsRemoteProcedureCall(&rpcResetPlayerMoney, &Impl::onResetPlayerMoney);
+        client.RegisterAsRemoteProcedureCall(&rpcResetPlayerWeapons, &Impl::onResetPlayerWeapons);
+        client.RegisterAsRemoteProcedureCall(&rpcGivePlayerWeapon, &Impl::onGivePlayerWeapon);
+        client.RegisterAsRemoteProcedureCall(&rpcSetPlayerTime, &Impl::onSetPlayerTime);
+        client.RegisterAsRemoteProcedureCall(&rpcDisableCheckpoint, &Impl::onDisableCheckpoint);
+        client.RegisterAsRemoteProcedureCall(&rpcSetRaceCheckpoint, &Impl::onSetRaceCheckpoint);
+        client.RegisterAsRemoteProcedureCall(&rpcDisableRaceCheckpoint, &Impl::onDisableRaceCheckpoint);
+        client.RegisterAsRemoteProcedureCall(&rpcSetPlayerMapIcon, &Impl::onSetPlayerMapIcon);
+        client.RegisterAsRemoteProcedureCall(&rpcDestroyPickup, &Impl::onDestroyPickup);
+        client.RegisterAsRemoteProcedureCall(&rpcSetPlayerArmour, &Impl::onSetPlayerArmour);
+        client.RegisterAsRemoteProcedureCall(&rpcPutPlayerInVehicle, &Impl::onPutPlayerInVehicle);
+        client.RegisterAsRemoteProcedureCall(&rpcRemovePlayerFromVehicle, &Impl::onRemovePlayerFromVehicle);
+        client.RegisterAsRemoteProcedureCall(&rpcScrDisplayGameText, &Impl::onScrDisplayGameText);
+        client.RegisterAsRemoteProcedureCall(&rpcInterpolateCamera, &Impl::onInterpolateCamera);
+        client.RegisterAsRemoteProcedureCall(&rpcApplyAnimation, &Impl::onApplyAnimation);
+        client.RegisterAsRemoteProcedureCall(&rpcClearAnimations, &Impl::onClearAnimations);
+        client.RegisterAsRemoteProcedureCall(&rpcSetWorldTime, &Impl::onSetWorldTime);
+        client.RegisterAsRemoteProcedureCall(&rpcCreatePickup, &Impl::onCreatePickup);
+        client.RegisterAsRemoteProcedureCall(&rpcSetCheckpoint, &Impl::onSetCheckpoint);
+        client.RegisterAsRemoteProcedureCall(&rpcTogglePlayerSpectating, &Impl::onTogglePlayerSpectating);
+        client.RegisterAsRemoteProcedureCall(&rpcRemovePlayerMapIcon, &Impl::onRemovePlayerMapIcon);
+        client.RegisterAsRemoteProcedureCall(&rpcSetVehicleHealth, &Impl::onSetVehicleHealth);
+        client.RegisterAsRemoteProcedureCall(&rpcSetWeather, &Impl::onSetWeather);
+        client.RegisterAsRemoteProcedureCall(&rpcSetPlayerInterior, &Impl::onSetPlayerInterior);
+        client.RegisterAsRemoteProcedureCall(&rpcSetPlayerCameraPos, &Impl::onSetPlayerCameraPos);
+        client.RegisterAsRemoteProcedureCall(&rpcSetPlayerCameraLookAt, &Impl::onSetPlayerCameraLookAt);
+        client.RegisterAsRemoteProcedureCall(&rpcSetVehiclePos, &Impl::onSetVehiclePos);
+        client.RegisterAsRemoteProcedureCall(&rpcSetVehicleZAngle, &Impl::onSetVehicleZAngle);
+        client.RegisterAsRemoteProcedureCall(&rpcSetCameraBehindPlayer, &Impl::onSetCameraBehindPlayer);
     }
 
     void unregisterGameplayRPCs(RakClient& client) {
@@ -390,6 +539,40 @@ struct SampIOSSession::Impl {
         client.UnregisterAsRemoteProcedureCall(&rpcSetPlayerFacingAngle);
         client.UnregisterAsRemoteProcedureCall(&rpcSetSpawnInfo);
         client.UnregisterAsRemoteProcedureCall(&rpcSetArmedWeapon);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetPlayerPosFindZ);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetPlayerHealth);
+        client.UnregisterAsRemoteProcedureCall(&rpcTogglePlayerControllable);
+        client.UnregisterAsRemoteProcedureCall(&rpcPlaySound);
+        client.UnregisterAsRemoteProcedureCall(&rpcGivePlayerMoney);
+        client.UnregisterAsRemoteProcedureCall(&rpcResetPlayerMoney);
+        client.UnregisterAsRemoteProcedureCall(&rpcResetPlayerWeapons);
+        client.UnregisterAsRemoteProcedureCall(&rpcGivePlayerWeapon);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetPlayerTime);
+        client.UnregisterAsRemoteProcedureCall(&rpcDisableCheckpoint);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetRaceCheckpoint);
+        client.UnregisterAsRemoteProcedureCall(&rpcDisableRaceCheckpoint);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetPlayerMapIcon);
+        client.UnregisterAsRemoteProcedureCall(&rpcDestroyPickup);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetPlayerArmour);
+        client.UnregisterAsRemoteProcedureCall(&rpcPutPlayerInVehicle);
+        client.UnregisterAsRemoteProcedureCall(&rpcRemovePlayerFromVehicle);
+        client.UnregisterAsRemoteProcedureCall(&rpcScrDisplayGameText);
+        client.UnregisterAsRemoteProcedureCall(&rpcInterpolateCamera);
+        client.UnregisterAsRemoteProcedureCall(&rpcApplyAnimation);
+        client.UnregisterAsRemoteProcedureCall(&rpcClearAnimations);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetWorldTime);
+        client.UnregisterAsRemoteProcedureCall(&rpcCreatePickup);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetCheckpoint);
+        client.UnregisterAsRemoteProcedureCall(&rpcTogglePlayerSpectating);
+        client.UnregisterAsRemoteProcedureCall(&rpcRemovePlayerMapIcon);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetVehicleHealth);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetWeather);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetPlayerInterior);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetPlayerCameraPos);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetPlayerCameraLookAt);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetVehiclePos);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetVehicleZAngle);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetCameraBehindPlayer);
     }
 
     bool sendRequestClass(int classIndex) {
@@ -592,6 +775,8 @@ struct SampIOSSession::Impl {
             bs.Read(localId);
 
         std::string serverHostName;
+        uint8_t initHour = 12, initWeather = 1;
+        bool hasWorldMeta = false;
         if (parsed) {
             bool showNameTags = false, lanMode = false, instagib = false;
             int32_t showMarkers = 0, deathDrop = 0;
@@ -612,6 +797,9 @@ struct SampIOSSession::Impl {
                 bs.Read(sendMult) &&
                 bs.Read(lagComp) &&
                 bs.Read(hostLen) && hostLen > 0) {
+                initHour = hour;
+                initWeather = weather;
+                hasWorldMeta = true;
                 char hostBuf[257] = {};
                 if (bs.Read(hostBuf, hostLen)) {
                     hostBuf[hostLen] = '\0';
@@ -631,6 +819,20 @@ struct SampIOSSession::Impl {
                 : "InitGame received, but payload prefix could not be parsed.";
             spawnsAvailable = parsed ? spawns : 0;
         }
+#if defined(__APPLE__)
+        if (hasWorldMeta) {
+            runOnMainSync([initHour, initWeather] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                engine.setWorldTime(static_cast<int>(initHour), 0);
+                engine.setWorldWeather(static_cast<int>(initWeather));
+            });
+        }
+        // Start Aurora CEF AFTER InitGame so omp-server's OnPlayerConnect has 100% registered our localId!
+        if (!cefStarted && !activeHost.empty() && parsed && localId != kInvalidPlayerId) {
+            cefStarted = true;
+            RLStartOmpCef(activeHost.c_str(), activePort, static_cast<int32_t>(localId));
+        }
+#endif
         publish(SampPhase::InitGameReceived,
                 parsed ? "InitGame received; starting SA-MP spawn flow." : "InitGame received; unrecognized payload.",
                 activeClient);
@@ -810,6 +1012,530 @@ struct SampIOSSession::Impl {
 #endif
     }
 
+    void handleSetPlayerPosFindZ(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        float x = 0, y = 0, z = 0;
+        if (!bs.Read(x) || !bs.Read(y) || !bs.Read(z)) return;
+#if defined(__APPLE__)
+        runOnMainSync([x, y, z] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            engine.loadSceneAt(x, y, z);
+            if (void* ped = engine.findPlayerPed(-1)) engine.setEntityPosition(ped, {x, y, z + 0.5f}, true);
+        });
+#endif
+    }
+
+    void handleSetPlayerHealth(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        float hp = 100.0f;
+        if (!bs.Read(hp) || !std::isfinite(hp)) return;
+        localHealth = static_cast<uint8_t>(std::max(0.0f, std::min(255.0f, hp)));
+#if defined(__APPLE__)
+        runOnMainSync([hp] { GTAIOSMappedEngine::shared().setPlayerHealth(hp); });
+#endif
+    }
+
+    void handleSetPlayerArmour(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        float ar = 0.0f;
+        if (!bs.Read(ar) || !std::isfinite(ar)) return;
+        localArmour = static_cast<uint8_t>(std::max(0.0f, std::min(255.0f, ar)));
+#if defined(__APPLE__)
+        runOnMainSync([ar] { GTAIOSMappedEngine::shared().setPlayerArmour(ar); });
+#endif
+    }
+
+    void handleTogglePlayerControllable(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint8_t controllable = 1;
+        if (!bs.Read(controllable)) return;
+#if defined(__APPLE__)
+        runOnMainSync([controllable] {
+            GTAIOSMappedEngine::shared().setPlayerControllable(controllable != 0);
+        });
+#endif
+    }
+
+    void handlePlaySound(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        int32_t soundId = 0;
+        float x = 0, y = 0, z = 0;
+        if (!bs.Read(soundId) || !bs.Read(x) || !bs.Read(y) || !bs.Read(z)) return;
+#if defined(__APPLE__)
+        runOnMainSync([soundId, x, y, z] {
+            GTAIOSMappedEngine::shared().playSound(soundId, x, y, z);
+        });
+#endif
+    }
+
+    void handleGivePlayerMoney(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        int32_t delta = 0;
+        if (!bs.Read(delta)) return;
+        localMoney += delta;
+        const int32_t total = localMoney;
+#if defined(__APPLE__)
+        runOnMainSync([total] { GTAIOSMappedEngine::shared().setPlayerMoney(total); });
+#endif
+    }
+
+    void handleResetPlayerMoney(RPCParameters* params) {
+        (void)params;
+        localMoney = 0;
+#if defined(__APPLE__)
+        runOnMainSync([] { GTAIOSMappedEngine::shared().setPlayerMoney(0); });
+#endif
+    }
+
+    void handleGivePlayerWeapon(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        int32_t weaponId = 0, ammo = 0;
+        if (!bs.Read(weaponId) || !bs.Read(ammo) || weaponId < 0 || weaponId > 46) return;
+#if defined(__APPLE__)
+        runOnMainSync([weaponId, ammo] {
+            GTAIOSMappedEngine::shared().givePlayerWeapon(weaponId, ammo);
+        });
+#endif
+    }
+
+    void handleResetPlayerWeapons(RPCParameters* params) {
+        (void)params;
+        localCurrentWeapon = 0;
+#if defined(__APPLE__)
+        runOnMainSync([] { GTAIOSMappedEngine::shared().resetPlayerWeapons(); });
+#endif
+    }
+
+    void handleSetWorldTime(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint8_t hour = 12;
+        if (!bs.Read(hour)) return;
+#if defined(__APPLE__)
+        runOnMainSync([hour] { GTAIOSMappedEngine::shared().setWorldTime(static_cast<int>(hour), 0); });
+#endif
+    }
+
+    void handleSetPlayerTime(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint8_t hour = 12, minute = 0;
+        if (!bs.Read(hour) || !bs.Read(minute)) return;
+#if defined(__APPLE__)
+        runOnMainSync([hour, minute] {
+            GTAIOSMappedEngine::shared().setWorldTime(static_cast<int>(hour), static_cast<int>(minute));
+        });
+#endif
+    }
+
+    void handleSetWeather(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint8_t weather = 1;
+        if (!bs.Read(weather)) return;
+#if defined(__APPLE__)
+        runOnMainSync([weather] { GTAIOSMappedEngine::shared().setWorldWeather(static_cast<int>(weather)); });
+#endif
+    }
+
+    void handleSetPlayerInterior(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint8_t interior = 0;
+        if (!bs.Read(interior)) return;
+#if defined(__APPLE__)
+        runOnMainSync([interior] { GTAIOSMappedEngine::shared().setPlayerInterior(static_cast<int>(interior)); });
+#endif
+    }
+
+    void handleSetPlayerCameraPos(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        float x = 0, y = 0, z = 0;
+        if (!bs.Read(x) || !bs.Read(y) || !bs.Read(z)) return;
+#if defined(__APPLE__)
+        RLNotifyServerCameraActive();
+        runOnMainSync([x, y, z] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            engine.setCameraPos(x, y, z);
+            engine.cameraFade(0, 1);
+        });
+#endif
+    }
+
+    void handleSetPlayerCameraLookAt(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        float x = 0, y = 0, z = 0;
+        uint8_t cutStyle = 2;
+        if (!bs.Read(x) || !bs.Read(y) || !bs.Read(z)) return;
+        bs.Read(cutStyle);
+#if defined(__APPLE__)
+        RLNotifyServerCameraActive();
+        runOnMainSync([x, y, z, cutStyle] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            engine.setCameraLookAt(x, y, z, static_cast<int>(cutStyle));
+            engine.cameraFade(0, 1);
+        });
+#endif
+    }
+
+    void handleSetCameraBehindPlayer(RPCParameters* params) {
+        (void)params;
+#if defined(__APPLE__)
+        RLNotifyServerCameraActive();
+        runOnMainSync([] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            engine.setCameraBehindPlayer();
+            engine.cameraFade(0, 1);
+        });
+#endif
+    }
+
+    void handleInterpolateCamera(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        bool setPos = true;
+        float fx = 0, fy = 0, fz = 0, tx = 0, ty = 0, tz = 0;
+        int32_t timeMs = 1000;
+        uint8_t cutStyle = 1;
+        if (!bs.Read(setPos) || !bs.Read(fx) || !bs.Read(fy) || !bs.Read(fz) ||
+            !bs.Read(tx) || !bs.Read(ty) || !bs.Read(tz) || !bs.Read(timeMs) || !bs.Read(cutStyle)) return;
+#if defined(__APPLE__)
+        RLNotifyServerCameraActive();
+        runOnMainSync([setPos, fx, fy, fz, tx, ty, tz, timeMs, cutStyle] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            if (setPos) {
+                engine.interpolateCameraPos(fx, fy, fz, tx, ty, tz, timeMs, static_cast<int>(cutStyle));
+            } else {
+                engine.interpolateCameraLookAt(fx, fy, fz, tx, ty, tz, timeMs, static_cast<int>(cutStyle));
+            }
+            engine.cameraFade(0, 1);
+        });
+#endif
+    }
+
+    void handleTogglePlayerSpectating(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        int32_t spectating = 0;
+        if (!bs.Read(spectating)) return;
+#if defined(__APPLE__)
+        const bool isSpec = (spectating != 0);
+        runOnMainSync([isSpec] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            engine.setPlayerControllable(!isSpec);
+            engine.setDisplayHud(!isSpec);
+            engine.setDisplayRadar(!isSpec);
+            if (!isSpec) engine.setCameraBehindPlayer();
+        });
+#endif
+    }
+
+    void handleApplyAnimation(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t playerId = kInvalidPlayerId;
+        uint8_t libLen = 0, nameLen = 0;
+        char libBuf[65] = {}, nameBuf[65] = {};
+        float delta = 4.1f;
+        bool loop = false, lockX = false, lockY = false, freeze = false;
+        uint32_t timeMs = 0;
+        if (!bs.Read(playerId) || !bs.Read(libLen) || libLen > 64) return;
+        if (libLen > 0 && !bs.Read(libBuf, libLen)) return;
+        if (!bs.Read(nameLen) || nameLen > 64) return;
+        if (nameLen > 0 && !bs.Read(nameBuf, nameLen)) return;
+        if (!bs.Read(delta) || !bs.Read(loop) || !bs.Read(lockX) || !bs.Read(lockY) ||
+            !bs.Read(freeze) || !bs.Read(timeMs)) return;
+
+        uint16_t localId = kInvalidPlayerId;
+        { std::lock_guard<std::mutex> lock(mutex); localId = current.localPlayerId; }
+        if (playerId != localId) return;
+#if defined(__APPLE__)
+        std::string lib(libBuf), name(nameBuf);
+        runOnMainSync([lib, name, delta, loop, lockX, lockY, freeze, timeMs] {
+            GTAIOSMappedEngine::shared().applyLocalAnimation(
+                lib.c_str(), name.c_str(), delta, loop, lockX, lockY, freeze, static_cast<int>(timeMs));
+        });
+#endif
+    }
+
+    void handleClearAnimations(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t playerId = kInvalidPlayerId;
+        if (!bs.Read(playerId)) return;
+        uint16_t localId = kInvalidPlayerId;
+        { std::lock_guard<std::mutex> lock(mutex); localId = current.localPlayerId; }
+        if (playerId != localId) return;
+#if defined(__APPLE__)
+        runOnMainSync([] { GTAIOSMappedEngine::shared().clearLocalAnimations(); });
+#endif
+    }
+
+    void handlePutPlayerInVehicle(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t vehId = 0;
+        uint8_t seatId = 0;
+        if (!bs.Read(vehId) || !bs.Read(seatId)) return;
+        auto it = remoteVehicles.find(vehId);
+        if (it == remoteVehicles.end() || !it->second.vehicle) return;
+#if defined(__APPLE__)
+        void* veh = it->second.vehicle;
+        runOnMainSync([veh, seatId] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            int32_t handle = engine.getVehicleHandle(veh);
+            if (handle) engine.putLocalPlayerInVehicleHandle(handle, static_cast<int>(seatId));
+        });
+#endif
+    }
+
+    void handleRemovePlayerFromVehicle(RPCParameters* params) {
+        (void)params;
+#if defined(__APPLE__)
+        runOnMainSync([] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            GTAVec3 pos{};
+            if (void* ped = engine.findPlayerPed(-1)) {
+                if (engine.getEntityPosition(ped, pos)) {
+                    engine.removeLocalPlayerFromVehicle(pos.x, pos.y, pos.z + 0.5f);
+                }
+            }
+        });
+#endif
+    }
+
+    void handleSetVehiclePos(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t vehId = 0;
+        float x = 0, y = 0, z = 0;
+        if (!bs.Read(vehId) || !bs.Read(x) || !bs.Read(y) || !bs.Read(z)) return;
+        auto it = remoteVehicles.find(vehId);
+        if (it == remoteVehicles.end()) return;
+        it->second.x = x; it->second.y = y; it->second.z = z;
+#if defined(__APPLE__)
+        if (void* veh = it->second.vehicle) {
+            runOnMainSync([veh, x, y, z] {
+                GTAIOSMappedEngine::shared().setEntityPosition(veh, {x, y, z}, true);
+            });
+        }
+#endif
+    }
+
+    void handleSetVehicleZAngle(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t vehId = 0;
+        float angle = 0;
+        if (!bs.Read(vehId) || !bs.Read(angle)) return;
+        auto it = remoteVehicles.find(vehId);
+        if (it == remoteVehicles.end()) return;
+        it->second.headingRadians = degreesToRadians(angle);
+#if defined(__APPLE__)
+        if (void* veh = it->second.vehicle) {
+            const float rad = it->second.headingRadians;
+            runOnMainSync([veh, rad] {
+                GTAIOSMappedEngine::shared().setEntityHeadingRadians(veh, rad, true);
+            });
+        }
+#endif
+    }
+
+    void handleSetVehicleHealth(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t vehId = 0;
+        float health = 1000.0f;
+        if (!bs.Read(vehId) || !bs.Read(health)) return;
+        auto it = remoteVehicles.find(vehId);
+        if (it == remoteVehicles.end()) return;
+        it->second.health = health;
+#if defined(__APPLE__)
+        if (void* veh = it->second.vehicle) {
+            runOnMainSync([veh, health] {
+                GTAIOSMappedEngine::shared().setVehicleHealth(veh, health);
+            });
+        }
+#endif
+    }
+
+    void handleSetCheckpoint(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        float x = 0, y = 0, z = 0, radius = 3.0f;
+        if (!bs.Read(x) || !bs.Read(y) || !bs.Read(z) || !bs.Read(radius)) return;
+#if defined(__APPLE__)
+        int32_t oldHandle = activeCheckpointHandle;
+        int32_t newHandle = 0;
+        runOnMainSync([&] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            if (oldHandle) engine.destroyScriptCheckpoint(oldHandle);
+            newHandle = engine.createScriptCheckpoint(2, x, y, z, x, y, z, radius);
+        });
+        activeCheckpointHandle = newHandle;
+#endif
+    }
+
+    void handleDisableCheckpoint(RPCParameters* params) {
+        (void)params;
+#if defined(__APPLE__)
+        if (int32_t h = activeCheckpointHandle) {
+            activeCheckpointHandle = 0;
+            runOnMainSync([h] { GTAIOSMappedEngine::shared().destroyScriptCheckpoint(h); });
+        }
+#endif
+    }
+
+    void handleSetRaceCheckpoint(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint8_t type = 0;
+        float x = 0, y = 0, z = 0, nx = 0, ny = 0, nz = 0, radius = 4.0f;
+        if (!bs.Read(type) || !bs.Read(x) || !bs.Read(y) || !bs.Read(z) ||
+            !bs.Read(nx) || !bs.Read(ny) || !bs.Read(nz) || !bs.Read(radius)) return;
+#if defined(__APPLE__)
+        int32_t oldHandle = activeRaceCheckpointHandle;
+        int32_t newHandle = 0;
+        runOnMainSync([&] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            if (oldHandle) engine.destroyScriptCheckpoint(oldHandle);
+            newHandle = engine.createScriptCheckpoint(static_cast<int>(type), x, y, z, nx, ny, nz, radius);
+        });
+        activeRaceCheckpointHandle = newHandle;
+#endif
+    }
+
+    void handleDisableRaceCheckpoint(RPCParameters* params) {
+        (void)params;
+#if defined(__APPLE__)
+        if (int32_t h = activeRaceCheckpointHandle) {
+            activeRaceCheckpointHandle = 0;
+            runOnMainSync([h] { GTAIOSMappedEngine::shared().destroyScriptCheckpoint(h); });
+        }
+#endif
+    }
+
+    void handleCreatePickup(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        int32_t pickupId = 0, modelId = 0, type = 0;
+        float x = 0, y = 0, z = 0;
+        if (!bs.Read(pickupId) || !bs.Read(modelId) || !bs.Read(type) ||
+            !bs.Read(x) || !bs.Read(y) || !bs.Read(z)) return;
+#if defined(__APPLE__)
+        int32_t oldHandle = 0;
+        auto it = scriptPickups.find(pickupId);
+        if (it != scriptPickups.end()) oldHandle = it->second;
+        int32_t newHandle = 0;
+        runOnMainSync([&] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            if (oldHandle) engine.destroyScriptPickup(oldHandle);
+            newHandle = engine.createScriptPickup(modelId, type, x, y, z);
+        });
+        if (newHandle) scriptPickups[pickupId] = newHandle;
+#endif
+    }
+
+    void handleDestroyPickup(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        int32_t pickupId = 0;
+        if (!bs.Read(pickupId)) return;
+        auto it = scriptPickups.find(pickupId);
+        if (it == scriptPickups.end()) return;
+#if defined(__APPLE__)
+        int32_t h = it->second;
+        runOnMainSync([h] { GTAIOSMappedEngine::shared().destroyScriptPickup(h); });
+#endif
+        scriptPickups.erase(it);
+    }
+
+    void handleSetPlayerMapIcon(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint8_t iconSlot = 0, iconType = 0;
+        float x = 0, y = 0, z = 0;
+        uint32_t color = 0;
+        if (!bs.Read(iconSlot) || !bs.Read(x) || !bs.Read(y) || !bs.Read(z) ||
+            !bs.Read(iconType) || !bs.Read(color)) return;
+#if defined(__APPLE__)
+        int32_t oldHandle = 0;
+        auto it = scriptMapIcons.find(iconSlot);
+        if (it != scriptMapIcons.end()) oldHandle = it->second;
+        int32_t newHandle = 0;
+        runOnMainSync([&] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            if (oldHandle) engine.destroyScriptMapIcon(oldHandle);
+            newHandle = engine.createScriptMapIcon(x, y, z, static_cast<int>(iconType));
+        });
+        if (newHandle) scriptMapIcons[iconSlot] = newHandle;
+#endif
+    }
+
+    void handleRemovePlayerMapIcon(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint8_t iconSlot = 0;
+        if (!bs.Read(iconSlot)) return;
+        auto it = scriptMapIcons.find(iconSlot);
+        if (it == scriptMapIcons.end()) return;
+#if defined(__APPLE__)
+        int32_t h = it->second;
+        runOnMainSync([h] { GTAIOSMappedEngine::shared().destroyScriptMapIcon(h); });
+#endif
+        scriptMapIcons.erase(it);
+    }
+
+    void handleScrDisplayGameText(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        int32_t style = 0, timeMs = 3000, len = 0;
+        if (!bs.Read(style) || !bs.Read(timeMs) || !bs.Read(len) || len <= 0 || len > 512) return;
+        char buf[513] = {};
+        if (!bs.Read(buf, len)) return;
+        buf[len] = '\0';
+#if defined(__APPLE__)
+        RLShowGameText(buf, timeMs);
+#endif
+    }
+
     void removeRemotePlayer(uint16_t playerId) {
         auto it = remotePeds.find(playerId);
         if (it == remotePeds.end()) return;
@@ -831,15 +1557,29 @@ struct SampIOSSession::Impl {
         for (auto& entry : remoteVehicles) if (entry.second.vehicle) vehs.push_back(entry.second.vehicle);
         std::vector<void*> objs;
         for (auto& entry : worldObjects) if (entry.second.object) objs.push_back(entry.second.object);
-        if (!peds.empty() || !vehs.empty() || !objs.empty()) {
-            runOnMainSync([&peds, &vehs, &objs] {
+        std::vector<int32_t> pickups;
+        for (auto& entry : scriptPickups) if (entry.second) pickups.push_back(entry.second);
+        std::vector<int32_t> icons;
+        for (auto& entry : scriptMapIcons) if (entry.second) icons.push_back(entry.second);
+        const int32_t cp = activeCheckpointHandle;
+        const int32_t rcp = activeRaceCheckpointHandle;
+        if (!peds.empty() || !vehs.empty() || !objs.empty() || !pickups.empty() || !icons.empty() || cp || rcp) {
+            runOnMainSync([&] {
                 auto& engine = GTAIOSMappedEngine::shared();
                 for (void* ped : peds) engine.destroyRemoteCivilianPed(ped);
                 for (void* veh : vehs) engine.destroyVehicle(veh);
                 for (void* obj : objs) engine.destroyWorldObject(obj);
+                for (int32_t p : pickups) engine.destroyScriptPickup(p);
+                for (int32_t m : icons) engine.destroyScriptMapIcon(m);
+                if (cp) engine.destroyScriptCheckpoint(cp);
+                if (rcp) engine.destroyScriptCheckpoint(rcp);
             });
         }
 #endif
+        activeCheckpointHandle = 0;
+        activeRaceCheckpointHandle = 0;
+        scriptPickups.clear();
+        scriptMapIcons.clear();
         remotePeds.clear();
         remoteVehicles.clear();
         worldObjects.clear();
@@ -1072,12 +1812,29 @@ struct SampIOSSession::Impl {
         const SpawnInfoNet info = localSpawnInfo;
         runOnMainSync([&] {
             auto& engine = GTAIOSMappedEngine::shared();
+            if (!engine.isWorldRunning()) return;
             if (!engine.prepareModel(info.skin, 8)) return;
             void* ped = engine.findPlayerPed(-1);
             if (!ped) return;
             if (!engine.setPedModelIndex(ped, static_cast<unsigned>(info.skin))) return;
+            engine.loadSceneAt(info.x, info.y, info.z);
             GTAVec3 position{info.x, info.y, info.z + 0.5f};
             applied = engine.setEntityTransform(ped, position, degreesToRadians(info.rotationDegrees), true);
+            if (applied) {
+                RLNotifyServerCameraActive();
+                engine.resetPlayerWeapons();
+                for (int i = 0; i < 3; ++i) {
+                    if (info.weapons[i] > 0 && info.weapons[i] <= 46 && info.ammo[i] > 0) {
+                        engine.givePlayerWeapon(info.weapons[i], info.ammo[i]);
+                    }
+                }
+                engine.setPlayerHealth(100.0f);
+                engine.setPlayerControllable(true);
+                engine.setDisplayHud(true);
+                engine.setDisplayRadar(true);
+                engine.setCameraBehindPlayer();
+                engine.cameraFade(0, 1);
+            }
         });
         if (!applied) return;
 
@@ -1175,6 +1932,8 @@ struct SampIOSSession::Impl {
             sync.quatX = 0.0f;
             sync.quatY = 0.0f;
             sync.quatZ = std::sin(half);
+            sync.health = localHealth;
+            sync.armour = localArmour;
             sync.currentWeapon = localCurrentWeapon & 0x3F;
             ok = true;
         });
@@ -1203,6 +1962,12 @@ struct SampIOSSession::Impl {
     void run(std::string host, unsigned short port, std::string nickname, std::string password) {
         isRunning = true;
         shouldStop = false;
+        activeHost = host;
+        activePort = port;
+        cefStarted = false;
+        localMoney = 0;
+        localHealth = 100;
+        localArmour = 0;
         localNickname = nickname;
         gActiveImpl = this;
 
@@ -1295,11 +2060,6 @@ struct SampIOSSession::Impl {
                         current.transportConnected = true;
                     }
                     joinSent = sent;
-#if defined(__APPLE__)
-                    if (sent) {
-                        RLStartOmpCef(host.c_str(), port, static_cast<int32_t>(myPlayerId));
-                    }
-#endif
                     publish(sent ? SampPhase::JoinSent : SampPhase::ConnectionFailed,
                             sent ? (std::string("ClientJoin ") + clientVer + " sent; waiting for InitGame.") : "Failed to send RPC_ClientJoin.", &client);
                 } else if (id == ID_PLAYER_SYNC) {

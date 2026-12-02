@@ -4,6 +4,7 @@
 #import <CommonCrypto/CommonCryptor.h>
 #import <CommonCrypto/CommonDigest.h>
 #include <arpa/inet.h>
+#include <cerrno>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -28,6 +29,7 @@
 
 #include "OmpCefCrypto.h"
 #include "OmpCefKcp.h"
+#include "GTAIOSMappedEngine.h"
 
 namespace {
 
@@ -57,8 +59,9 @@ constexpr uint32_t kMaxResourceKeyBytes = 64;
 constexpr uint32_t kMaxFileChunkBytes = 64 * 1024;
 constexpr uint32_t kClientVersion = (1u << 24) | (4u << 16) | (2u << 8) | 0u; // 1.4.2.0
 
-constexpr int kMaxJoinAttempts = 5;
-constexpr uint64_t kJoinRetryMs = 2000;
+constexpr int kMaxJoinAttempts = 10;
+constexpr uint64_t kJoinInitialDelayMs = 350;
+constexpr uint64_t kJoinRetryMs = 1500;
 constexpr int kCefPortOffset = 2;
 
 struct OmpArg {
@@ -507,9 +510,15 @@ struct OmpSessionState {
     std::thread updateThread;
 
     int32_t playerId = 0;
+    std::string remoteHost;
+    uint16_t cefPort = 0;
     int state = 0; // 0 idle, 1 sending join, 2 awaiting join response, 3 connected
     int joinAttempts = 0;
     uint64_t nextJoinAtMs = 0;
+    uint32_t udpSentCount = 0;
+    uint32_t udpRecvCount = 0;
+    int lastSendErrno = 0;
+    int lastRecvErrno = 0;
 
     std::vector<uint8_t> cookie;
     uint8_t clientPk[32] = {0};
@@ -563,9 +572,14 @@ struct OmpSessionState {
 
 - (void)sendRawLocked:(const uint8_t *)data len:(size_t)len {
     if (_s.sock < 0 || !data || len == 0) return;
-    sendto(_s.sock, data, len, 0,
-           reinterpret_cast<const sockaddr *>(&_s.remoteAddr),
-           sizeof(_s.remoteAddr));
+    ssize_t rc = sendto(_s.sock, data, len, 0,
+                        reinterpret_cast<const sockaddr *>(&_s.remoteAddr),
+                        sizeof(_s.remoteAddr));
+    if (rc > 0) {
+        _s.udpSentCount++;
+    } else {
+        _s.lastSendErrno = errno;
+    }
 }
 
 - (void)sendKcpLocked:(const std::vector<uint8_t>&)plain {
@@ -609,6 +623,24 @@ struct OmpSessionState {
         [self emitStatus:@"Aurora CEF: failed to create UDP socket."];
         return;
     }
+
+    // Bind explicitly to an ephemeral local port BEFORE starting recvThread.
+    // On Darwin/iOS, calling recvfrom() on an unbound UDP socket races with sendto()
+    // auto-bind and can drop/ignore early server replies.
+    sockaddr_in localAddr{};
+    localAddr.sin_family = AF_INET;
+    localAddr.sin_addr.s_addr = htonl(INADDR_ANY);
+    localAddr.sin_port = htons(0);
+#if defined(__APPLE__)
+    localAddr.sin_len = sizeof(sockaddr_in);
+#endif
+    if (bind(sock, reinterpret_cast<const sockaddr *>(&localAddr), sizeof(localAddr)) != 0) {
+        int berr = errno;
+        close(sock);
+        [self emitStatus:[NSString stringWithFormat:@"Aurora CEF: UDP bind failed (errno=%d).", berr]];
+        return;
+    }
+
     struct timeval tv{};
     tv.tv_sec = 0;
     tv.tv_usec = 200000; // 200ms recv timeout
@@ -625,10 +657,16 @@ struct OmpSessionState {
         std::lock_guard<std::mutex> lock(_s.mutex);
         _s.sock = sock;
         _s.remoteAddr = remote;
+        _s.remoteHost = host.UTF8String ?: "";
+        _s.cefPort = cefPort;
         _s.playerId = playerId;
         _s.state = 1;
         _s.joinAttempts = 0;
-        _s.nextJoinAtMs = 0;
+        _s.nextJoinAtMs = nowMs() + kJoinInitialDelayMs;
+        _s.udpSentCount = 0;
+        _s.udpRecvCount = 0;
+        _s.lastSendErrno = 0;
+        _s.lastRecvErrno = 0;
         _s.hasSessionKeys = false;
         _s.kcp.reset();
         _s.cacheDir = cacheURL.path.UTF8String ?: "";
@@ -752,7 +790,11 @@ struct OmpSessionState {
                     _s.joinAttempts++;
                     if (_s.joinAttempts > kMaxJoinAttempts) {
                         _s.running = false;
-                        [self emitStatus:@"Aurora CEF: server did not respond on CEF UDP port (gamePort+2)."];
+                        NSString *diag = [NSString stringWithFormat:
+                            @"Aurora CEF: no response from %s:%u (pid=%d, state=%d, tx=%u, rx=%u, err=%d/%d).",
+                            _s.remoteHost.c_str(), _s.cefPort, _s.playerId, _s.state,
+                            _s.udpSentCount, _s.udpRecvCount, _s.lastSendErrno, _s.lastRecvErrno];
+                        [self emitStatus:diag];
                         return;
                     }
                     auto req = encodeRequestJoin(_s.playerId);
@@ -783,12 +825,20 @@ struct OmpSessionState {
         socklen_t fromLen = sizeof(from);
         ssize_t n = recvfrom(sock, buf.data(), buf.size(), 0,
                              reinterpret_cast<sockaddr *>(&from), &fromLen);
-        if (n <= 0) continue;
+        if (n <= 0) {
+            int rerr = errno;
+            if (rerr != EAGAIN && rerr != EWOULDBLOCK && rerr != EINTR) {
+                std::lock_guard<std::mutex> lock(_s.mutex);
+                _s.lastRecvErrno = rerr;
+            }
+            continue;
+        }
         if (from.sin_addr.s_addr != expectedAddr.sin_addr.s_addr) continue;
 
         @autoreleasepool {
             std::lock_guard<std::mutex> lock(_s.mutex);
             if (!_s.running) return;
+            _s.udpRecvCount++;
             [self handleUdpLocked:buf.data() len:static_cast<size_t>(n)];
         }
     }
@@ -804,7 +854,7 @@ struct OmpSessionState {
     OmpPkt p;
     if (!decodePacket(data, len, p)) return;
 
-    if (p.type == kTypeHandshakeChallenge && _s.state == 1) {
+    if (p.type == kTypeHandshakeChallenge && (_s.state == 1 || _s.state == 2)) {
         if (p.publicKey.size() != kMaxPublicKeyBytes) {
             _s.running = false;
             [self emitStatus:@"Aurora CEF: invalid server public key size."];
@@ -1132,6 +1182,17 @@ struct OmpSessionState {
         [[RealLifeCefOverlay shared] loadUrl:bid url:nsUrl];
     } else if (name == "ReloadBrowser") {
         [[RealLifeCefOverlay shared] reloadBrowser:bid];
+    } else if (name == "ToggleHudComponent") {
+        int32_t comp = argInt(0, 0);
+        bool show = argBool(1, true);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            auto& engine = zonaapple::GTAIOSMappedEngine::shared();
+            if (comp == 0) {
+                engine.setDisplayHud(show);
+            } else if (comp == 8) {
+                engine.setDisplayRadar(show);
+            }
+        });
     } else if (!isServerCommand(name)) {
         // User JS event (window.cef.on(name, ...))
         NSString *nsEvent = [NSString stringWithUTF8String:name.c_str()] ?: @"";

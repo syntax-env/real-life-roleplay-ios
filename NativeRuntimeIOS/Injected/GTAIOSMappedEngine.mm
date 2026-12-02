@@ -1,6 +1,8 @@
 #import <Foundation/Foundation.h>
 #import <mach-o/dyld.h>
+#include <algorithm>
 #include <cmath>
+#include <cstdarg>
 #include <cstring>
 #include <limits>
 #include "GTAIOSMappedEngine.h"
@@ -41,6 +43,14 @@ constexpr uintptr_t kObjectDeletingDtorRVA      = 0x002357B0;
 // Globals / data layouts.
 constexpr uintptr_t kCurrentPlayerIndexRVA      = 0x00741E18;
 constexpr uintptr_t kPlayerInfoArrayRVA         = 0x00741A68;
+constexpr uintptr_t kGameStateRVA               = 0x00928ADC; // 0..10 (8=MainMenu, 9=CGame::Initialise, 10=InGame)
+constexpr uintptr_t kRockstarLegalDoneFnRVA     = 0x0043AB30; // sets atomic<uint8_t> at +0x6771B8 = 1
+constexpr uintptr_t kRockstarInitialDoneFnRVA   = 0x0043AB44; // sets atomic<uint8_t> at +0x6771B9 = 1
+constexpr uintptr_t kMobileMenuStartGameFlagRVA = 0x00790E55; // gMobileMenu (0x790DE8) + 0x6D
+constexpr uintptr_t kScriptCommandTableRVA      = 0x0049AB08; // 27 x {fn, adj} CRunningScript::ProcessCommands* table
+constexpr uintptr_t kScriptBucket0FnRVA         = 0x000DD1B4; // ProcessCommands0To99 anchor
+constexpr uintptr_t kVehiclePoolPtrRVA          = 0x00734FE0; // CPools::ms_pVehiclePool
+constexpr size_t    kVehiclePoolStride          = 0xC68;
 constexpr size_t    kPlayerInfoStride           = 0x1D8;
 constexpr size_t    kPedPoolStride              = 0x9C8;
 constexpr size_t    kCivilianPedAllocationSize  = 0x988;
@@ -224,9 +234,12 @@ GTAIOSMappedStatus GTAIOSMappedEngine::validate() const {
     s.remotePedCoreReady = s.pedCoreReady && s.streamingCoreReady && g;
     s.vehicleCoreReady = s.streamingCoreReady && vehOk;
     s.objectCoreReady = s.streamingCoreReady && objOk;
+    const uintptr_t bucket0Fn = *reinterpret_cast<const uintptr_t*>(imageBase() + kScriptCommandTableRVA);
+    s.scriptCoreReady = (bucket0Fn == imageBase() + kScriptBucket0FnRVA);
     s.signaturesValid = s.playerCoreReady && s.remotePedCoreReady;
     s.diagnostic = s.signaturesValid
-        ? "ARM64 engine map verified (peds, streaming, vehicles=" + std::string(s.vehicleCoreReady ? "ON" : "OFF") +
+        ? "ARM64 engine map verified (peds, streaming, scripts=" + std::string(s.scriptCoreReady ? "ON" : "OFF") +
+          ", vehicles=" + std::string(s.vehicleCoreReady ? "ON" : "OFF") +
           ", objects=" + std::string(s.objectCoreReady ? "ON" : "OFF") +
           ", wxHooks=" + std::to_string(s.staticHookCount) + ")."
         : "Build matched, but a Mach-O signature/RTTI anchor failed; engine calls blocked for safety.";
@@ -480,6 +493,26 @@ bool GTAIOSMappedEngine::setVehicleColors(void* vehicle, int color1, int color2)
     return true;
 }
 
+int32_t GTAIOSMappedEngine::getVehicleHandle(void* vehicle) const {
+    if (!vehicle) return 0;
+    const uintptr_t base = imageBase();
+    if (!base) return 0;
+    const void* pool = *reinterpret_cast<void* const*>(base + kVehiclePoolPtrRVA);
+    if (!pool) return 0;
+    const uint8_t* objs = *reinterpret_cast<const uint8_t* const*>(bytes(pool) + 0x00);
+    const uint8_t* flags = *reinterpret_cast<const uint8_t* const*>(bytes(pool) + 0x08);
+    const int32_t size = *reinterpret_cast<const int32_t*>(bytes(pool) + 0x10);
+    if (!objs || !flags || size <= 0) return 0;
+    const uintptr_t vaddr = reinterpret_cast<uintptr_t>(vehicle);
+    const uintptr_t oaddr = reinterpret_cast<uintptr_t>(objs);
+    if (vaddr < oaddr) return 0;
+    const uintptr_t diff = vaddr - oaddr;
+    if (diff % kVehiclePoolStride != 0) return 0;
+    const int32_t idx = static_cast<int32_t>(diff / kVehiclePoolStride);
+    if (idx < 0 || idx >= size) return 0;
+    return (idx << 8) | static_cast<int32_t>(flags[idx]);
+}
+
 void* GTAIOSMappedEngine::createWorldObject(int modelId, const GTAVec3& position, float headingRadians) const {
     const auto st = validate();
     if (!st.objectCoreReady || modelId <= 0 || modelId >= 20000 || !std::isfinite(headingRadians)) return nullptr;
@@ -510,6 +543,414 @@ bool GTAIOSMappedEngine::destroyWorldObject(void* object) const {
     if (*reinterpret_cast<const uintptr_t*>(object) != expectedVtable) return false;
     using DeleteFn = void (*)(void*);
     reinterpret_cast<DeleteFn>(imageBase() + kObjectDeletingDtorRVA)(object);
+    return true;
+}
+
+namespace {
+struct alignas(8) GTAScriptThreadIOS {
+    void* next;                    // +0x00
+    void* prev;                    // +0x08
+    char name[8];                  // +0x10
+    uint8_t* baseIP;               // +0x18
+    uint8_t* currentIP;            // +0x20
+    uint8_t* pcStack[8];           // +0x28..+0x67
+    uint16_t stackDepth;           // +0x68
+    uint16_t pad6A;                // +0x6A
+    int32_t localVars[42];         // +0x6C..+0x113
+    uint8_t active;                // +0x114
+    uint8_t condResult;            // +0x115
+    uint8_t isMission;             // +0x116
+    uint8_t isStreamed;            // +0x117
+    uint8_t isMiniGame;            // +0x118
+    uint8_t brainType;             // +0x119
+    uint16_t pad11A;               // +0x11A
+    uint32_t wakeTime;             // +0x11C
+    uint16_t logicalOp;            // +0x120
+    uint8_t notFlag;               // +0x122
+    uint8_t deathArrestCheck;      // +0x123
+    uint8_t wastedOrBusted;        // +0x124
+    uint8_t pad125[3];             // +0x125
+    int32_t sceneSkipOffset;       // +0x128
+    uint8_t missionFlag;           // +0x12C
+    uint8_t pad12D[3];             // +0x12D
+};
+static_assert(offsetof(GTAScriptThreadIOS, currentIP) == 0x20, "currentIP offset mismatch");
+static_assert(offsetof(GTAScriptThreadIOS, localVars) == 0x6C, "localVars offset mismatch");
+static_assert(offsetof(GTAScriptThreadIOS, condResult) == 0x115, "condResult offset mismatch");
+static_assert(offsetof(GTAScriptThreadIOS, notFlag) == 0x122, "notFlag offset mismatch");
+static_assert(sizeof(GTAScriptThreadIOS) == 0x130, "GTAScriptThreadIOS size mismatch");
+} // namespace
+
+uint32_t GTAIOSMappedEngine::gameState() const {
+    const uintptr_t base = imageBase();
+    if (!base) return 0;
+    return *reinterpret_cast<const uint32_t*>(base + kGameStateRVA);
+}
+
+bool GTAIOSMappedEngine::isWorldRunning() const {
+    return gameState() == 10 && findPlayerPed(-1) != nullptr;
+}
+
+bool GTAIOSMappedEngine::unblockRockstarBootFlags() const {
+    const uintptr_t base = imageBase();
+    if (!base) return false;
+    bool called = false;
+    if (*reinterpret_cast<const uint32_t*>(base + kRockstarLegalDoneFnRVA) == 0xb00011e8u) {
+        reinterpret_cast<void (*)()>(base + kRockstarLegalDoneFnRVA)();
+        called = true;
+    }
+    if (*reinterpret_cast<const uint32_t*>(base + kRockstarInitialDoneFnRVA) == 0xb00011e8u) {
+        reinterpret_cast<void (*)()>(base + kRockstarInitialDoneFnRVA)();
+        called = true;
+    }
+    return called;
+}
+
+bool GTAIOSMappedEngine::triggerSkipMainMenuToWorld() const {
+    const uintptr_t base = imageBase();
+    if (!base) return false;
+    const uint32_t state = gameState();
+    if (state == 3 || state == 5) {
+        unblockRockstarBootFlags();
+        return false;
+    }
+    if (state == 8) {
+        // Set gMobileMenu.m_bStartGame = 1 so Case 8 transitions straight into Case 9
+        // (CGame::Initialise("DATA\\GTA.DAT")) -> Case 10 (live 3D Los Santos world).
+        *reinterpret_cast<uint8_t*>(base + kMobileMenuStartGameFlagRVA) = 1;
+        return true;
+    }
+    return state == 10;
+}
+
+int GTAIOSMappedEngine::runScriptCommand(uint16_t opcode, const char* fmt, ...) const {
+    const auto st = validate();
+    if (!st.scriptCoreReady || !isWorldRunning()) return 0;
+    const uint16_t masked = static_cast<uint16_t>(opcode & 0x7FFFu);
+    if (masked > 0x0A8Bu) return 0;
+
+    uint8_t scriptBuf[256] = {};
+    std::memcpy(scriptBuf, &opcode, 2);
+    size_t pos = 2;
+
+    GTAScriptThreadIOS gst{};
+    std::memcpy(gst.name, "sampios", 8);
+    gst.baseIP = scriptBuf;
+    gst.currentIP = scriptBuf + 2;
+    gst.active = 1;
+    gst.notFlag = (opcode & 0x8000u) ? 1 : 0;
+
+    int32_t* outVars[18] = {};
+    uint16_t varCount = 0;
+
+    va_list ap;
+    va_start(ap, fmt);
+    for (const char* p = fmt ? fmt : ""; *p; ++p) {
+        if (*p == 'i') {
+            int32_t v = va_arg(ap, int32_t);
+            if (pos + 5 > sizeof(scriptBuf)) { va_end(ap); return 0; }
+            scriptBuf[pos++] = 0x01;
+            std::memcpy(scriptBuf + pos, &v, 4);
+            pos += 4;
+        } else if (*p == 'f') {
+            float v = static_cast<float>(va_arg(ap, double));
+            if (pos + 5 > sizeof(scriptBuf)) { va_end(ap); return 0; }
+            scriptBuf[pos++] = 0x06;
+            std::memcpy(scriptBuf + pos, &v, 4);
+            pos += 4;
+        } else if (*p == 'v') {
+            int32_t* v = va_arg(ap, int32_t*);
+            if (!v || varCount >= 18 || pos + 3 > sizeof(scriptBuf)) { va_end(ap); return 0; }
+            scriptBuf[pos++] = 0x03;
+            outVars[varCount] = v;
+            gst.localVars[varCount] = *v;
+            std::memcpy(scriptBuf + pos, &varCount, 2);
+            pos += 2;
+            varCount++;
+        } else if (*p == 's') {
+            const char* s = va_arg(ap, const char*);
+            if (!s) s = "";
+            size_t slen = std::strlen(s);
+            if (slen > 120) slen = 120;
+            if (pos + 2 + slen > sizeof(scriptBuf)) { va_end(ap); return 0; }
+            scriptBuf[pos++] = 0x0E;
+            scriptBuf[pos++] = static_cast<uint8_t>(slen);
+            if (slen > 0) std::memcpy(scriptBuf + pos, s, slen);
+            pos += slen;
+        } else if (*p == 'z') {
+            if (pos + 1 > sizeof(scriptBuf)) { va_end(ap); return 0; }
+            scriptBuf[pos++] = 0x00;
+        }
+    }
+    va_end(ap);
+
+    const uint32_t bucket = masked / 100u;
+    const uintptr_t base = imageBase();
+    const auto* entry = reinterpret_cast<const uintptr_t*>(base + kScriptCommandTableRVA + static_cast<uintptr_t>(bucket) * 16u);
+    if (!entry[0]) return 0;
+    using HandlerFn = int8_t (*)(void*, int32_t);
+    auto fn = reinterpret_cast<HandlerFn>(entry[0]);
+    void* thisPtr = reinterpret_cast<uint8_t*>(&gst) + (static_cast<intptr_t>(entry[1]) >> 1);
+    fn(thisPtr, static_cast<int32_t>(masked));
+
+    for (uint16_t i = 0; i < varCount; ++i) {
+        if (outVars[i]) *outVars[i] = gst.localVars[i];
+    }
+    return static_cast<int>(gst.condResult);
+}
+
+int32_t GTAIOSMappedEngine::getLocalPlayerActorHandle() const {
+    if (!isWorldRunning()) return 0;
+    int32_t playerIdx = 0;
+    int32_t actorHandle = 0;
+    runScriptCommand(0x01F5, "vv", &playerIdx, &actorHandle);
+    return actorHandle;
+}
+
+bool GTAIOSMappedEngine::suppressSinglePlayerTraffic() const {
+    if (!isWorldRunning()) return false;
+    runScriptCommand(0x01EB, "f", 0.0); // SET_CAR_DENSITY_MULTIPLIER
+    runScriptCommand(0x03DE, "f", 0.0); // SET_PED_DENSITY_MULTIPLIER
+    runScriptCommand(0x06D7, "i", 0);   // SWITCH_RANDOM_TRAINS
+    return true;
+}
+
+bool GTAIOSMappedEngine::applySampLoadingScene() const {
+    if (!isWorldRunning()) return false;
+    suppressSinglePlayerTraffic();
+    setDisplayHud(false);
+    setDisplayRadar(false);
+    setPlayerControllable(false);
+    setWorldWeather(1);
+    setWorldTime(12, 0);
+    // Exact SA-MP Santa Maria Beach Pier loading camera (matches Picture 2!)
+    setCameraPos(1093.0f, -2036.0f, 90.0f);
+    setCameraLookAt(384.0f, -1557.0f, 20.0f, 2);
+    cameraFade(0, 1);
+    return true;
+}
+
+bool GTAIOSMappedEngine::setCameraPos(float x, float y, float z) const {
+    if (!isWorldRunning()) return false;
+    runScriptCommand(0x0925, ""); // restore_camera_to_user
+    runScriptCommand(0x015F, "ffffff", (double)x, (double)y, (double)z, 0.0, 0.0, 0.0);
+    return true;
+}
+
+bool GTAIOSMappedEngine::setCameraLookAt(float x, float y, float z, int cutStyle) const {
+    if (!isWorldRunning()) return false;
+    runScriptCommand(0x0925, ""); // restore_camera_to_user
+    runScriptCommand(0x0160, "fffi", (double)x, (double)y, (double)z, cutStyle);
+    return true;
+}
+
+bool GTAIOSMappedEngine::interpolateCameraPos(float fx, float fy, float fz,
+                                              float tx, float ty, float tz,
+                                              int timeMs, int cutStyle) const {
+    if (!isWorldRunning()) return false;
+    runScriptCommand(0x0925, "");
+    runScriptCommand(0x0930, "i", 1);
+    runScriptCommand(0x0936, "ffffffii", (double)fx, (double)fy, (double)fz,
+                     (double)tx, (double)ty, (double)tz, timeMs, cutStyle);
+    return true;
+}
+
+bool GTAIOSMappedEngine::interpolateCameraLookAt(float fx, float fy, float fz,
+                                                 float tx, float ty, float tz,
+                                                 int timeMs, int cutStyle) const {
+    if (!isWorldRunning()) return false;
+    runScriptCommand(0x0930, "i", 1);
+    runScriptCommand(0x0920, "ffffffii", (double)fx, (double)fy, (double)fz,
+                     (double)tx, (double)ty, (double)tz, timeMs, cutStyle);
+    return true;
+}
+
+bool GTAIOSMappedEngine::setCameraBehindPlayer() const {
+    if (!isWorldRunning()) return false;
+    runScriptCommand(0x0930, "i", 0); // lock_camera_position 0
+    runScriptCommand(0x0925, "");     // restore_camera_to_user
+    runScriptCommand(0x0373, "");     // set_camera_behind_player
+    runScriptCommand(0x02EB, "");     // restore_camera_jumpcut
+    return true;
+}
+
+bool GTAIOSMappedEngine::cameraFade(int timeMs, int direction) const {
+    if (!isWorldRunning()) return false;
+    runScriptCommand(0x016A, "ii", timeMs, direction);
+    return true;
+}
+
+bool GTAIOSMappedEngine::setDisplayHud(bool show) const {
+    if (!isWorldRunning()) return false;
+    runScriptCommand(0x0826, "i", show ? 1 : 0);
+    return true;
+}
+
+bool GTAIOSMappedEngine::setDisplayRadar(bool show) const {
+    if (!isWorldRunning()) return false;
+    runScriptCommand(0x0581, "i", show ? 1 : 0);
+    return true;
+}
+
+bool GTAIOSMappedEngine::setPlayerControllable(bool controllable) const {
+    if (!isWorldRunning()) return false;
+    runScriptCommand(0x01B4, "ii", 0, controllable ? 1 : 0);
+    return true;
+}
+
+bool GTAIOSMappedEngine::setPlayerInterior(int interiorId) const {
+    if (!isWorldRunning()) return false;
+    runScriptCommand(0x04BB, "i", interiorId);
+    int32_t actor = getLocalPlayerActorHandle();
+    if (actor) runScriptCommand(0x0860, "ii", actor, interiorId);
+    return true;
+}
+
+bool GTAIOSMappedEngine::setPlayerHealth(float health) const {
+    if (!isWorldRunning() || !std::isfinite(health)) return false;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return false;
+    int32_t hp = static_cast<int32_t>(std::max(0.0f, std::min(1000.0f, health)));
+    runScriptCommand(0x0223, "ii", actor, hp);
+    return true;
+}
+
+bool GTAIOSMappedEngine::setPlayerArmour(float armour) const {
+    if (!isWorldRunning() || !std::isfinite(armour)) return false;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return false;
+    int32_t target = static_cast<int32_t>(std::max(0.0f, std::min(100.0f, armour)));
+    int32_t current = 0;
+    runScriptCommand(0x04DD, "iv", actor, &current);
+    runScriptCommand(0x035F, "ii", actor, target - current);
+    return true;
+}
+
+bool GTAIOSMappedEngine::setPlayerMoney(int32_t money) const {
+    if (!isWorldRunning()) return false;
+    int32_t current = 0;
+    runScriptCommand(0x010B, "iv", 0, &current);
+    runScriptCommand(0x0109, "ii", 0, money - current);
+    return true;
+}
+
+bool GTAIOSMappedEngine::givePlayerWeapon(int weaponId, int ammo) const {
+    if (!isWorldRunning() || weaponId < 0 || weaponId > 46) return false;
+    runScriptCommand(0x01B1, "iii", 0, weaponId, ammo);
+    return true;
+}
+
+bool GTAIOSMappedEngine::resetPlayerWeapons() const {
+    if (!isWorldRunning()) return false;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return false;
+    runScriptCommand(0x048F, "i", actor);
+    return true;
+}
+
+bool GTAIOSMappedEngine::setWorldTime(int hour, int minute) const {
+    if (!isWorldRunning()) return false;
+    runScriptCommand(0x00C0, "ii", hour % 24, minute % 60);
+    return true;
+}
+
+bool GTAIOSMappedEngine::setWorldWeather(int weatherId) const {
+    if (!isWorldRunning()) return false;
+    runScriptCommand(0x01B6, "i", weatherId);
+    return true;
+}
+
+bool GTAIOSMappedEngine::playSound(int soundId, float x, float y, float z) const {
+    if (!isWorldRunning()) return false;
+    runScriptCommand(0x018C, "fffi", (double)x, (double)y, (double)z, soundId);
+    return true;
+}
+
+bool GTAIOSMappedEngine::loadSceneAt(float x, float y, float z) const {
+    if (!isWorldRunning()) return false;
+    runScriptCommand(0x04E4, "ff", (double)x, (double)y);
+    runScriptCommand(0x03CB, "fff", (double)x, (double)y, (double)z);
+    return true;
+}
+
+bool GTAIOSMappedEngine::applyLocalAnimation(const char* lib, const char* name, float delta,
+                                             bool loop, bool lockX, bool lockY, bool freeze, int timeMs) const {
+    if (!isWorldRunning() || !lib || !name || !lib[0] || !name[0]) return false;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return false;
+    runScriptCommand(0x04ED, "s", lib);
+    runScriptCommand(0x0812, "issfiiiii", actor, name, lib, (double)delta,
+                     loop ? 1 : 0, lockX ? 1 : 0, lockY ? 1 : 0, freeze ? 1 : 0, timeMs);
+    return true;
+}
+
+bool GTAIOSMappedEngine::clearLocalAnimations() const {
+    if (!isWorldRunning()) return false;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return false;
+    runScriptCommand(0x0792, "i", actor);
+    return true;
+}
+
+bool GTAIOSMappedEngine::putLocalPlayerInVehicleHandle(int32_t vehHandle, int seatId) const {
+    if (!isWorldRunning() || !vehHandle) return false;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return false;
+    if (seatId <= 0) {
+        runScriptCommand(0x036A, "ii", actor, vehHandle);
+    } else {
+        runScriptCommand(0x0430, "iii", actor, vehHandle, seatId - 1);
+    }
+    return true;
+}
+
+bool GTAIOSMappedEngine::removeLocalPlayerFromVehicle(float x, float y, float z) const {
+    if (!isWorldRunning()) return false;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return false;
+    runScriptCommand(0x0362, "ifff", actor, (double)x, (double)y, (double)z);
+    return true;
+}
+
+int32_t GTAIOSMappedEngine::createScriptPickup(int modelId, int type, float x, float y, float z) const {
+    if (!isWorldRunning() || modelId <= 0) return 0;
+    prepareModel(modelId, 8);
+    int32_t handle = 0;
+    runScriptCommand(0x0213, "iifffv", modelId, type, (double)x, (double)y, (double)z, &handle);
+    return handle;
+}
+
+bool GTAIOSMappedEngine::destroyScriptPickup(int32_t handle) const {
+    if (!isWorldRunning() || !handle) return false;
+    runScriptCommand(0x0215, "i", handle);
+    return true;
+}
+
+int32_t GTAIOSMappedEngine::createScriptCheckpoint(int type, float x, float y, float z,
+                                                   float nx, float ny, float nz, float radius) const {
+    if (!isWorldRunning()) return 0;
+    int32_t handle = 0;
+    runScriptCommand(0x06D5, "ifffffffv", type, (double)x, (double)y, (double)z,
+                     (double)nx, (double)ny, (double)nz, (double)radius, &handle);
+    return handle;
+}
+
+bool GTAIOSMappedEngine::destroyScriptCheckpoint(int32_t handle) const {
+    if (!isWorldRunning() || !handle) return false;
+    runScriptCommand(0x06D6, "i", handle);
+    return true;
+}
+
+int32_t GTAIOSMappedEngine::createScriptMapIcon(float x, float y, float z, int iconId) const {
+    if (!isWorldRunning()) return 0;
+    int32_t handle = 0;
+    runScriptCommand(0x0570, "fffiv", (double)x, (double)y, (double)z, iconId, &handle);
+    return handle;
+}
+
+bool GTAIOSMappedEngine::destroyScriptMapIcon(int32_t handle) const {
+    if (!isWorldRunning() || !handle) return false;
+    runScriptCommand(0x0164, "i", handle);
     return true;
 }
 
