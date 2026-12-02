@@ -191,7 +191,7 @@ class _LauncherShellState extends State<LauncherShell> {
             padding: const EdgeInsets.all(10),
             margin: const EdgeInsets.only(bottom: 12),
             decoration: BoxDecoration(
-              color: Colors.orange.withOpacity(0.18),
+              color: Colors.orange.withValues(alpha: 0.18),
               borderRadius: BorderRadius.circular(10),
             ),
             child: Text(_apiError!, style: const TextStyle(color: Colors.orangeAccent, fontSize: 12)),

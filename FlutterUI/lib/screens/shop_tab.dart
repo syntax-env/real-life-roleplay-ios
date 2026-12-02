@@ -97,9 +97,9 @@ class _ShopTabViewState extends State<ShopTabView> {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(
-                      color: w.rarityColor.withOpacity(0.16),
+                      color: w.rarityColor.withValues(alpha: 0.16),
                       borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: w.rarityColor.withOpacity(0.55)),
+                      border: Border.all(color: w.rarityColor.withValues(alpha: 0.55)),
                     ),
                     child: Text(
                       w.rarity,
@@ -240,7 +240,7 @@ class _ShopTabViewState extends State<ShopTabView> {
           ),
           const SizedBox(width: 10),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: accent.withOpacity(0.22), foregroundColor: accent),
+            style: ElevatedButton.styleFrom(backgroundColor: accent.withValues(alpha: 0.22), foregroundColor: accent),
             onPressed: () => _notifyConnectToBuy(context, title),
             child: Text(price, style: const TextStyle(fontWeight: FontWeight.w800)),
           ),

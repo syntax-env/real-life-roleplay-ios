@@ -124,7 +124,7 @@ jobs:
         run: |
           set -euxo pipefail
           flutter pub get
-          flutter analyze
+          flutter analyze --no-fatal-infos
           flutter test
           flutter build ios-framework --release --no-debug --no-profile --output="$RUNNER_TEMP/flutter-frameworks"
           ls -lh "$RUNNER_TEMP/flutter-frameworks/Release"

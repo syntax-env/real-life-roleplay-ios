@@ -129,7 +129,7 @@ class _SettingsTabViewState extends State<SettingsTabView> {
               SwitchListTile(
                 dense: true,
                 contentPadding: EdgeInsets.zero,
-                activeColor: const Color(0xFF38BDF8),
+                activeThumbColor: const Color(0xFF38BDF8),
                 title: const Text('CEF WebView UI (/binco & overlays)'),
                 value: _cefEnabled,
                 onChanged: (v) {
@@ -140,7 +140,7 @@ class _SettingsTabViewState extends State<SettingsTabView> {
               SwitchListTile(
                 dense: true,
                 contentPadding: EdgeInsets.zero,
-                activeColor: const Color(0xFF38BDF8),
+                activeThumbColor: const Color(0xFF38BDF8),
                 title: const Text('Voice Chat'),
                 value: _voiceChat,
                 onChanged: (v) {
@@ -151,7 +151,7 @@ class _SettingsTabViewState extends State<SettingsTabView> {
               SwitchListTile(
                 dense: true,
                 contentPadding: EdgeInsets.zero,
-                activeColor: const Color(0xFF38BDF8),
+                activeThumbColor: const Color(0xFF38BDF8),
                 title: const Text('Show FPS Counter'),
                 value: _fpsDisplay,
                 onChanged: (v) {
@@ -162,7 +162,7 @@ class _SettingsTabViewState extends State<SettingsTabView> {
               SwitchListTile(
                 dense: true,
                 contentPadding: EdgeInsets.zero,
-                activeColor: const Color(0xFF38BDF8),
+                activeThumbColor: const Color(0xFF38BDF8),
                 title: const Text('System Keyboard'),
                 value: _systemKeyboard,
                 onChanged: (v) {
