@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <mach-o/dyld.h>
 #include <dlfcn.h>
@@ -8,52 +9,24 @@
 #include <signal.h>
 #include <unistd.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
+#include <vector>
 
 #import "ZonaAppleDataSync.h"
 #import "ZonaApplePathRedirect.h"
 #import "RealLifeCefOverlay.h"
 #import "OmpCefClient.h"
-#import "RealLifeFlutterBridge.h"
+#import "SampIOSLauncherUI.h"
 #include "SampIOSSession.h"
 #include "GTAIOSBridge.h"
 #include "GTAIOSMappedEngine.h"
 
-static NSString * const RLNicknameKey = @"RealLifeRP.nickname";
-static NSString * const RLCustomAPIURLKey = @"RealLifeRP.apiBaseURL";
-static NSString * const RLCustomServerKey = @"RealLifeRP.serverAddr";
 static const NSUInteger kMaxChatLines = 80;
-
-static NSDictionary *RLConfig(void) {
-    static NSDictionary *config;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        NSURL *url = [NSBundle.mainBundle URLForResource:@"ZonaAppleRuntime" withExtension:@"json"];
-        NSData *data = url ? [NSData dataWithContentsOfURL:url] : nil;
-        id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-        config = [json isKindOfClass:NSDictionary.class] ? json : @{};
-    });
-    return config;
-}
-static NSString *RLString(NSString *key, NSString *fallback) {
-    id value = RLConfig()[key];
-    return [value isKindOfClass:NSString.class] && [value length] ? value : fallback;
-}
-static NSInteger RLInteger(NSString *key, NSInteger fallback) {
-    id value = RLConfig()[key];
-    return [value respondsToSelector:@selector(integerValue)] ? [value integerValue] : fallback;
-}
-static NSString *RLAPIBase(void) {
-    NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:RLCustomAPIURLKey];
-    if (saved.length > 0) return saved;
-    return RLString(@"api_base_url", @"http://192.168.100.210:3332");
-}
-static NSString *RLServerHost(void) { return RLString(@"server_host", @"192.168.100.210"); }
-static NSInteger RLServerPort(void) { return RLInteger(@"server_port", 7777); }
 
 static NSString *RLDecodeSampString(const std::string& raw) {
     if (raw.empty()) return @"";
@@ -69,6 +42,15 @@ static UIColor *RLColorFromRGBA(uint32_t rgba) {
     CGFloat b = ((rgba >> 8) & 0xFF) / 255.0;
     CGFloat a = (rgba & 0xFF) / 255.0;
     if (a < 0.15) a = 1.0;
+    return [UIColor colorWithRed:r green:g blue:b alpha:a];
+}
+
+static UIColor *RLColorFromABGR(uint32_t abgr) {
+    CGFloat r = (abgr & 0xFF) / 255.0;
+    CGFloat g = ((abgr >> 8) & 0xFF) / 255.0;
+    CGFloat b = ((abgr >> 16) & 0xFF) / 255.0;
+    CGFloat a = ((abgr >> 24) & 0xFF) / 255.0;
+    if (a < 0.05) a = 0.85;
     return [UIColor colorWithRed:r green:g blue:b alpha:a];
 }
 
@@ -93,9 +75,34 @@ static BOOL RLParseHexColor(NSString *hex, UIColor **outColor) {
     return YES;
 }
 
-static NSAttributedString *RLAttributedSampText(NSString *text, UIColor *defaultColor, UIFont *font) {
+static NSString *RLStripGtaTildeCodes(NSString *rawText) {
+    if (!rawText.length) return @"";
+    NSMutableString *clean = [NSMutableString stringWithCapacity:rawText.length];
+    NSUInteger len = rawText.length;
+    for (NSUInteger i = 0; i < len; ++i) {
+        unichar c = [rawText characterAtIndex:i];
+        if (c == '~' && i + 2 < len && [rawText characterAtIndex:i + 2] == '~') {
+            unichar code = [rawText characterAtIndex:i + 1];
+            if (code == 'n' || code == 'N') [clean appendString:@"\n"];
+            i += 2;
+            continue;
+        }
+        [clean appendFormat:@"%C", c];
+    }
+    return clean;
+}
+
+static NSAttributedString *RLAttributedSampText(NSString *text, UIColor *defaultColor, UIFont *font, BOOL withShadow) {
     NSMutableAttributedString *result = [NSMutableAttributedString new];
     if (!text.length) return result;
+
+    NSShadow *shadow = nil;
+    if (withShadow) {
+        shadow = [NSShadow new];
+        shadow.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.95];
+        shadow.shadowOffset = CGSizeMake(1.0, 1.0);
+        shadow.shadowBlurRadius = 1.6;
+    }
 
     UIColor *currentColor = defaultColor ?: UIColor.whiteColor;
     NSUInteger len = text.length;
@@ -105,10 +112,12 @@ static NSAttributedString *RLAttributedSampText(NSString *text, UIColor *default
     auto flushChunk = [&](NSUInteger end) {
         if (end <= chunkStart) return;
         NSString *piece = [text substringWithRange:NSMakeRange(chunkStart, end - chunkStart)];
-        [result appendAttributedString:[[NSAttributedString alloc] initWithString:piece attributes:@{
+        NSMutableDictionary *attrs = [NSMutableDictionary dictionaryWithDictionary:@{
             NSForegroundColorAttributeName: currentColor,
             NSFontAttributeName: font
-        }]];
+        }];
+        if (shadow) attrs[NSShadowAttributeName] = shadow;
+        [result appendAttributedString:[[NSAttributedString alloc] initWithString:piece attributes:attrs]];
     };
 
     while (i < len) {
@@ -148,13 +157,67 @@ static NSString *RLStripSampColors(NSString *text) {
     return out;
 }
 
+static BOOL RLIsBikeModel(int modelId) {
+    switch (modelId) {
+        case 448: case 461: case 462: case 463: case 468: case 471:
+        case 481: case 509: case 510: case 521: case 522: case 523:
+        case 581: case 586:
+            return YES;
+        default:
+            return NO;
+    }
+}
+
+#pragma mark - Passthrough Container View (Only Intercepts Touches on Interactive Subviews)
+
+@interface RLPassthroughView : UIView
+@end
+
+@implementation RLPassthroughView
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    return (hit == self) ? nil : hit;
+}
+@end
+
+#pragma mark - In-Game SA-MP Overlay & Session Controller
+
 @interface ZonaAppleRuntimeUI : NSObject <UITextFieldDelegate, UITableViewDataSource, UITableViewDelegate>
 @property(nonatomic, weak) UIWindow *hostWindow;
+@property(nonatomic, strong) RLLoadingOverlayView *bootLoadingOverlay;
 
-// Main RL connection panel
+// Pending auto-connect params passed from RLLauncherViewController
+@property(nonatomic, copy) NSString *pendingAutoHost;
+@property(nonatomic, assign) NSInteger pendingAutoPort;
+@property(nonatomic, copy) NSString *pendingAutoNickname;
+@property(nonatomic, copy) NSString *pendingAutoPassword;
+@property(nonatomic, assign) BOOL autoConnectPending;
+
+// Top-left transparent SA-MP Chat + Chat Input Bar
+@property(nonatomic, strong) UIView *chatContainer;
+@property(nonatomic, strong) UITextView *chatTextView;
+@property(nonatomic, strong) NSMutableArray<NSAttributedString *> *chatLines;
+@property(nonatomic, strong) UIView *chatInputBar;
+@property(nonatomic, strong) UITextField *chatInputField;
+@property(nonatomic, strong) NSLayoutConstraint *chatInputBottomConstraint;
+
+// Mid-left floating (...) toggle + Virtual Keys strip (TAB/ALT/F/H/Y/N/C) + FPS pill
+@property(nonatomic, strong) UIButton *dotsToggleButton;
+@property(nonatomic, strong) UIStackView *virtualKeysStrip;
+@property(nonatomic, strong) UILabel *fpsLabel;
+@property(nonatomic, assign) BOOL virtualKeysExpanded;
+
+// Top-right Newthings HUD capsule (Chat, Scoreboard, Passenger/Spawn, Menu)
+@property(nonatomic, strong) UIView *topRightCapsule;
+
+// Bottom-right dynamic Vehicle Speedometer (auto-shown in vehicle)
+@property(nonatomic, strong) UIView *speedoCard;
+@property(nonatomic, strong) UIImageView *speedoVehicleIcon;
+@property(nonatomic, strong) UILabel *speedoValueLabel;
+@property(nonatomic, strong) UIProgressView *speedoHpBar;
+
+// Quick Connection / Settings Modal
 @property(nonatomic, strong) UIView *panel;
-@property(nonatomic, strong) UIButton *floatingButton;
-@property(nonatomic, strong) UIButton *chatToggleButton;
 @property(nonatomic, strong) UITextField *serverField;
 @property(nonatomic, strong) UITextField *nicknameField;
 @property(nonatomic, strong) UILabel *statusLabel;
@@ -163,15 +226,14 @@ static NSString *RLStripSampColors(NSString *text) {
 @property(nonatomic, strong) UIButton *syncButton;
 @property(nonatomic, strong) ZonaAppleDataSync *dataSync;
 
-// In-game SA-MP Chat overlay
-@property(nonatomic, strong) UIView *chatContainer;
-@property(nonatomic, strong) UITextView *chatTextView;
-@property(nonatomic, strong) NSMutableArray<NSAttributedString *> *chatLines;
-@property(nonatomic, strong) UIView *chatInputBar;
-@property(nonatomic, strong) UITextField *chatInputField;
-@property(nonatomic, strong) NSLayoutConstraint *chatInputBottomConstraint;
+// SA-MP TAB Scoreboard Modal
+@property(nonatomic, strong) UIView *scoreboardBackdrop;
+@property(nonatomic, strong) UILabel *scoreboardTitleLabel;
+@property(nonatomic, strong) UILabel *scoreboardCountLabel;
+@property(nonatomic, strong) UITableView *scoreboardTableView;
+@property(nonatomic, strong) NSTimer *scoreboardRefreshTimer;
 
-// In-game SA-MP Dialog modal
+// SA-MP Dialog Modal (all 6 styles)
 @property(nonatomic, strong) UIView *dialogBackdrop;
 @property(nonatomic, strong) UIView *dialogCard;
 @property(nonatomic, strong) UILabel *dialogTitleLabel;
@@ -190,18 +252,24 @@ static NSString *RLStripSampColors(NSString *text) {
 @property(nonatomic, assign) NSInteger lastTappedRow;
 @property(nonatomic, assign) NSTimeInterval lastTapTimestamp;
 
-// FPS counter & SA-MP GameText center banner
-@property(nonatomic, strong) UILabel *fpsLabel;
+// SA-MP TextDraw Overlay + ESC cancel button
+@property(nonatomic, strong) RLPassthroughView *textDrawLayer;
+@property(nonatomic, strong) UIButton *textDrawCancelButton;
+
+// GameText banner & timers
 @property(nonatomic, strong) UILabel *gameTextLabel;
 @property(nonatomic, strong) CADisplayLink *fpsLink;
 @property(nonatomic, assign) CFTimeInterval fpsLastTimestamp;
 @property(nonatomic, assign) NSInteger fpsFrameCount;
 @property(nonatomic, strong) NSTimer *bootDriverTimer;
+@property(nonatomic, strong) NSTimer *hudTelemetryTimer;
 @property(nonatomic, assign) BOOL loadingSceneApplied;
 @property(nonatomic, assign) BOOL serverCameraTookOver;
 @property(nonatomic, assign) NSInteger gameTextGeneration;
 
 + (instancetype)shared;
+- (void)prepareAutoConnectHost:(NSString *)host port:(NSInteger)port nickname:(NSString *)nick password:(NSString *)password;
+- (void)attachBootLoadingOverlayToWindow:(UIWindow *)window;
 - (void)installWhenReady;
 - (void)startBoot3DWorldDriver;
 - (void)showGameText:(NSString *)rawText durationMs:(NSInteger)durationMs;
@@ -210,6 +278,7 @@ static NSString *RLStripSampColors(NSString *text) {
 
 @implementation ZonaAppleRuntimeUI {
     std::unique_ptr<zonaapple::SampIOSSession> _session;
+    std::vector<zonaapple::SampScoreboardPlayer> _scoreboardRows;
 }
 
 + (instancetype)shared {
@@ -245,6 +314,12 @@ static NSString *RLStripSampColors(NSString *text) {
             NSString *info = RLDecodeSampString(dlg.info);
             dispatch_async(dispatch_get_main_queue(), ^{
                 [weakSelf showDialogId:dlgId style:style title:title info:info button1:button1 button2:button2];
+            });
+        });
+        _session->setTextDrawCallback([weakSelf](const std::vector<zonaapple::SampTextDraw>& tds, bool selectMode) {
+            auto copy = tds;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [weakSelf renderTextDraws:copy selectMode:selectMode];
             });
         });
         _session->setCustomPacketCallback([weakSelf](const zonaapple::SampCustomPacket& pkt) {
@@ -287,7 +362,6 @@ static NSString *RLStripSampColors(NSString *text) {
                 strongSelf->_session->sendCefEvent(str);
             }
         }];
-
         [[OmpCefClient shared] setOnStatusMessage:^(NSString *msg) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 [weakSelf appendChatText:msg rgba:0x66CCFFFFu];
@@ -303,7 +377,27 @@ static NSString *RLStripSampColors(NSString *text) {
 - (void)dealloc {
     [self.fpsLink invalidate];
     [self.bootDriverTimer invalidate];
+    [self.hudTelemetryTimer invalidate];
+    [self.scoreboardRefreshTimer invalidate];
     [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)prepareAutoConnectHost:(NSString *)host port:(NSInteger)port nickname:(NSString *)nick password:(NSString *)password {
+    self.pendingAutoHost = host;
+    self.pendingAutoPort = port;
+    self.pendingAutoNickname = nick;
+    self.pendingAutoPassword = password ?: @"";
+    self.autoConnectPending = YES;
+}
+
+- (void)attachBootLoadingOverlayToWindow:(UIWindow *)window {
+    if (!window) return;
+    if (self.bootLoadingOverlay.superview) [self.bootLoadingOverlay removeFromSuperview];
+    RLLoadingOverlayView *overlay = [[RLLoadingOverlayView alloc] initWithFrame:window.bounds];
+    overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    overlay.layer.zPosition = 20000;
+    [window addSubview:overlay];
+    self.bootLoadingOverlay = overlay;
 }
 
 - (UIWindow *)targetWindow {
@@ -326,7 +420,7 @@ static NSString *RLStripSampColors(NSString *text) {
 }
 
 - (void)tryInstall:(NSInteger)attempt {
-    if (self.panel.superview || self.floatingButton.superview) return;
+    if (self.panel.superview || self.topRightCapsule.superview) return;
     UIWindow *window = [self targetWindow];
     if (!window && attempt < 80) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self tryInstall:attempt + 1]; });
@@ -334,17 +428,22 @@ static NSString *RLStripSampColors(NSString *text) {
     }
     if (!window) return;
     self.hostWindow = window;
-    if ([[RealLifeFlutterBridge shared] mountOverlayInWindow:window]) {
-        return;
-    }
     [self buildUIInWindow:window];
+    if (self.bootLoadingOverlay && self.bootLoadingOverlay.superview != window) {
+        [self.bootLoadingOverlay removeFromSuperview];
+        self.bootLoadingOverlay.frame = window.bounds;
+        [window addSubview:self.bootLoadingOverlay];
+    }
+    if (self.bootLoadingOverlay) {
+        [window bringSubviewToFront:self.bootLoadingOverlay];
+    }
 }
 
 - (UILabel *)label:(NSString *)text size:(CGFloat)size weight:(UIFontWeight)weight {
     UILabel *label = [UILabel new];
     label.text = text;
     label.textColor = UIColor.whiteColor;
-    label.font = [UIFont systemFontOfSize:size weight:weight];
+    label.font = RLBrandFont(size, weight);
     label.numberOfLines = 0;
     return label;
 }
@@ -353,7 +452,7 @@ static NSString *RLStripSampColors(NSString *text) {
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
     [button setTitle:title forState:UIControlStateNormal];
     [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    button.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    button.titleLabel.font = RLBrandFont(13, UIFontWeightSemibold);
     button.backgroundColor = color ?: [UIColor colorWithRed:0.10 green:0.42 blue:0.95 alpha:1.0];
     button.layer.cornerRadius = 10;
     [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
@@ -363,61 +462,215 @@ static NSString *RLStripSampColors(NSString *text) {
 - (UITextField *)styledFieldWithPlaceholder:(NSString *)placeholder {
     UITextField *field = [UITextField new];
     field.attributedPlaceholder = [[NSAttributedString alloc] initWithString:placeholder attributes:@{
-        NSForegroundColorAttributeName: [UIColor colorWithWhite:0.65 alpha:1]
+        NSForegroundColorAttributeName: [UIColor colorWithWhite:0.62 alpha:1]
     }];
     field.textColor = UIColor.whiteColor;
-    field.backgroundColor = [UIColor colorWithWhite:0.14 alpha:1];
+    field.font = RLBrandFont(13, UIFontWeightMedium);
+    field.backgroundColor = [UIColor colorWithWhite:0.13 alpha:1];
     field.layer.cornerRadius = 10;
     field.layer.borderWidth = 1;
-    field.layer.borderColor = [UIColor colorWithWhite:0.28 alpha:1].CGColor;
+    field.layer.borderColor = [UIColor colorWithWhite:0.30 alpha:1].CGColor;
     field.autocorrectionType = UITextAutocorrectionTypeNo;
     field.autocapitalizationType = UITextAutocapitalizationTypeNone;
     field.returnKeyType = UIReturnKeyDone;
     field.delegate = self;
-    UIView *padding = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 10, 1)];
-    field.leftView = padding;
+    field.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 10, 1)];
     field.leftViewMode = UITextFieldViewModeAlways;
     return field;
 }
 
+- (UIButton *)hudIconButton:(NSString *)assetFile fallbackSymbol:(NSString *)symbol action:(SEL)action {
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIImage *img = RLAssetImage(@"HUD", assetFile);
+    if (img) {
+        [btn setImage:[img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];
+        btn.imageView.contentMode = UIViewContentModeScaleAspectFit;
+        btn.imageEdgeInsets = UIEdgeInsetsMake(7, 7, 7, 7);
+    } else if (@available(iOS 13.0, *)) {
+        [btn setImage:[UIImage systemImageNamed:symbol] forState:UIControlStateNormal];
+    }
+    btn.tintColor = UIColor.whiteColor;
+    btn.translatesAutoresizingMaskIntoConstraints = NO;
+    [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return btn;
+}
+
+- (UIButton *)virtualKeyButton:(NSString *)title tag:(NSInteger)tag {
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [btn setTitle:title forState:UIControlStateNormal];
+    [btn setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    btn.titleLabel.font = RLDisplayFont(11);
+    btn.backgroundColor = [UIColor colorWithRed:0.05 green:0.07 blue:0.12 alpha:0.78];
+    btn.layer.cornerRadius = 16;
+    btn.layer.borderWidth = 1;
+    btn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.25].CGColor;
+    btn.tag = tag;
+    btn.translatesAutoresizingMaskIntoConstraints = NO;
+    [btn.widthAnchor constraintEqualToConstant:(title.length >= 3 ? 38 : 32)].active = YES;
+    [btn.heightAnchor constraintEqualToConstant:32].active = YES;
+    [btn addTarget:self action:@selector(handleVirtualKeyTap:) forControlEvents:UIControlEventTouchUpInside];
+    return btn;
+}
+
 - (void)buildUIInWindow:(UIWindow *)window {
+    RLRegisterBundledFonts();
     UILayoutGuide *safe = window.safeAreaLayoutGuide;
 
-    // --- 1. In-Game Chat Overlay (top-left) ---
+    // --- 0. Clickable SA-MP TextDraw Layer ---
+    self.textDrawLayer = [[RLPassthroughView alloc] initWithFrame:window.bounds];
+    self.textDrawLayer.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.textDrawLayer.layer.zPosition = 9990;
+    [window addSubview:self.textDrawLayer];
+
+    self.textDrawCancelButton = [self button:@"ESC • Close Cursor" action:@selector(handleCancelTextDrawSelect) color:[UIColor colorWithRed:0.78 green:0.18 blue:0.22 alpha:0.92]];
+    self.textDrawCancelButton.titleLabel.font = RLBrandFont(11.5, UIFontWeightBold);
+    self.textDrawCancelButton.hidden = YES;
+    self.textDrawCancelButton.translatesAutoresizingMaskIntoConstraints = NO;
+    self.textDrawCancelButton.layer.zPosition = 9997;
+    [window addSubview:self.textDrawCancelButton];
+
+    // --- 1. Clean Transparent Outlined SA-MP Chat (Top-Left, matches Picture 2!) ---
     self.chatContainer = [UIView new];
-    self.chatContainer.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.46];
-    self.chatContainer.layer.cornerRadius = 10;
+    self.chatContainer.backgroundColor = UIColor.clearColor;
     self.chatContainer.translatesAutoresizingMaskIntoConstraints = NO;
-    self.chatContainer.hidden = YES;
+    self.chatContainer.hidden = NO;
+    self.chatContainer.layer.zPosition = 9995;
     [window addSubview:self.chatContainer];
 
     self.chatTextView = [UITextView new];
     self.chatTextView.backgroundColor = UIColor.clearColor;
     self.chatTextView.editable = NO;
     self.chatTextView.selectable = NO;
-    self.chatTextView.showsVerticalScrollIndicator = YES;
-    self.chatTextView.textContainerInset = UIEdgeInsetsMake(6, 8, 6, 8);
+    self.chatTextView.showsVerticalScrollIndicator = NO;
+    self.chatTextView.textContainerInset = UIEdgeInsetsMake(2, 4, 2, 4);
     self.chatTextView.translatesAutoresizingMaskIntoConstraints = NO;
     [self.chatContainer addSubview:self.chatTextView];
 
     UITapGestureRecognizer *chatTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(openChatInput)];
     [self.chatContainer addGestureRecognizer:chatTap];
 
-    // --- 2. Chat / Command Input Bar ---
+    // --- 2. Floating (...) Circle + Expandable Virtual Keys Row (TAB/ALT/F/H/Y/N/C) + FPS Pill ---
+    self.dotsToggleButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.dotsToggleButton setTitle:@"•••" forState:UIControlStateNormal];
+    [self.dotsToggleButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    self.dotsToggleButton.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBlack];
+    self.dotsToggleButton.backgroundColor = [UIColor colorWithRed:0.06 green:0.10 blue:0.18 alpha:0.62];
+    self.dotsToggleButton.layer.cornerRadius = 18;
+    self.dotsToggleButton.layer.borderWidth = 1.5;
+    self.dotsToggleButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.42].CGColor;
+    self.dotsToggleButton.translatesAutoresizingMaskIntoConstraints = NO;
+    self.dotsToggleButton.layer.zPosition = 9998;
+    [self.dotsToggleButton addTarget:self action:@selector(toggleVirtualKeysStrip) forControlEvents:UIControlEventTouchUpInside];
+    [window addSubview:self.dotsToggleButton];
+
+    // Virtual Key Tags: 1=TAB, 2=ALT, 3=F, 4=H, 5=Y, 6=N, 7=C
+    self.virtualKeysStrip = [[UIStackView alloc] initWithArrangedSubviews:@[
+        [self virtualKeyButton:@"TAB" tag:1],
+        [self virtualKeyButton:@"ALT" tag:2],
+        [self virtualKeyButton:@"F"   tag:3],
+        [self virtualKeyButton:@"H"   tag:4],
+        [self virtualKeyButton:@"Y"   tag:5],
+        [self virtualKeyButton:@"N"   tag:6],
+        [self virtualKeyButton:@"C"   tag:7]
+    ]];
+    self.virtualKeysStrip.axis = UILayoutConstraintAxisHorizontal;
+    self.virtualKeysStrip.spacing = 6;
+    self.virtualKeysStrip.alignment = UIStackViewAlignmentCenter;
+    self.virtualKeysStrip.translatesAutoresizingMaskIntoConstraints = NO;
+    self.virtualKeysStrip.hidden = YES;
+    self.virtualKeysStrip.layer.zPosition = 9998;
+    [window addSubview:self.virtualKeysStrip];
+
+    self.fpsLabel = [UILabel new];
+    self.fpsLabel.text = @"FPS 60";
+    self.fpsLabel.textColor = [UIColor colorWithWhite:0.96 alpha:0.94];
+    self.fpsLabel.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.52];
+    self.fpsLabel.font = [UIFont monospacedDigitSystemFontOfSize:10.5 weight:UIFontWeightBold];
+    self.fpsLabel.textAlignment = NSTextAlignmentCenter;
+    self.fpsLabel.layer.cornerRadius = 5;
+    self.fpsLabel.clipsToBounds = YES;
+    self.fpsLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.fpsLabel.layer.zPosition = 9997;
+    [window addSubview:self.fpsLabel];
+
+    // --- 3. Top-Right Compact Newthings HUD Capsule (Chat, Scoreboard, Vehicle/Spawn, Menu) ---
+    self.topRightCapsule = [UIView new];
+    self.topRightCapsule.backgroundColor = [UIColor colorWithRed:0.05 green:0.08 blue:0.15 alpha:0.74];
+    self.topRightCapsule.layer.cornerRadius = 17;
+    self.topRightCapsule.layer.borderWidth = 1;
+    self.topRightCapsule.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
+    self.topRightCapsule.translatesAutoresizingMaskIntoConstraints = NO;
+    self.topRightCapsule.layer.zPosition = 10000;
+    [window addSubview:self.topRightCapsule];
+
+    UIButton *chatIconBtn = [self hudIconButton:@"hud_smartphone.png" fallbackSymbol:@"message.fill" action:@selector(openChatInput)];
+    UIButton *tabIconBtn  = [self hudIconButton:@"hud_backpack.png" fallbackSymbol:@"list.bullet.rectangle" action:@selector(openScoreboard)];
+    UIButton *carIconBtn  = [self hudIconButton:@"hud_dance.png" fallbackSymbol:@"car.fill" action:@selector(handlePassengerOrSpawnTap)];
+    UIButton *menuIconBtn = [self hudIconButton:@"hud_menu.png" fallbackSymbol:@"line.3.horizontal" action:@selector(togglePanel)];
+
+    UIStackView *capsuleStack = [[UIStackView alloc] initWithArrangedSubviews:@[chatIconBtn, tabIconBtn, carIconBtn, menuIconBtn]];
+    capsuleStack.axis = UILayoutConstraintAxisHorizontal;
+    capsuleStack.spacing = 4;
+    capsuleStack.distribution = UIStackViewDistributionFillEqually;
+    capsuleStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.topRightCapsule addSubview:capsuleStack];
+
+    // --- 4. Dynamic Bottom-Right Vehicle Speedometer (Newthings-iOS Assets) ---
+    self.speedoCard = [UIView new];
+    self.speedoCard.backgroundColor = [UIColor colorWithRed:0.04 green:0.07 blue:0.14 alpha:0.82];
+    self.speedoCard.layer.cornerRadius = 14;
+    self.speedoCard.layer.borderWidth = 1;
+    self.speedoCard.layer.borderColor = [UIColor colorWithRed:0.20 green:0.60 blue:1.0 alpha:0.45].CGColor;
+    self.speedoCard.hidden = YES;
+    self.speedoCard.translatesAutoresizingMaskIntoConstraints = NO;
+    self.speedoCard.layer.zPosition = 9997;
+    [window addSubview:self.speedoCard];
+
+    self.speedoVehicleIcon = [[UIImageView alloc] initWithImage:RLAssetImage(@"HUD", @"speedo_car.png")];
+    self.speedoVehicleIcon.contentMode = UIViewContentModeScaleAspectFit;
+    self.speedoVehicleIcon.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.speedoCard addSubview:self.speedoVehicleIcon];
+
+    self.speedoValueLabel = [UILabel new];
+    self.speedoValueLabel.text = @"0 KM/H";
+    self.speedoValueLabel.textColor = UIColor.whiteColor;
+    self.speedoValueLabel.font = RLDisplayFont(17);
+    self.speedoValueLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.speedoCard addSubview:self.speedoValueLabel];
+
+    self.speedoHpBar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+    self.speedoHpBar.progressTintColor = [UIColor colorWithRed:0.18 green:0.86 blue:0.54 alpha:1.0];
+    self.speedoHpBar.trackTintColor = [UIColor colorWithWhite:1.0 alpha:0.18];
+    self.speedoHpBar.progress = 1.0f;
+    self.speedoHpBar.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.speedoCard addSubview:self.speedoHpBar];
+
+    UIButton *engBtn   = [self hudIconButton:@"speedo_power.png" fallbackSymbol:@"power" action:@selector(handleSpeedoEngineTap)];
+    UIButton *lightBtn = [self hudIconButton:@"speedo_lights.png" fallbackSymbol:@"lightbulb.fill" action:@selector(handleSpeedoLightsTap)];
+    UIButton *lockBtn  = [self hudIconButton:@"speedo_lock.png" fallbackSymbol:@"lock.fill" action:@selector(handleSpeedoLockTap)];
+    UIStackView *speedoBtns = [[UIStackView alloc] initWithArrangedSubviews:@[engBtn, lightBtn, lockBtn]];
+    speedoBtns.axis = UILayoutConstraintAxisHorizontal;
+    speedoBtns.spacing = 6;
+    speedoBtns.distribution = UIStackViewDistributionFillEqually;
+    speedoBtns.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.speedoCard addSubview:speedoBtns];
+
+    // --- 5. Chat / Command Input Bar ---
     self.chatInputBar = [UIView new];
-    self.chatInputBar.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.95];
+    self.chatInputBar.backgroundColor = [UIColor colorWithRed:0.05 green:0.08 blue:0.14 alpha:0.96];
     self.chatInputBar.layer.cornerRadius = 12;
     self.chatInputBar.layer.borderWidth = 1;
-    self.chatInputBar.layer.borderColor = [UIColor colorWithRed:0.18 green:0.53 blue:1.0 alpha:0.7].CGColor;
+    self.chatInputBar.layer.borderColor = [UIColor colorWithRed:0.20 green:0.58 blue:1.0 alpha:0.65].CGColor;
     self.chatInputBar.translatesAutoresizingMaskIntoConstraints = NO;
     self.chatInputBar.hidden = YES;
+    self.chatInputBar.layer.zPosition = 10002;
     [window addSubview:self.chatInputBar];
 
     self.chatInputField = [self styledFieldWithPlaceholder:@"Type message or /command..."];
     self.chatInputField.returnKeyType = UIReturnKeySend;
     self.chatInputField.translatesAutoresizingMaskIntoConstraints = NO;
 
-    UIButton *sendBtn = [self button:@"Send" action:@selector(sendChatInput) color:[UIColor colorWithRed:0.10 green:0.50 blue:0.95 alpha:1.0]];
+    UIButton *sendBtn = [self button:@"Send" action:@selector(sendChatInput) color:[UIColor colorWithRed:0.12 green:0.50 blue:0.96 alpha:1.0]];
     UIButton *closeChatBtn = [self button:@"×" action:@selector(closeChatInput) color:[UIColor colorWithWhite:0.22 alpha:1.0]];
     sendBtn.translatesAutoresizingMaskIntoConstraints = NO;
     closeChatBtn.translatesAutoresizingMaskIntoConstraints = NO;
@@ -425,95 +678,95 @@ static NSString *RLStripSampColors(NSString *text) {
     [self.chatInputBar addSubview:sendBtn];
     [self.chatInputBar addSubview:closeChatBtn];
 
-    // --- 3. Floating Buttons (top-right: CHAT + RL) ---
-    self.floatingButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.floatingButton setTitle:@"RL" forState:UIControlStateNormal];
-    [self.floatingButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    self.floatingButton.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightHeavy];
-    self.floatingButton.backgroundColor = [UIColor colorWithRed:0.08 green:0.28 blue:0.74 alpha:0.93];
-    self.floatingButton.layer.cornerRadius = 22;
-    self.floatingButton.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.floatingButton addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
-    [window addSubview:self.floatingButton];
-
-    self.chatToggleButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.chatToggleButton setTitle:@"CHAT" forState:UIControlStateNormal];
-    [self.chatToggleButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    self.chatToggleButton.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightBold];
-    self.chatToggleButton.backgroundColor = [UIColor colorWithWhite:0.12 alpha:0.88];
-    self.chatToggleButton.layer.cornerRadius = 18;
-    self.chatToggleButton.layer.borderWidth = 1;
-    self.chatToggleButton.layer.borderColor = [UIColor colorWithWhite:0.4 alpha:0.6].CGColor;
-    self.chatToggleButton.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.chatToggleButton addTarget:self action:@selector(handleChatButtonTap) forControlEvents:UIControlEventTouchUpInside];
-    [window addSubview:self.chatToggleButton];
-
-    // --- 4. Main Real Life Roleplay Panel ---
+    // --- 6. Compact Quick Settings / Connection Panel (Hidden by Default!) ---
     self.panel = [UIView new];
-    self.panel.backgroundColor = [UIColor colorWithWhite:0.055 alpha:0.94];
-    self.panel.layer.cornerRadius = 18;
+    self.panel.backgroundColor = [UIColor colorWithRed:0.05 green:0.08 blue:0.15 alpha:0.96];
+    self.panel.layer.cornerRadius = 16;
     self.panel.layer.borderWidth = 1;
-    self.panel.layer.borderColor = [UIColor colorWithRed:0.18 green:0.53 blue:1 alpha:0.6].CGColor;
+    self.panel.layer.borderColor = [UIColor colorWithRed:0.22 green:0.58 blue:1.0 alpha:0.55].CGColor;
     self.panel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.panel.hidden = YES;
+    self.panel.layer.zPosition = 10001;
     [window addSubview:self.panel];
 
-    UILabel *title = [self label:@"Real Life Roleplay • SA-MP" size:17 weight:UIFontWeightBold];
-    self.serverField = [self styledFieldWithPlaceholder:@"Server IP:Port (e.g. 192.168.100.210:7777)"];
-    self.serverField.keyboardType = UIKeyboardTypeURL;
-    NSString *savedServer = [NSUserDefaults.standardUserDefaults stringForKey:RLCustomServerKey];
-    self.serverField.text = savedServer.length > 0
-        ? savedServer
-        : [NSString stringWithFormat:@"%@:%ld", RLServerHost(), (long)RLServerPort()];
-
-    self.nicknameField = [self styledFieldWithPlaceholder:@"Your nickname (e.g. John_Doe)"];
-    self.nicknameField.text = [NSUserDefaults.standardUserDefaults stringForKey:RLNicknameKey] ?: @"";
-
-    self.syncButton = [self button:@"Sync Data" action:@selector(syncData) color:[UIColor colorWithWhite:0.22 alpha:1.0]];
-    self.connectButton = [self button:@"Connect" action:@selector(connectOrDisconnect) color:[UIColor colorWithRed:0.10 green:0.45 blue:0.95 alpha:1.0]];
-
+    UILabel *panelTitle = [self label:@"REAL LIFE ROLEPLAY • MENU" size:15 weight:UIFontWeightBold];
+    panelTitle.font = RLDisplayFont(15);
+    self.serverField = [self styledFieldWithPlaceholder:@"Server IP:Port"];
+    self.serverField.text = [NSString stringWithFormat:@"%@:%ld", RLLauncherResolvedServerHost(), (long)RLLauncherResolvedServerPort()];
+    self.nicknameField = [self styledFieldWithPlaceholder:@"Nickname"];
+    self.nicknameField.text = RLLauncherSavedNickname();
+    self.syncButton = [self button:@"Verify Data" action:@selector(syncData) color:[UIColor colorWithWhite:0.20 alpha:1.0]];
+    self.connectButton = [self button:@"Connect" action:@selector(connectOrDisconnect) color:[UIColor colorWithRed:0.12 green:0.48 blue:0.96 alpha:1.0]];
     self.progressView = [UIProgressView new];
     self.progressView.progress = 0;
-
-    self.statusLabel = [self label:@"Initializing runtime..." size:11 weight:UIFontWeightRegular];
+    self.statusLabel = [self label:@"Ready" size:11 weight:UIFontWeightRegular];
     self.statusLabel.textColor = [UIColor colorWithWhite:0.82 alpha:1];
+    UIButton *panelClose = [self button:@"×" action:@selector(hidePanel) color:UIColor.clearColor];
+    panelClose.titleLabel.font = [UIFont systemFontOfSize:22 weight:UIFontWeightMedium];
 
-    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
-    [close setTitle:@"×" forState:UIControlStateNormal];
-    [close setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    close.titleLabel.font = [UIFont systemFontOfSize:24 weight:UIFontWeightMedium];
-    [close addTarget:self action:@selector(hidePanel) forControlEvents:UIControlEventTouchUpInside];
-
-    for (UIView *v in @[title, self.serverField, self.nicknameField, self.syncButton, self.connectButton, self.progressView, self.statusLabel, close]) {
+    for (UIView *v in @[panelTitle, self.serverField, self.nicknameField, self.syncButton, self.connectButton, self.progressView, self.statusLabel, panelClose]) {
         v.translatesAutoresizingMaskIntoConstraints = NO;
         [self.panel addSubview:v];
     }
 
-    self.chatContainer.layer.zPosition = 9999;
-    self.floatingButton.layer.zPosition = 10000;
-    self.chatToggleButton.layer.zPosition = 10000;
-    self.panel.layer.zPosition = 10001;
-    self.chatInputBar.layer.zPosition = 10002;
+    // --- 7. SA-MP TAB Scoreboard Modal ---
+    self.scoreboardBackdrop = [UIView new];
+    self.scoreboardBackdrop.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.65];
+    self.scoreboardBackdrop.hidden = YES;
+    self.scoreboardBackdrop.translatesAutoresizingMaskIntoConstraints = NO;
+    self.scoreboardBackdrop.layer.zPosition = 10004;
+    [window addSubview:self.scoreboardBackdrop];
 
-    // --- 4b. Compact FPS pill (matches SA-MP Mobile HUD) & GameText Banner ---
-    self.fpsLabel = [UILabel new];
-    self.fpsLabel.text = @"FPS --";
-    self.fpsLabel.textColor = [UIColor colorWithWhite:0.96 alpha:0.92];
-    self.fpsLabel.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.52];
-    self.fpsLabel.font = [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightBold];
-    self.fpsLabel.textAlignment = NSTextAlignmentCenter;
-    self.fpsLabel.layer.cornerRadius = 6;
-    self.fpsLabel.clipsToBounds = YES;
-    self.fpsLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    self.fpsLabel.layer.zPosition = 9998;
-    [window addSubview:self.fpsLabel];
+    UIView *sbCard = [UIView new];
+    sbCard.backgroundColor = [UIColor colorWithRed:0.05 green:0.08 blue:0.15 alpha:0.97];
+    sbCard.layer.cornerRadius = 16;
+    sbCard.layer.borderWidth = 1;
+    sbCard.layer.borderColor = [UIColor colorWithRed:0.22 green:0.58 blue:1.0 alpha:0.60].CGColor;
+    sbCard.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.scoreboardBackdrop addSubview:sbCard];
 
+    UIImageView *sbLogo = [[UIImageView alloc] initWithImage:RLAssetImage(@"Launcher", @"scoreboard_nt_logo.png")];
+    sbLogo.contentMode = UIViewContentModeScaleAspectFit;
+    sbLogo.translatesAutoresizingMaskIntoConstraints = NO;
+    [sbCard addSubview:sbLogo];
+
+    self.scoreboardTitleLabel = [self label:@"REAL LIFE ROLEPLAY" size:15 weight:UIFontWeightBold];
+    self.scoreboardTitleLabel.font = RLDisplayFont(15);
+    self.scoreboardTitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [sbCard addSubview:self.scoreboardTitleLabel];
+
+    self.scoreboardCountLabel = [self label:@"0 Players Online" size:11.5 weight:UIFontWeightMedium];
+    self.scoreboardCountLabel.textColor = [UIColor colorWithRed:0.20 green:0.90 blue:0.55 alpha:1.0];
+    self.scoreboardCountLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [sbCard addSubview:self.scoreboardCountLabel];
+
+    UIButton *sbClose = [self button:@"×" action:@selector(closeScoreboard) color:[UIColor colorWithWhite:0.20 alpha:1.0]];
+    sbClose.translatesAutoresizingMaskIntoConstraints = NO;
+    [sbCard addSubview:sbClose];
+
+    UILabel *sbHeader = [self label:@"  ID      PLAYER NAME                                    SCORE       PING" size:10.5 weight:UIFontWeightBold];
+    sbHeader.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightBold];
+    sbHeader.textColor = [UIColor colorWithRed:0.60 green:0.80 blue:1.0 alpha:1.0];
+    sbHeader.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
+    sbHeader.translatesAutoresizingMaskIntoConstraints = NO;
+    [sbCard addSubview:sbHeader];
+
+    self.scoreboardTableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
+    self.scoreboardTableView.backgroundColor = UIColor.clearColor;
+    self.scoreboardTableView.separatorColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    self.scoreboardTableView.rowHeight = 30;
+    self.scoreboardTableView.dataSource = self;
+    self.scoreboardTableView.delegate = self;
+    self.scoreboardTableView.translatesAutoresizingMaskIntoConstraints = NO;
+    [sbCard addSubview:self.scoreboardTableView];
+
+    // --- 8. GameText Center Banner ---
     self.gameTextLabel = [UILabel new];
-    self.gameTextLabel.text = @"";
-    self.gameTextLabel.textColor = UIColor.whiteColor;
-    self.gameTextLabel.font = [UIFont systemFontOfSize:24 weight:UIFontWeightHeavy];
+    self.gameTextLabel.textColor = [UIColor colorWithRed:1.0 green:0.84 blue:0.35 alpha:1.0];
+    self.gameTextLabel.font = RLDisplayFont(23);
     self.gameTextLabel.textAlignment = NSTextAlignmentCenter;
     self.gameTextLabel.numberOfLines = 4;
-    self.gameTextLabel.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.85];
+    self.gameTextLabel.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.92];
     self.gameTextLabel.shadowOffset = CGSizeMake(1.5, 1.5);
     self.gameTextLabel.userInteractionEnabled = NO;
     self.gameTextLabel.hidden = YES;
@@ -521,12 +774,7 @@ static NSString *RLStripSampColors(NSString *text) {
     self.gameTextLabel.layer.zPosition = 9998;
     [window addSubview:self.gameTextLabel];
 
-    if (!self.fpsLink) {
-        self.fpsLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onFpsDisplayLink:)];
-        [self.fpsLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-    }
-
-    // --- 5. SA-MP Dialog Modal ---
+    // --- 9. SA-MP Dialog Modal ---
     self.dialogBackdrop = [UIView new];
     self.dialogBackdrop.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.62];
     self.dialogBackdrop.translatesAutoresizingMaskIntoConstraints = NO;
@@ -535,20 +783,17 @@ static NSString *RLStripSampColors(NSString *text) {
     [window addSubview:self.dialogBackdrop];
 
     self.dialogCard = [UIView new];
-    self.dialogCard.backgroundColor = [UIColor colorWithRed:0.07 green:0.08 blue:0.11 alpha:0.97];
+    self.dialogCard.backgroundColor = [UIColor colorWithRed:0.05 green:0.08 blue:0.14 alpha:0.97];
     self.dialogCard.layer.cornerRadius = 16;
     self.dialogCard.layer.borderWidth = 1;
-    self.dialogCard.layer.borderColor = [UIColor colorWithRed:0.22 green:0.54 blue:1.0 alpha:0.75].CGColor;
+    self.dialogCard.layer.borderColor = [UIColor colorWithRed:0.22 green:0.56 blue:1.0 alpha:0.72].CGColor;
     self.dialogCard.translatesAutoresizingMaskIntoConstraints = NO;
     [self.dialogBackdrop addSubview:self.dialogCard];
 
     self.dialogTitleLabel = [self label:@"" size:16 weight:UIFontWeightBold];
-    self.dialogTitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-
     self.dialogHeaderLabel = [self label:@"" size:12 weight:UIFontWeightSemibold];
-    self.dialogHeaderLabel.textColor = [UIColor colorWithRed:0.55 green:0.78 blue:1.0 alpha:1.0];
+    self.dialogHeaderLabel.textColor = [UIColor colorWithRed:0.58 green:0.80 blue:1.0 alpha:1.0];
     self.dialogHeaderLabel.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.07];
-    self.dialogHeaderLabel.translatesAutoresizingMaskIntoConstraints = NO;
     self.dialogHeaderLabel.hidden = YES;
 
     self.dialogMessageView = [UITextView new];
@@ -557,7 +802,6 @@ static NSString *RLStripSampColors(NSString *text) {
     self.dialogMessageView.editable = NO;
     self.dialogMessageView.selectable = NO;
     self.dialogMessageView.textContainerInset = UIEdgeInsetsMake(8, 10, 8, 10);
-    self.dialogMessageView.translatesAutoresizingMaskIntoConstraints = NO;
 
     self.dialogTableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
     self.dialogTableView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.04];
@@ -565,32 +809,22 @@ static NSString *RLStripSampColors(NSString *text) {
     self.dialogTableView.separatorColor = [UIColor colorWithWhite:1.0 alpha:0.12];
     self.dialogTableView.dataSource = self;
     self.dialogTableView.delegate = self;
-    self.dialogTableView.translatesAutoresizingMaskIntoConstraints = NO;
     self.dialogTableView.hidden = YES;
 
     self.dialogInputField = [self styledFieldWithPlaceholder:@"Enter text..."];
-    self.dialogInputField.returnKeyType = UIReturnKeyDone;
-    self.dialogInputField.translatesAutoresizingMaskIntoConstraints = NO;
     self.dialogInputField.hidden = YES;
 
-    self.dialogButton1 = [self button:@"OK" action:@selector(dialogConfirm) color:[UIColor colorWithRed:0.10 green:0.46 blue:0.95 alpha:1.0]];
+    self.dialogButton1 = [self button:@"OK" action:@selector(dialogConfirm) color:[UIColor colorWithRed:0.12 green:0.48 blue:0.96 alpha:1.0]];
     self.dialogButton2 = [self button:@"Cancel" action:@selector(dialogCancel) color:[UIColor colorWithWhite:0.24 alpha:1.0]];
-    self.dialogButton1.translatesAutoresizingMaskIntoConstraints = NO;
-    self.dialogButton2.translatesAutoresizingMaskIntoConstraints = NO;
 
     UIStackView *dialogButtons = [[UIStackView alloc] initWithArrangedSubviews:@[self.dialogButton1, self.dialogButton2]];
     dialogButtons.axis = UILayoutConstraintAxisHorizontal;
     dialogButtons.spacing = 10;
     dialogButtons.distribution = UIStackViewDistributionFillEqually;
-    dialogButtons.translatesAutoresizingMaskIntoConstraints = NO;
 
     UIStackView *dialogStack = [[UIStackView alloc] initWithArrangedSubviews:@[
-        self.dialogTitleLabel,
-        self.dialogHeaderLabel,
-        self.dialogMessageView,
-        self.dialogTableView,
-        self.dialogInputField,
-        dialogButtons
+        self.dialogTitleLabel, self.dialogHeaderLabel, self.dialogMessageView,
+        self.dialogTableView, self.dialogInputField, dialogButtons
     ]];
     dialogStack.axis = UILayoutConstraintAxisVertical;
     dialogStack.spacing = 10;
@@ -601,21 +835,67 @@ static NSString *RLStripSampColors(NSString *text) {
     self.dialogCardCenterYConstraint = [self.dialogCard.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor constant:0];
 
     [NSLayoutConstraint activateConstraints:@[
-        // Chat overlay
+        // Transparent top-left chat
         [self.chatContainer.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
-        [self.chatContainer.topAnchor constraintEqualToAnchor:safe.topAnchor constant:10],
-        [self.chatContainer.widthAnchor constraintEqualToAnchor:safe.widthAnchor multiplier:0.46],
-        [self.chatContainer.heightAnchor constraintEqualToConstant:145],
+        [self.chatContainer.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
+        [self.chatContainer.widthAnchor constraintEqualToAnchor:safe.widthAnchor multiplier:0.48],
+        [self.chatContainer.heightAnchor constraintEqualToConstant:124],
         [self.chatTextView.leadingAnchor constraintEqualToAnchor:self.chatContainer.leadingAnchor],
         [self.chatTextView.trailingAnchor constraintEqualToAnchor:self.chatContainer.trailingAnchor],
         [self.chatTextView.topAnchor constraintEqualToAnchor:self.chatContainer.topAnchor],
         [self.chatTextView.bottomAnchor constraintEqualToAnchor:self.chatContainer.bottomAnchor],
 
-        // FPS pill & GameText banner
+        // Floating (...) + Virtual Keys strip + FPS badge
+        [self.dotsToggleButton.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
+        [self.dotsToggleButton.topAnchor constraintEqualToAnchor:self.chatContainer.bottomAnchor constant:6],
+        [self.dotsToggleButton.widthAnchor constraintEqualToConstant:36],
+        [self.dotsToggleButton.heightAnchor constraintEqualToConstant:36],
+
+        [self.virtualKeysStrip.leadingAnchor constraintEqualToAnchor:self.dotsToggleButton.trailingAnchor constant:8],
+        [self.virtualKeysStrip.centerYAnchor constraintEqualToAnchor:self.dotsToggleButton.centerYAnchor],
+
         [self.fpsLabel.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
-        [self.fpsLabel.topAnchor constraintEqualToAnchor:self.chatContainer.bottomAnchor constant:8],
-        [self.fpsLabel.widthAnchor constraintEqualToConstant:58],
-        [self.fpsLabel.heightAnchor constraintEqualToConstant:22],
+        [self.fpsLabel.topAnchor constraintEqualToAnchor:self.dotsToggleButton.bottomAnchor constant:6],
+        [self.fpsLabel.widthAnchor constraintEqualToConstant:56],
+        [self.fpsLabel.heightAnchor constraintEqualToConstant:20],
+
+        // Top-right compact Newthings HUD capsule
+        [self.topRightCapsule.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
+        [self.topRightCapsule.topAnchor constraintEqualToAnchor:safe.topAnchor constant:10],
+        [self.topRightCapsule.widthAnchor constraintEqualToConstant:148],
+        [self.topRightCapsule.heightAnchor constraintEqualToConstant:34],
+        [capsuleStack.leadingAnchor constraintEqualToAnchor:self.topRightCapsule.leadingAnchor constant:6],
+        [capsuleStack.trailingAnchor constraintEqualToAnchor:self.topRightCapsule.trailingAnchor constant:-6],
+        [capsuleStack.topAnchor constraintEqualToAnchor:self.topRightCapsule.topAnchor],
+        [capsuleStack.bottomAnchor constraintEqualToAnchor:self.topRightCapsule.bottomAnchor],
+
+        // TextDraw ESC cancel button
+        [self.textDrawCancelButton.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        [self.textDrawCancelButton.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-10],
+        [self.textDrawCancelButton.widthAnchor constraintEqualToConstant:150],
+        [self.textDrawCancelButton.heightAnchor constraintEqualToConstant:30],
+
+        // Speedometer bottom-right
+        [self.speedoCard.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-14],
+        [self.speedoCard.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-14],
+        [self.speedoCard.widthAnchor constraintEqualToConstant:176],
+        [self.speedoCard.heightAnchor constraintEqualToConstant:78],
+        [self.speedoVehicleIcon.leadingAnchor constraintEqualToAnchor:self.speedoCard.leadingAnchor constant:10],
+        [self.speedoVehicleIcon.topAnchor constraintEqualToAnchor:self.speedoCard.topAnchor constant:8],
+        [self.speedoVehicleIcon.widthAnchor constraintEqualToConstant:44],
+        [self.speedoVehicleIcon.heightAnchor constraintEqualToConstant:34],
+        [self.speedoValueLabel.leadingAnchor constraintEqualToAnchor:self.speedoVehicleIcon.trailingAnchor constant:8],
+        [self.speedoValueLabel.trailingAnchor constraintEqualToAnchor:self.speedoCard.trailingAnchor constant:-10],
+        [self.speedoValueLabel.topAnchor constraintEqualToAnchor:self.speedoCard.topAnchor constant:8],
+        [self.speedoHpBar.leadingAnchor constraintEqualToAnchor:self.speedoValueLabel.leadingAnchor],
+        [self.speedoHpBar.trailingAnchor constraintEqualToAnchor:self.speedoCard.trailingAnchor constant:-10],
+        [self.speedoHpBar.topAnchor constraintEqualToAnchor:self.speedoValueLabel.bottomAnchor constant:4],
+        [speedoBtns.leadingAnchor constraintEqualToAnchor:self.speedoCard.leadingAnchor constant:10],
+        [speedoBtns.trailingAnchor constraintEqualToAnchor:self.speedoCard.trailingAnchor constant:-10],
+        [speedoBtns.bottomAnchor constraintEqualToAnchor:self.speedoCard.bottomAnchor constant:-5],
+        [speedoBtns.heightAnchor constraintEqualToConstant:26],
+
+        // GameText banner
         [self.gameTextLabel.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
         [self.gameTextLabel.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor constant:-28],
         [self.gameTextLabel.widthAnchor constraintLessThanOrEqualToAnchor:safe.widthAnchor multiplier:0.78],
@@ -624,7 +904,7 @@ static NSString *RLStripSampColors(NSString *text) {
         [self.chatInputBar.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
         [self.chatInputBar.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
         self.chatInputBottomConstraint,
-        [self.chatInputBar.heightAnchor constraintEqualToConstant:48],
+        [self.chatInputBar.heightAnchor constraintEqualToConstant:46],
         [self.chatInputField.leadingAnchor constraintEqualToAnchor:self.chatInputBar.leadingAnchor constant:8],
         [self.chatInputField.topAnchor constraintEqualToAnchor:self.chatInputBar.topAnchor constant:6],
         [self.chatInputField.bottomAnchor constraintEqualToAnchor:self.chatInputBar.bottomAnchor constant:-6],
@@ -638,49 +918,70 @@ static NSString *RLStripSampColors(NSString *text) {
         [closeChatBtn.bottomAnchor constraintEqualToAnchor:self.chatInputBar.bottomAnchor constant:-6],
         [closeChatBtn.widthAnchor constraintEqualToConstant:36],
 
-        // Top-right floating buttons
-        [self.floatingButton.widthAnchor constraintEqualToConstant:44],
-        [self.floatingButton.heightAnchor constraintEqualToConstant:44],
-        [self.floatingButton.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
-        [self.floatingButton.topAnchor constraintEqualToAnchor:safe.topAnchor constant:10],
-
-        [self.chatToggleButton.trailingAnchor constraintEqualToAnchor:self.floatingButton.leadingAnchor constant:-8],
-        [self.chatToggleButton.centerYAnchor constraintEqualToAnchor:self.floatingButton.centerYAnchor],
-        [self.chatToggleButton.widthAnchor constraintEqualToConstant:58],
-        [self.chatToggleButton.heightAnchor constraintEqualToConstant:36],
-
-        // Main panel
+        // Quick menu panel
         [self.panel.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
-        [self.panel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:60],
-        [self.panel.widthAnchor constraintLessThanOrEqualToConstant:330],
-        [self.panel.widthAnchor constraintEqualToAnchor:safe.widthAnchor multiplier:0.88],
-        [title.leadingAnchor constraintEqualToAnchor:self.panel.leadingAnchor constant:16],
-        [title.topAnchor constraintEqualToAnchor:self.panel.topAnchor constant:14],
-        [close.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-12],
-        [close.centerYAnchor constraintEqualToAnchor:title.centerYAnchor],
-        [self.serverField.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
-        [self.serverField.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-16],
-        [self.serverField.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:8],
+        [self.panel.topAnchor constraintEqualToAnchor:self.topRightCapsule.bottomAnchor constant:8],
+        [self.panel.widthAnchor constraintLessThanOrEqualToConstant:320],
+        [self.panel.widthAnchor constraintEqualToAnchor:safe.widthAnchor multiplier:0.84],
+        [panelTitle.leadingAnchor constraintEqualToAnchor:self.panel.leadingAnchor constant:14],
+        [panelTitle.topAnchor constraintEqualToAnchor:self.panel.topAnchor constant:12],
+        [panelClose.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-10],
+        [panelClose.centerYAnchor constraintEqualToAnchor:panelTitle.centerYAnchor],
+        [panelClose.widthAnchor constraintEqualToConstant:32],
+        [self.serverField.leadingAnchor constraintEqualToAnchor:panelTitle.leadingAnchor],
+        [self.serverField.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-14],
+        [self.serverField.topAnchor constraintEqualToAnchor:panelTitle.bottomAnchor constant:10],
         [self.serverField.heightAnchor constraintEqualToConstant:34],
-        [self.nicknameField.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
-        [self.nicknameField.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-16],
+        [self.nicknameField.leadingAnchor constraintEqualToAnchor:panelTitle.leadingAnchor],
+        [self.nicknameField.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-14],
         [self.nicknameField.topAnchor constraintEqualToAnchor:self.serverField.bottomAnchor constant:8],
-        [self.nicknameField.heightAnchor constraintEqualToConstant:38],
-        [self.syncButton.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
+        [self.nicknameField.heightAnchor constraintEqualToConstant:36],
+        [self.syncButton.leadingAnchor constraintEqualToAnchor:panelTitle.leadingAnchor],
         [self.syncButton.topAnchor constraintEqualToAnchor:self.nicknameField.bottomAnchor constant:10],
-        [self.syncButton.heightAnchor constraintEqualToConstant:38],
+        [self.syncButton.heightAnchor constraintEqualToConstant:36],
         [self.connectButton.leadingAnchor constraintEqualToAnchor:self.syncButton.trailingAnchor constant:8],
-        [self.connectButton.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-16],
+        [self.connectButton.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-14],
         [self.connectButton.topAnchor constraintEqualToAnchor:self.syncButton.topAnchor],
         [self.connectButton.heightAnchor constraintEqualToAnchor:self.syncButton.heightAnchor],
         [self.syncButton.widthAnchor constraintEqualToAnchor:self.connectButton.widthAnchor],
-        [self.progressView.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
-        [self.progressView.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-16],
-        [self.progressView.topAnchor constraintEqualToAnchor:self.syncButton.bottomAnchor constant:12],
-        [self.statusLabel.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
-        [self.statusLabel.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-16],
-        [self.statusLabel.topAnchor constraintEqualToAnchor:self.progressView.bottomAnchor constant:9],
-        [self.statusLabel.bottomAnchor constraintEqualToAnchor:self.panel.bottomAnchor constant:-14],
+        [self.progressView.leadingAnchor constraintEqualToAnchor:panelTitle.leadingAnchor],
+        [self.progressView.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-14],
+        [self.progressView.topAnchor constraintEqualToAnchor:self.syncButton.bottomAnchor constant:10],
+        [self.statusLabel.leadingAnchor constraintEqualToAnchor:panelTitle.leadingAnchor],
+        [self.statusLabel.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-14],
+        [self.statusLabel.topAnchor constraintEqualToAnchor:self.progressView.bottomAnchor constant:8],
+        [self.statusLabel.bottomAnchor constraintEqualToAnchor:self.panel.bottomAnchor constant:-12],
+
+        // Scoreboard modal
+        [self.scoreboardBackdrop.leadingAnchor constraintEqualToAnchor:window.leadingAnchor],
+        [self.scoreboardBackdrop.trailingAnchor constraintEqualToAnchor:window.trailingAnchor],
+        [self.scoreboardBackdrop.topAnchor constraintEqualToAnchor:window.topAnchor],
+        [self.scoreboardBackdrop.bottomAnchor constraintEqualToAnchor:window.bottomAnchor],
+        [sbCard.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        [sbCard.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
+        [sbCard.widthAnchor constraintLessThanOrEqualToConstant:500],
+        [sbCard.widthAnchor constraintEqualToAnchor:safe.widthAnchor multiplier:0.82],
+        [sbCard.heightAnchor constraintEqualToAnchor:safe.heightAnchor multiplier:0.80],
+        [sbLogo.leadingAnchor constraintEqualToAnchor:sbCard.leadingAnchor constant:14],
+        [sbLogo.topAnchor constraintEqualToAnchor:sbCard.topAnchor constant:12],
+        [sbLogo.widthAnchor constraintEqualToConstant:44],
+        [sbLogo.heightAnchor constraintEqualToConstant:32],
+        [self.scoreboardTitleLabel.leadingAnchor constraintEqualToAnchor:sbLogo.trailingAnchor constant:10],
+        [self.scoreboardTitleLabel.topAnchor constraintEqualToAnchor:sbCard.topAnchor constant:10],
+        [self.scoreboardCountLabel.leadingAnchor constraintEqualToAnchor:self.scoreboardTitleLabel.leadingAnchor],
+        [self.scoreboardCountLabel.topAnchor constraintEqualToAnchor:self.scoreboardTitleLabel.bottomAnchor constant:1],
+        [sbClose.trailingAnchor constraintEqualToAnchor:sbCard.trailingAnchor constant:-12],
+        [sbClose.topAnchor constraintEqualToAnchor:sbCard.topAnchor constant:12],
+        [sbClose.widthAnchor constraintEqualToConstant:32],
+        [sbClose.heightAnchor constraintEqualToConstant:32],
+        [sbHeader.leadingAnchor constraintEqualToAnchor:sbCard.leadingAnchor constant:12],
+        [sbHeader.trailingAnchor constraintEqualToAnchor:sbCard.trailingAnchor constant:-12],
+        [sbHeader.topAnchor constraintEqualToAnchor:sbLogo.bottomAnchor constant:10],
+        [sbHeader.heightAnchor constraintEqualToConstant:24],
+        [self.scoreboardTableView.leadingAnchor constraintEqualToAnchor:sbCard.leadingAnchor constant:12],
+        [self.scoreboardTableView.trailingAnchor constraintEqualToAnchor:sbCard.trailingAnchor constant:-12],
+        [self.scoreboardTableView.topAnchor constraintEqualToAnchor:sbHeader.bottomAnchor constant:4],
+        [self.scoreboardTableView.bottomAnchor constraintEqualToAnchor:sbCard.bottomAnchor constant:-12],
 
         // Dialog modal
         [self.dialogBackdrop.leadingAnchor constraintEqualToAnchor:window.leadingAnchor],
@@ -701,13 +1002,20 @@ static NSString *RLStripSampColors(NSString *text) {
         [dialogButtons.heightAnchor constraintEqualToConstant:38]
     ]];
 
+    if (!self.fpsLink) {
+        self.fpsLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onFpsDisplayLink:)];
+        [self.fpsLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    }
+
     const auto info = zonaapple::GTAIOSBridge::shared().inspect();
-    NSString *engineStatus = [NSString stringWithUTF8String:info.diagnostic.c_str()];
-    NSString *dataStatus = [ZonaAppleDataSync gameDataDiagnostic];
-    self.statusLabel.text = [NSString stringWithFormat:@"%@\n%@", engineStatus, dataStatus];
+    self.statusLabel.text = [NSString stringWithFormat:@"%s", info.diagnostic.c_str()];
     if (!info.isGTAHost) self.connectButton.enabled = NO;
+
     [self startBoot3DWorldDriver];
+    [self startHudTelemetryTimer];
 }
+
+#pragma mark - 3D Boot Driver & Live Vehicle HUD Telemetry
 
 - (void)onFpsDisplayLink:(CADisplayLink *)link {
     if (self.fpsLastTimestamp == 0) {
@@ -734,11 +1042,11 @@ static NSString *RLStripSampColors(NSString *text) {
         auto& engine = zonaapple::GTAIOSMappedEngine::shared();
         const uint32_t gs = engine.gameState();
         if (gs == 3 || gs == 5 || gs == 8) {
+            [strongSelf.bootLoadingOverlay setStatusText:@"Loading Los Santos world..."];
             engine.triggerSkipMainMenuToWorld();
             return;
         }
         if (gs == 10 && engine.findPlayerPed(-1) != nullptr) {
-            // Ensure IOSViewController's native splash overlay is dismissed so 3D EAGLView is visible.
             UIWindow *win = strongSelf.hostWindow ?: [strongSelf targetWindow];
             UIViewController *rootVC = win.rootViewController;
             SEL hideSplashSel = sel_registerName("hideSplashScreen");
@@ -748,15 +1056,56 @@ static NSString *RLStripSampColors(NSString *text) {
                 [rootVC performSelector:hideSplashSel];
 #pragma clang diagnostic pop
             }
-            if (!strongSelf.loadingSceneApplied && !strongSelf.serverCameraTookOver) {
+            if (!strongSelf.loadingSceneApplied) {
                 engine.dismissMobileMenuScreens();
                 strongSelf.loadingSceneApplied = YES;
-                engine.applySampLoadingScene();
-                [strongSelf appendChatText:@"SA-MP 0.3.DL-R1 Started" rgba:0xA9C4E4FFu];
+                if (!strongSelf.serverCameraTookOver) {
+                    engine.applySampLoadingScene();
+                }
+                [strongSelf appendChatText:@"SA-MP 0.3.7 Started" rgba:0xA9C4E4FFu];
+                [strongSelf.bootLoadingOverlay dismissAnimated];
+                strongSelf.bootLoadingOverlay = nil;
+
+                // Automatically join the server chosen in the launcher!
+                if (strongSelf.autoConnectPending) {
+                    strongSelf.autoConnectPending = NO;
+                    [strongSelf connectToHost:strongSelf.pendingAutoHost
+                                         port:strongSelf.pendingAutoPort
+                                     nickname:strongSelf.pendingAutoNickname
+                                     password:strongSelf.pendingAutoPassword];
+                }
             } else if (!strongSelf.serverCameraTookOver) {
                 engine.dismissMobileMenuScreens();
                 engine.suppressSinglePlayerTraffic();
             }
+        }
+    }];
+}
+
+- (void)startHudTelemetryTimer {
+    if (self.hudTelemetryTimer) return;
+    __weak ZonaAppleRuntimeUI *weakSelf = self;
+    self.hudTelemetryTimer = [NSTimer scheduledTimerWithTimeInterval:0.20 repeats:YES block:^(NSTimer * _Nonnull t) {
+        ZonaAppleRuntimeUI *strongSelf = weakSelf;
+        if (!strongSelf || !strongSelf->_session) { [t invalidate]; return; }
+        if (!strongSelf->_session->running()) {
+            strongSelf.speedoCard.hidden = YES;
+            return;
+        }
+        const auto tel = strongSelf->_session->telemetry();
+        if (tel.inVehicle && tel.spawned) {
+            strongSelf.speedoCard.hidden = NO;
+            int kmh = (int)std::lround(std::max(0.0f, tel.speedKmh));
+            strongSelf.speedoValueLabel.text = [NSString stringWithFormat:@"%d KM/H", kmh];
+            float hpNorm = std::max(0.0f, std::min(1.0f, (tel.vehicleHealth - 250.0f) / 750.0f));
+            strongSelf.speedoHpBar.progress = hpNorm;
+            strongSelf.speedoHpBar.progressTintColor = hpNorm > 0.45f
+                ? [UIColor colorWithRed:0.18 green:0.86 blue:0.54 alpha:1.0]
+                : [UIColor colorWithRed:0.96 green:0.32 blue:0.26 alpha:1.0];
+            UIImage *vImg = RLAssetImage(@"HUD", RLIsBikeModel(tel.vehicleModelId) ? @"speedo_motor.png" : @"speedo_car.png");
+            if (vImg) strongSelf.speedoVehicleIcon.image = vImg;
+        } else {
+            strongSelf.speedoCard.hidden = YES;
         }
     }];
 }
@@ -773,20 +1122,7 @@ static NSString *RLStripSampColors(NSString *text) {
             self.gameTextLabel.hidden = YES;
             return;
         }
-        // Convert GTA ~n~ newlines and strip ~x~ color codes cleanly.
-        NSMutableString *clean = [NSMutableString stringWithCapacity:rawText.length];
-        NSUInteger len = rawText.length;
-        for (NSUInteger i = 0; i < len; ++i) {
-            unichar c = [rawText characterAtIndex:i];
-            if (c == '~' && i + 2 < len && [rawText characterAtIndex:i + 2] == '~') {
-                unichar code = [rawText characterAtIndex:i + 1];
-                if (code == 'n' || code == 'N') [clean appendString:@"\n"];
-                i += 2;
-                continue;
-            }
-            [clean appendFormat:@"%C", c];
-        }
-        self.gameTextLabel.text = clean;
+        self.gameTextLabel.text = RLStripGtaTildeCodes(rawText);
         self.gameTextLabel.hidden = NO;
         NSInteger gen = ++self.gameTextGeneration;
         NSTimeInterval sec = MAX(1.0, MIN(12.0, (double)durationMs / 1000.0));
@@ -799,15 +1135,177 @@ static NSString *RLStripSampColors(NSString *text) {
     });
 }
 
-#pragma mark - Keyboard Handling
+#pragma mark - Virtual Keys, Speedometer & Scoreboard
+
+- (void)toggleVirtualKeysStrip {
+    self.virtualKeysExpanded = !self.virtualKeysExpanded;
+    self.virtualKeysStrip.hidden = !self.virtualKeysExpanded;
+}
+
+- (void)handleVirtualKeyTap:(UIButton *)sender {
+    switch (sender.tag) {
+        case 1: // TAB -> Scoreboard
+            [self openScoreboard];
+            break;
+        case 2: // ALT -> KEY_WALK (1024)
+            _session->injectVirtualKeys(1024, 0, 260);
+            break;
+        case 3: // F -> Smart Enter/Exit Vehicle + KEY_SECONDARY_ATTACK (16)
+            _session->injectVirtualKeys(16, 0, 240);
+            _session->requestEnterOrExitNearestVehicle(false);
+            break;
+        case 4: // H -> KEY_CTRL_BACK (exKey=3) + KEY_CROUCH (2)
+            _session->injectVirtualKeys(2, 3, 260);
+            break;
+        case 5: // Y -> KEY_YES (exKey=1)
+            _session->injectVirtualKeys(0, 1, 260);
+            break;
+        case 6: // N -> KEY_NO (exKey=2)
+            _session->injectVirtualKeys(0, 2, 260);
+            break;
+        case 7: // C -> KEY_CROUCH (2)
+            _session->injectVirtualKeys(2, 0, 260);
+            break;
+    }
+}
+
+- (void)handlePassengerOrSpawnTap {
+    if (!_session->running()) {
+        [self togglePanel];
+        return;
+    }
+    const auto st = _session->status();
+    if (!st.localSpawned) {
+        _session->requestSpawn();
+        [self appendChatText:@"Requested spawn from server..." rgba:0x66CCFFFFu];
+    } else {
+        _session->requestEnterOrExitNearestVehicle(true);
+    }
+}
+
+- (void)handleSpeedoEngineTap {
+    _session->injectVirtualKeys(0, 1, 260); // Y
+    _session->sendChatOrCommand("/engine");
+}
+
+- (void)handleSpeedoLightsTap {
+    _session->injectVirtualKeys(2, 3, 260); // H
+}
+
+- (void)handleSpeedoLockTap {
+    _session->sendChatOrCommand("/lock");
+}
+
+- (void)openScoreboard {
+    if (!self.scoreboardBackdrop.hidden) {
+        [self closeScoreboard];
+        return;
+    }
+    self.panel.hidden = YES;
+    [self closeChatInput];
+    [self refreshScoreboardData];
+    self.scoreboardBackdrop.hidden = NO;
+    [self.hostWindow bringSubviewToFront:self.scoreboardBackdrop];
+
+    [self.scoreboardRefreshTimer invalidate];
+    __weak ZonaAppleRuntimeUI *weakSelf = self;
+    self.scoreboardRefreshTimer = [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer * _Nonnull t) {
+        if (!weakSelf || weakSelf.scoreboardBackdrop.hidden) { [t invalidate]; return; }
+        [weakSelf refreshScoreboardData];
+    }];
+}
+
+- (void)refreshScoreboardData {
+    _session->requestScoreboardUpdate();
+    _scoreboardRows = _session->scoreboardPlayers();
+    const auto tel = _session->telemetry();
+    if (!tel.serverName.empty()) {
+        self.scoreboardTitleLabel.text = RLDecodeSampString(tel.serverName);
+    }
+    self.scoreboardCountLabel.text = [NSString stringWithFormat:@"%lu Player%@ Online • Ping %d ms",
+                                      (unsigned long)_scoreboardRows.size(),
+                                      _scoreboardRows.size() == 1 ? @"" : @"s",
+                                      tel.ping];
+    [self.scoreboardTableView reloadData];
+}
+
+- (void)closeScoreboard {
+    [self.scoreboardRefreshTimer invalidate];
+    self.scoreboardRefreshTimer = nil;
+    self.scoreboardBackdrop.hidden = YES;
+}
+
+#pragma mark - Clickable SA-MP TextDraws
+
+- (void)renderTextDraws:(const std::vector<zonaapple::SampTextDraw>&)tds selectMode:(BOOL)selectMode {
+    for (UIView *sub in self.textDrawLayer.subviews) {
+        [sub removeFromSuperview];
+    }
+    self.textDrawCancelButton.hidden = !selectMode;
+    if (tds.empty()) return;
+
+    CGSize sz = self.textDrawLayer.bounds.size;
+    if (sz.width < 10 || sz.height < 10) return;
+    CGFloat sx = sz.width / 640.0;
+    CGFloat sy = sz.height / 480.0;
+
+    for (const auto& td : tds) {
+        NSString *clean = RLStripGtaTildeCodes(RLDecodeSampString(td.text));
+        if (!clean.length && !td.hasBox) continue;
+
+        CGFloat x = td.x * sx;
+        CGFloat y = td.y * sy;
+        CGFloat fontSize = MAX(9.0, MIN(26.0, td.letterHeight * 11.5 * sy));
+        UIFont *font = RLBrandFont(fontSize, UIFontWeightSemibold);
+        CGSize textSize = [clean sizeWithAttributes:@{ NSFontAttributeName: font }];
+        CGFloat w = MAX(textSize.width + 12.0, (td.width > 1.0f ? (td.width - td.x) * sx : 0.0));
+        if (w < 24.0 || w > sz.width * 0.92) w = MIN(sz.width * 0.85, textSize.width + 14.0);
+        CGFloat h = MAX(textSize.height + 6.0, 22.0);
+        if (td.align == 2) x -= w * 0.5;
+        else if (td.align == 3) x -= w;
+
+        UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+        btn.frame = CGRectMake(MAX(2.0, MIN(sz.width - w - 2.0, x)),
+                               MAX(2.0, MIN(sz.height - h - 2.0, y)),
+                               w, h);
+        btn.tag = (NSInteger)td.id;
+        btn.userInteractionEnabled = (selectMode && td.selectable);
+        btn.titleLabel.font = font;
+        btn.titleLabel.numberOfLines = 0;
+        btn.titleLabel.lineBreakMode = NSLineBreakByWordWrapping;
+        btn.titleLabel.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.85];
+        btn.titleLabel.shadowOffset = CGSizeMake(1, 1);
+        [btn setTitle:clean forState:UIControlStateNormal];
+        [btn setTitleColor:RLColorFromABGR(td.letterColor) forState:UIControlStateNormal];
+        if (td.hasBox) {
+            btn.backgroundColor = RLColorFromABGR(td.boxColor);
+            btn.layer.cornerRadius = 4;
+        } else if (selectMode && td.selectable) {
+            btn.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.35];
+            btn.layer.cornerRadius = 4;
+            btn.layer.borderWidth = 1;
+            btn.layer.borderColor = [UIColor colorWithRed:0.30 green:0.70 blue:1.0 alpha:0.65].CGColor;
+        }
+        [btn addTarget:self action:@selector(handleTextDrawTap:) forControlEvents:UIControlEventTouchUpInside];
+        [self.textDrawLayer addSubview:btn];
+    }
+}
+
+- (void)handleTextDrawTap:(UIButton *)sender {
+    _session->clickTextDraw((uint16_t)sender.tag);
+}
+
+- (void)handleCancelTextDrawSelect {
+    _session->cancelSelectTextDraw();
+}
+
+#pragma mark - Keyboard & TextField Delegate
 
 - (void)keyboardWillChange:(NSNotification *)notification {
     NSDictionary *info = notification.userInfo;
     CGRect endFrame = [info[UIKeyboardFrameEndUserInfoKey] CGRectValue];
     NSTimeInterval duration = [info[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
-    CGFloat keyboardHeight = endFrame.size.height;
-    CGFloat safeBottom = self.hostWindow.safeAreaInsets.bottom;
-    CGFloat lift = MAX(0, keyboardHeight - safeBottom);
+    CGFloat lift = MAX(0, endFrame.size.height - self.hostWindow.safeAreaInsets.bottom);
 
     self.chatInputBottomConstraint.constant = -(lift + 8);
     if (!self.dialogBackdrop.hidden) {
@@ -827,8 +1325,6 @@ static NSString *RLStripSampColors(NSString *text) {
     }];
 }
 
-#pragma mark - TextField Delegate
-
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
     if (textField == self.chatInputField) {
         [self sendChatInput];
@@ -842,27 +1338,27 @@ static NSString *RLStripSampColors(NSString *text) {
     return YES;
 }
 
-#pragma mark - Panel Actions
+#pragma mark - Quick Menu & Connection Flow
 
 - (void)togglePanel {
     self.panel.hidden = !self.panel.hidden;
     if (!self.panel.hidden) {
         [self.hostWindow bringSubviewToFront:self.panel];
-        [self.hostWindow bringSubviewToFront:self.floatingButton];
-        [self.hostWindow bringSubviewToFront:self.chatToggleButton];
+        [self.hostWindow bringSubviewToFront:self.topRightCapsule];
     }
 }
 
 - (void)hidePanel {
     self.panel.hidden = YES;
     [self.nicknameField resignFirstResponder];
+    [self.serverField resignFirstResponder];
 }
 
 - (void)syncData {
     self.syncButton.enabled = NO;
-    self.statusLabel.text = @"Fetching manifest...";
+    self.statusLabel.text = @"Checking data manifest...";
     __weak ZonaAppleRuntimeUI *weakSelf = self;
-    [self.dataSync syncFromAPI:[NSURL URLWithString:RLAPIBase()] progress:^(double progress, NSString *message) {
+    [self.dataSync syncFromAPI:[NSURL URLWithString:RLLauncherDefaultAPIBase()] progress:^(double progress, NSString *message) {
         weakSelf.progressView.progress = (float)progress;
         weakSelf.statusLabel.text = message;
     } completion:^(BOOL success, NSString *message) {
@@ -879,54 +1375,23 @@ static NSString *RLStripSampColors(NSString *text) {
         self.connectButton.enabled = YES;
     } else {
         [self.connectButton setTitle:@"Connect" forState:UIControlStateNormal];
-        self.connectButton.backgroundColor = [UIColor colorWithRed:0.10 green:0.45 blue:0.95 alpha:1.0];
+        self.connectButton.backgroundColor = [UIColor colorWithRed:0.12 green:0.48 blue:0.96 alpha:1.0];
         self.connectButton.enabled = YES;
     }
 }
 
-- (void)connectOrDisconnect {
-    if (_session->running()) {
-        self.connectButton.enabled = NO;
-        self.statusLabel.text = @"Disconnecting...";
-        _session->stop();
-        [self hideDialog];
-        [self closeChatInput];
-        [self updateConnectButtonForRunning:NO];
-        self.statusLabel.text = @"Disconnected.";
-        return;
-    }
+- (void)connectToHost:(NSString *)host port:(NSInteger)port nickname:(NSString *)nick password:(NSString *)password {
+    if (!nick.length || nick.length < 3) nick = @"RealLifePlayer";
+    if (!host.length) host = RLLauncherResolvedServerHost();
+    if (port <= 0 || port > 65535) port = RLLauncherResolvedServerPort();
 
-    NSString *nick = [self.nicknameField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (nick.length < 3 || nick.length > 24) {
-        self.statusLabel.text = @"Nickname must be between 3 and 24 characters.";
-        return;
-    }
-    if (![ZonaAppleDataSync isGameDataReady]) {
-        self.statusLabel.text = [NSString stringWithFormat:@"Before connecting: %@", [ZonaAppleDataSync gameDataDiagnostic]];
-        return;
-    }
-    [self.serverField resignFirstResponder];
-    [self.nicknameField resignFirstResponder];
-
-    NSString *serverText = [self.serverField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    NSString *targetHost = RLServerHost();
-    NSInteger targetPort = RLServerPort();
-    if (serverText.length > 0) {
-        NSArray<NSString *> *parts = [serverText componentsSeparatedByString:@":"];
-        if (parts.firstObject.length > 0) targetHost = parts.firstObject;
-        if (parts.count >= 2 && parts[1].integerValue > 0 && parts[1].integerValue <= 65535) {
-            targetPort = parts[1].integerValue;
-        }
-        [NSUserDefaults.standardUserDefaults setObject:[NSString stringWithFormat:@"%@:%ld", targetHost, (long)targetPort] forKey:RLCustomServerKey];
-    }
-    [NSUserDefaults.standardUserDefaults setObject:nick forKey:RLNicknameKey];
-    [NSUserDefaults.standardUserDefaults synchronize];
-
-    self.statusLabel.text = @"Starting RakNet...";
-    self.chatContainer.hidden = NO;
+    self.serverField.text = [NSString stringWithFormat:@"%@:%ld", host, (long)port];
+    self.nicknameField.text = nick;
+    self.panel.hidden = YES;
+    self.statusLabel.text = @"Connecting to SA-MP 0.3.7...";
 
     __weak ZonaAppleRuntimeUI *weakSelf = self;
-    const bool started = _session->start(targetHost.UTF8String, (unsigned short)targetPort, nick.UTF8String, "",
+    const bool started = _session->start(host.UTF8String, (unsigned short)port, nick.UTF8String, (password ?: @"").UTF8String,
         [weakSelf](const zonaapple::SampStatus& status) {
             NSString *text = [NSString stringWithUTF8String:status.message.c_str()];
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -940,45 +1405,67 @@ static NSString *RLStripSampColors(NSString *text) {
                                       status.phase == zonaapple::SampPhase::Disconnected;
                 if (terminal) {
                     [strongSelf hideDialog];
+                    [strongSelf closeScoreboard];
                     [strongSelf updateConnectButtonForRunning:NO];
                 } else {
                     [strongSelf updateConnectButtonForRunning:YES];
                 }
-
                 if (status.gameplayActive) {
-                    strongSelf.statusLabel.text = [NSString stringWithFormat:@"Connected • on-foot active • %d remote player(s)", status.remotePlayers];
+                    strongSelf.statusLabel.text = [NSString stringWithFormat:@"Playing • %d player(s) • %d veh(s)",
+                                                   status.remotePlayers, status.vehicles];
                     strongSelf.panel.hidden = YES;
-                } else if (status.initGameReceived) {
-                    const auto info = zonaapple::GTAIOSBridge::shared().inspect();
-                    if (info.remotePedBridgeReady && info.onFootSyncReady) {
-                        strongSelf.statusLabel.text = @"InitGame OK. Bridge ready; waiting for gamemode login/spawn.";
-                    } else {
-                        strongSelf.statusLabel.text = @"InitGame OK, but GTA engine map failed validation on this build.";
-                    }
                 }
             });
         });
 
     if (started) {
         [self updateConnectButtonForRunning:YES];
-    } else {
-        self.statusLabel.text = @"A SA-MP session is already running.";
     }
+}
+
+- (void)connectOrDisconnect {
+    if (_session->running()) {
+        self.connectButton.enabled = NO;
+        self.statusLabel.text = @"Disconnecting...";
+        _session->stop();
+        [self hideDialog];
+        [self closeScoreboard];
+        [self closeChatInput];
+        [self updateConnectButtonForRunning:NO];
+        self.statusLabel.text = @"Disconnected.";
+        return;
+    }
+
+    NSString *nick = [self.nicknameField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (nick.length < 3 || nick.length > 24) {
+        self.statusLabel.text = @"Nickname must be 3 to 24 characters.";
+        return;
+    }
+    if (![ZonaAppleDataSync isGameDataReady]) {
+        self.statusLabel.text = [ZonaAppleDataSync gameDataDiagnostic];
+        return;
+    }
+    [self.serverField resignFirstResponder];
+    [self.nicknameField resignFirstResponder];
+
+    NSString *serverText = [self.serverField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString *targetHost = RLLauncherDefaultServerHost();
+    NSInteger targetPort = RLLauncherDefaultServerPort();
+    if (serverText.length > 0) {
+        NSArray<NSString *> *parts = [serverText componentsSeparatedByString:@":"];
+        if (parts.firstObject.length > 0) targetHost = parts.firstObject;
+        if (parts.count >= 2 && parts[1].integerValue > 0 && parts[1].integerValue <= 65535) {
+            targetPort = parts[1].integerValue;
+        }
+        [NSUserDefaults.standardUserDefaults setObject:[NSString stringWithFormat:@"%@:%ld", targetHost, (long)targetPort] forKey:RLPrefServerAddrKey];
+    }
+    [NSUserDefaults.standardUserDefaults setObject:nick forKey:RLPrefNicknameKey];
+    [NSUserDefaults.standardUserDefaults synchronize];
+
+    [self connectToHost:targetHost port:targetPort nickname:nick password:RLLauncherSavedPassword()];
 }
 
 #pragma mark - In-Game Chat
-
-- (void)handleChatButtonTap {
-    if (self.chatContainer.hidden) {
-        self.chatContainer.hidden = NO;
-        [self openChatInput];
-    } else if (self.chatInputBar.hidden) {
-        [self openChatInput];
-    } else {
-        [self closeChatInput];
-        self.chatContainer.hidden = YES;
-    }
-}
 
 - (void)openChatInput {
     self.chatContainer.hidden = NO;
@@ -997,9 +1484,8 @@ static NSString *RLStripSampColors(NSString *text) {
     self.chatInputField.text = @"";
     [self closeChatInput];
     if (!trimmed.length) return;
-
     if (!_session->running()) {
-        [self appendChatText:@"Not connected to server. Tap RL to connect." rgba:0xFFAA44FF];
+        [self appendChatText:@"Not connected to server. Tap menu icon to reconnect." rgba:0xFFAA44FF];
         return;
     }
     const char *utf8 = trimmed.UTF8String;
@@ -1010,8 +1496,8 @@ static NSString *RLStripSampColors(NSString *text) {
 
 - (void)appendChatText:(NSString *)text rgba:(uint32_t)rgba {
     if (!text.length) return;
-    UIFont *font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium];
-    NSAttributedString *line = RLAttributedSampText(text, RLColorFromRGBA(rgba), font);
+    UIFont *font = RLChatFont(12.0);
+    NSAttributedString *line = RLAttributedSampText(text, RLColorFromRGBA(rgba), font, YES);
     [self.chatLines addObject:line];
     while (self.chatLines.count > kMaxChatLines) {
         [self.chatLines removeObjectAtIndex:0];
@@ -1025,7 +1511,6 @@ static NSString *RLStripSampColors(NSString *text) {
     }
     self.chatTextView.attributedText = combined;
     self.chatContainer.hidden = NO;
-
     if (combined.length > 0) {
         [self.chatTextView scrollRangeToVisible:NSMakeRange(combined.length - 1, 1)];
     }
@@ -1049,12 +1534,14 @@ static NSString *RLStripSampColors(NSString *text) {
     self.selectedDialogRow = 0;
     self.lastTappedRow = -1;
     self.panel.hidden = YES;
+    [self closeScoreboard];
     [self closeChatInput];
 
     self.dialogTitleLabel.attributedText = RLAttributedSampText(
         title.length ? title : @"Real Life Roleplay",
         UIColor.whiteColor,
-        [UIFont systemFontOfSize:16 weight:UIFontWeightBold]
+        RLBrandFont(15.5, UIFontWeightBold),
+        NO
     );
 
     [self.dialogButton1 setTitle:(button1.length ? button1 : @"OK") forState:UIControlStateNormal];
@@ -1076,7 +1563,7 @@ static NSString *RLStripSampColors(NSString *text) {
     self.dialogInputField.text = @"";
     self.dialogInputField.secureTextEntry = isPassword;
     self.dialogInputField.attributedPlaceholder = [[NSAttributedString alloc] initWithString:(isPassword ? @"Enter password..." : @"Enter text...") attributes:@{
-        NSForegroundColorAttributeName: [UIColor colorWithWhite:0.65 alpha:1]
+        NSForegroundColorAttributeName: [UIColor colorWithWhite:0.60 alpha:1]
     }];
 
     if (isList) {
@@ -1091,7 +1578,8 @@ static NSString *RLStripSampColors(NSString *text) {
             self.dialogHeaderLabel.attributedText = RLAttributedSampText(
                 header,
                 [UIColor colorWithRed:0.60 green:0.82 blue:1.0 alpha:1.0],
-                [UIFont systemFontOfSize:12 weight:UIFontWeightBold]
+                RLBrandFont(12, UIFontWeightBold),
+                NO
             );
             self.dialogHeaderLabel.hidden = NO;
             [rows removeObjectAtIndex:0];
@@ -1107,8 +1595,9 @@ static NSString *RLStripSampColors(NSString *text) {
         self.dialogListRows = @[];
         self.dialogMessageView.attributedText = RLAttributedSampText(
             info,
-            [UIColor colorWithWhite:0.92 alpha:1.0],
-            [UIFont systemFontOfSize:13 weight:UIFontWeightRegular]
+            [UIColor colorWithWhite:0.94 alpha:1.0],
+            RLBrandFont(13, UIFontWeightRegular),
+            NO
         );
         [self.dialogMessageView setContentOffset:CGPointZero animated:NO];
     }
@@ -1154,15 +1643,36 @@ static NSString *RLStripSampColors(NSString *text) {
 }
 
 - (void)dialogConfirm { [self submitDialogWithButton:1]; }
-- (void)dialogCancel { [self submitDialogWithButton:0]; }
+- (void)dialogCancel  { [self submitDialogWithButton:0]; }
 
-#pragma mark - Dialog UITableView
+#pragma mark - UITableView (Dialogs & Scoreboard)
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (tableView == self.scoreboardTableView) return (NSInteger)_scoreboardRows.size();
     return (NSInteger)self.dialogListRows.count;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (tableView == self.scoreboardTableView) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"RLScoreRow"];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"RLScoreRow"];
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            cell.textLabel.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightMedium];
+        }
+        if ((size_t)indexPath.row < _scoreboardRows.size()) {
+            const auto& r = _scoreboardRows[(size_t)indexPath.row];
+            NSString *name = RLDecodeSampString(r.name);
+            cell.backgroundColor = r.isLocal
+                ? [UIColor colorWithRed:0.12 green:0.42 blue:0.95 alpha:0.28]
+                : UIColor.clearColor;
+            cell.textLabel.textColor = r.isLocal ? [UIColor colorWithRed:0.65 green:0.90 blue:1.0 alpha:1.0] : UIColor.whiteColor;
+            cell.textLabel.text = [NSString stringWithFormat:@" %3u   %-26s   %6d   %4d ms",
+                                   (unsigned)r.id, name.UTF8String, (int)r.score, (int)r.ping];
+        }
+        return cell;
+    }
+
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"RLDialogRow"];
     if (!cell) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"RLDialogRow"];
@@ -1177,12 +1687,14 @@ static NSString *RLStripSampColors(NSString *text) {
     cell.textLabel.attributedText = RLAttributedSampText(
         display,
         [UIColor colorWithWhite:0.94 alpha:1.0],
-        [UIFont systemFontOfSize:13 weight:UIFontWeightMedium]
+        RLBrandFont(13, UIFontWeightMedium),
+        NO
     );
     return cell;
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (tableView == self.scoreboardTableView) return;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if (indexPath.row == self.lastTappedRow && (now - self.lastTapTimestamp) < 0.45) {
         self.selectedDialogRow = indexPath.row;
@@ -1196,13 +1708,12 @@ static NSString *RLStripSampColors(NSString *text) {
 
 @end
 
-#pragma mark - Pre-Boot Auto-Updater Gate (Slim IPA Mode)
+#pragma mark - Crash Handler & RockstarMobile Bypass
 
 typedef void (*RLSetDelegateIMP)(id, SEL, id<UIApplicationDelegate>);
 
 static RLSetDelegateIMP gOrigSetDelegate = NULL;
 static BOOL gDelegateReplaced = NO;
-
 static char gRLCrashLogPath[1024] = {0};
 static volatile const char *gRLBootStage = "preboot";
 
@@ -1303,9 +1814,6 @@ static void RLRockstarNoOp1(id self, SEL _cmd, id a) { (void)self; (void)_cmd; (
 static BOOL RLRockstarInTrial(id self, SEL _cmd) { (void)self; (void)_cmd; return NO; }
 
 static void RLInvokeRockstarStateDone(void) {
-    // 1. Set GTA:SA's native boot completion flags (0x43ab30 -> +0x6771b8, 0x43ab44 -> +0x6771b9)
-    //    so gGameState leaves Case 3 / Case 5 instead of stalling on a black screen.
-    // 2. Notify gtasa's native C++ stateChanged callback (RVA 0x3a3b0 in v2.2.21) with empty userId.
     dispatch_async(dispatch_get_main_queue(), ^{
         zonaapple::GTAIOSMappedEngine::shared().unblockRockstarBootFlags();
         uintptr_t base = RLGtasaImageBase();
@@ -1352,24 +1860,19 @@ static void RLRockstarShowCloudDisabled(id self, SEL _cmd) {
     if (*prologue == 0xa9be4ff4u) {
         typedef void (*RLCloudCallbackFn)(void);
         RLCloudCallbackFn cb = (RLCloudCallbackFn)(base + 0x3abf8);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            cb();
-        });
+        dispatch_async(dispatch_get_main_queue(), ^{ cb(); });
     }
 }
 
 static void RLRockstarShowGate(id self, SEL _cmd, int gate) {
     (void)self; (void)_cmd;
-    // Immediately report gate=passed(true) via gtasa's native C++ gate callback (RVA 0x3a9ac in v2.2.21).
     uintptr_t base = RLGtasaImageBase();
     if (!base) return;
     const uint32_t *prologue = (const uint32_t *)(base + 0x3a9ac);
     if (*prologue == 0xd10183ffu) {
         typedef void (*RLGateCallbackFn)(int, bool);
         RLGateCallbackFn cb = (RLGateCallbackFn)(base + 0x3a9ac);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            cb(gate, true);
-        });
+        dispatch_async(dispatch_get_main_queue(), ^{ cb(gate, true); });
     }
 }
 
@@ -1402,8 +1905,6 @@ static void RLInstallRockstarMobileBypass(void) {
             if (m) method_setImplementation(m, imp);
         };
 
-        // Bypass RockstarMobile.Rockstar.setup() which crashes with Swift `try!` SIGTRAP
-        // on sideloaded/ESign builds lacking the 'rockstar' shared keychain entitlement.
         replace("rockstarSetup:options:", (IMP)RLRockstarSetup);
         replace("rockstarInTrial", (IMP)RLRockstarInTrial);
         replace("rockstarShowGate:", (IMP)RLRockstarShowGate);
@@ -1432,295 +1933,11 @@ static void RLInstallCrashHandlers(void) {
         sa.sa_sigaction = RLSignalHandler;
         sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
         const int sigs[] = { SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGTRAP, SIGFPE };
-        for (int s : sigs) {
-            sigaction(s, &sa, nullptr);
-        }
+        for (int s : sigs) sigaction(s, &sa, nullptr);
     });
 }
 
-@interface RLPrebootUpdaterController : UIViewController <UITextFieldDelegate>
-@property(nonatomic, strong) ZonaAppleDataSync *dataSync;
-@property(nonatomic, strong) UILabel *titleLabel;
-@property(nonatomic, strong) UILabel *subtitleLabel;
-@property(nonatomic, strong) UITextField *apiField;
-@property(nonatomic, strong) UIProgressView *progressView;
-@property(nonatomic, strong) UILabel *percentLabel;
-@property(nonatomic, strong) UILabel *statusLabel;
-@property(nonatomic, strong) UITextView *crashLogView;
-@property(nonatomic, strong) UIButton *crashCopyButton;
-@property(nonatomic, strong) UIButton *retryButton;
-@property(nonatomic, strong) UIButton *launchButton;
-@property(nonatomic, assign) BOOL startedInitialCheck;
-@property(nonatomic, copy) void (^onReadyToBootGame)(void);
-@end
-
-@implementation RLPrebootUpdaterController
-
-- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
-    return UIInterfaceOrientationMaskLandscape;
-}
-
-- (BOOL)shouldAutorotate {
-    return YES;
-}
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.dataSync = [ZonaAppleDataSync new];
-    self.view.backgroundColor = [UIColor colorWithRed:0.04 green:0.06 blue:0.10 alpha:1.0];
-
-    UIView *card = [UIView new];
-    card.backgroundColor = [UIColor colorWithRed:0.08 green:0.10 blue:0.16 alpha:0.96];
-    card.layer.cornerRadius = 18;
-    card.layer.borderWidth = 1;
-    card.layer.borderColor = [UIColor colorWithRed:0.18 green:0.53 blue:1.0 alpha:0.55].CGColor;
-    card.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:card];
-
-    self.titleLabel = [UILabel new];
-    self.titleLabel.text = @"REAL LIFE ROLEPLAY";
-    self.titleLabel.textColor = UIColor.whiteColor;
-    self.titleLabel.font = [UIFont systemFontOfSize:22 weight:UIFontWeightBlack];
-    self.titleLabel.textAlignment = NSTextAlignmentCenter;
-
-    self.subtitleLabel = [UILabel new];
-    self.subtitleLabel.text = @"Game Data Auto-Updater • SA-MP iOS";
-    self.subtitleLabel.textColor = [UIColor colorWithRed:0.55 green:0.76 blue:1.0 alpha:1.0];
-    self.subtitleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-    self.subtitleLabel.textAlignment = NSTextAlignmentCenter;
-
-    self.apiField = [UITextField new];
-    self.apiField.text = RLAPIBase();
-    self.apiField.textColor = UIColor.whiteColor;
-    self.apiField.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightMedium];
-    self.apiField.backgroundColor = [UIColor colorWithWhite:0.14 alpha:1.0];
-    self.apiField.layer.cornerRadius = 10;
-    self.apiField.layer.borderWidth = 1;
-    self.apiField.layer.borderColor = [UIColor colorWithWhite:0.28 alpha:1.0].CGColor;
-    self.apiField.autocapitalizationType = UITextAutocapitalizationTypeNone;
-    self.apiField.autocorrectionType = UITextAutocorrectionTypeNo;
-    self.apiField.keyboardType = UIKeyboardTypeURL;
-    self.apiField.returnKeyType = UIReturnKeyDone;
-    self.apiField.delegate = self;
-    UIView *pad = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 10, 1)];
-    self.apiField.leftView = pad;
-    self.apiField.leftViewMode = UITextFieldViewModeAlways;
-
-    self.progressView = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
-    self.progressView.progressTintColor = [UIColor colorWithRed:0.14 green:0.54 blue:1.0 alpha:1.0];
-    self.progressView.trackTintColor = [UIColor colorWithWhite:0.20 alpha:1.0];
-    self.progressView.progress = 0.0f;
-
-    self.percentLabel = [UILabel new];
-    self.percentLabel.text = @"0%";
-    self.percentLabel.textColor = UIColor.whiteColor;
-    self.percentLabel.font = [UIFont monospacedDigitSystemFontOfSize:14 weight:UIFontWeightBold];
-    self.percentLabel.textAlignment = NSTextAlignmentCenter;
-
-    self.statusLabel = [UILabel new];
-    self.statusLabel.text = @"Checking game data...";
-    self.statusLabel.textColor = [UIColor colorWithWhite:0.84 alpha:1.0];
-    self.statusLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
-    self.statusLabel.textAlignment = NSTextAlignmentCenter;
-    self.statusLabel.numberOfLines = 3;
-
-    self.crashLogView = [UITextView new];
-    self.crashLogView.backgroundColor = [UIColor colorWithRed:0.14 green:0.05 blue:0.06 alpha:1.0];
-    self.crashLogView.textColor = [UIColor colorWithRed:1.0 green:0.82 blue:0.82 alpha:1.0];
-    self.crashLogView.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
-    self.crashLogView.editable = NO;
-    self.crashLogView.selectable = YES;
-    self.crashLogView.layer.cornerRadius = 8;
-    self.crashLogView.layer.borderWidth = 1;
-    self.crashLogView.layer.borderColor = [UIColor colorWithRed:0.95 green:0.30 blue:0.30 alpha:0.6].CGColor;
-    self.crashLogView.hidden = YES;
-
-    self.crashCopyButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.crashCopyButton setTitle:@"Copy Crash" forState:UIControlStateNormal];
-    [self.crashCopyButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    self.crashCopyButton.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
-    self.crashCopyButton.backgroundColor = [UIColor colorWithRed:0.75 green:0.22 blue:0.22 alpha:1.0];
-    self.crashCopyButton.layer.cornerRadius = 10;
-    self.crashCopyButton.hidden = YES;
-    [self.crashCopyButton addTarget:self action:@selector(handleCopyCrashLog) forControlEvents:UIControlEventTouchUpInside];
-
-    self.retryButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.retryButton setTitle:@"Download / Retry" forState:UIControlStateNormal];
-    [self.retryButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    self.retryButton.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
-    self.retryButton.backgroundColor = [UIColor colorWithRed:0.10 green:0.46 blue:0.95 alpha:1.0];
-    self.retryButton.layer.cornerRadius = 10;
-    self.retryButton.hidden = YES;
-    [self.retryButton addTarget:self action:@selector(startSync) forControlEvents:UIControlEventTouchUpInside];
-
-    self.launchButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.launchButton setTitle:@"Launch Game" forState:UIControlStateNormal];
-    [self.launchButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    self.launchButton.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
-    self.launchButton.backgroundColor = [UIColor colorWithRed:0.12 green:0.62 blue:0.34 alpha:1.0];
-    self.launchButton.layer.cornerRadius = 10;
-    self.launchButton.hidden = YES;
-    [self.launchButton addTarget:self action:@selector(launchGameNow) forControlEvents:UIControlEventTouchUpInside];
-
-    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[self.crashCopyButton, self.retryButton, self.launchButton]];
-    buttons.axis = UILayoutConstraintAxisHorizontal;
-    buttons.spacing = 8;
-    buttons.distribution = UIStackViewDistributionFillEqually;
-
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[
-        self.titleLabel, self.subtitleLabel, self.apiField,
-        self.progressView, self.percentLabel, self.statusLabel,
-        self.crashLogView, buttons
-    ]];
-    stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 8;
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [card addSubview:stack];
-
-    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
-    [NSLayoutConstraint activateConstraints:@[
-        [card.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
-        [card.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
-        [card.widthAnchor constraintLessThanOrEqualToConstant:520],
-        [card.widthAnchor constraintEqualToAnchor:safe.widthAnchor multiplier:0.90],
-        [stack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:18],
-        [stack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-18],
-        [stack.topAnchor constraintEqualToAnchor:card.topAnchor constant:16],
-        [stack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-16],
-        [self.apiField.heightAnchor constraintEqualToConstant:34],
-        [self.crashLogView.heightAnchor constraintEqualToConstant:115],
-        [buttons.heightAnchor constraintEqualToConstant:38]
-    ]];
-}
-
-- (void)handleCopyCrashLog {
-    if (self.crashLogView.text.length > 0) {
-        UIPasteboard.generalPasteboard.string = self.crashLogView.text;
-        self.statusLabel.text = @"Crash log copied to clipboard! Paste it to debug.";
-    }
-}
-
-- (void)viewDidAppear:(BOOL)animated {
-    [super viewDidAppear:animated];
-    if (self.startedInitialCheck) return;
-    self.startedInitialCheck = YES;
-
-    NSURL *crashURL = RLCrashLogURL();
-    NSString *prevCrash = [NSString stringWithContentsOfURL:crashURL encoding:NSUTF8StringEncoding error:nil];
-    if (prevCrash.length > 0) {
-        self.crashLogView.text = prevCrash;
-        self.crashLogView.hidden = NO;
-        self.crashCopyButton.hidden = NO;
-        self.retryButton.hidden = NO;
-        self.launchButton.hidden = ![ZonaAppleDataSync isGameDataReady];
-        self.progressView.progress = [ZonaAppleDataSync isGameDataReady] ? 1.0f : 0.0f;
-        self.percentLabel.text = [ZonaAppleDataSync isGameDataReady] ? @"100%" : @"0%";
-        self.statusLabel.text = @"Previous boot crashed — screenshot/copy log below, or tap Launch Game to retry.";
-        return;
-    }
-
-    [self runStartupCheck];
-}
-
-- (BOOL)textFieldShouldReturn:(UITextField *)textField {
-    [textField resignFirstResponder];
-    return YES;
-}
-
-- (NSURL *)resolvedAPIURL {
-    NSString *trimmed = [self.apiField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (trimmed.length > 0) {
-        [NSUserDefaults.standardUserDefaults setObject:trimmed forKey:RLCustomAPIURLKey];
-        [NSUserDefaults.standardUserDefaults synchronize];
-    }
-    NSString *target = trimmed.length > 0 ? trimmed : RLAPIBase();
-    return [NSURL URLWithString:target];
-}
-
-- (void)runStartupCheck {
-    NSURL *apiURL = [self resolvedAPIURL];
-    if (!apiURL) {
-        self.statusLabel.text = @"Invalid API URL. Enter your server address (e.g. http://192.168.100.210:3332).";
-        self.retryButton.hidden = NO;
-        self.launchButton.hidden = ![ZonaAppleDataSync isGameDataReady];
-        return;
-    }
-
-    self.retryButton.hidden = YES;
-    self.launchButton.hidden = YES;
-    self.statusLabel.text = @"Checking for game data updates...";
-
-    __weak RLPrebootUpdaterController *weakSelf = self;
-    [self.dataSync checkUpdateAvailableFromAPI:apiURL completion:^(BOOL needsUpdate, NSString * _Nullable remoteRevision, NSString *summary) {
-        RLPrebootUpdaterController *strongSelf = weakSelf;
-        if (!strongSelf) return;
-        strongSelf.statusLabel.text = summary;
-        if (!needsUpdate && [ZonaAppleDataSync isGameDataReady]) {
-            strongSelf.progressView.progress = 1.0f;
-            strongSelf.percentLabel.text = @"100%";
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                [strongSelf launchGameNow];
-            });
-            return;
-        }
-        [strongSelf startSync];
-    }];
-}
-
-- (void)startSync {
-    [self.apiField resignFirstResponder];
-    NSURL *apiURL = [self resolvedAPIURL];
-    if (!apiURL) {
-        self.statusLabel.text = @"Invalid API URL.";
-        self.retryButton.hidden = NO;
-        return;
-    }
-
-    self.retryButton.hidden = YES;
-    self.launchButton.hidden = YES;
-    self.apiField.enabled = NO;
-    UIApplication.sharedApplication.idleTimerDisabled = YES;
-
-    __weak RLPrebootUpdaterController *weakSelf = self;
-    [self.dataSync syncFromAPI:apiURL progress:^(double progress, NSString *message) {
-        RLPrebootUpdaterController *strongSelf = weakSelf;
-        if (!strongSelf) return;
-        strongSelf.progressView.progress = (float)progress;
-        strongSelf.percentLabel.text = [NSString stringWithFormat:@"%d%%", (int)(progress * 100.0 + 0.5)];
-        strongSelf.statusLabel.text = message;
-    } completion:^(BOOL success, NSString *message) {
-        RLPrebootUpdaterController *strongSelf = weakSelf;
-        if (!strongSelf) return;
-        UIApplication.sharedApplication.idleTimerDisabled = NO;
-        strongSelf.apiField.enabled = YES;
-        strongSelf.statusLabel.text = message;
-        if (success && [ZonaAppleDataSync isGameDataReady]) {
-            strongSelf.progressView.progress = 1.0f;
-            strongSelf.percentLabel.text = @"100%";
-            strongSelf.statusLabel.text = @"Game data ready! Launching Real Life Roleplay...";
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                [strongSelf launchGameNow];
-            });
-        } else {
-            strongSelf.retryButton.hidden = NO;
-            strongSelf.launchButton.hidden = ![ZonaAppleDataSync isGameDataReady];
-        }
-    }];
-}
-
-- (void)launchGameNow {
-    UIApplication.sharedApplication.idleTimerDisabled = NO;
-    [[NSFileManager defaultManager] removeItemAtURL:RLCrashLogURL() error:nil];
-    if (self.onReadyToBootGame) {
-        void (^cb)(void) = self.onReadyToBootGame;
-        self.onReadyToBootGame = nil;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            cb();
-        });
-    }
-}
-
-@end
+#pragma mark - Pre-Boot Launcher Gate
 
 @interface RLPrebootGate : NSObject <UIApplicationDelegate>
 @property(nonatomic, strong) UIWindow *window;
@@ -1730,7 +1947,7 @@ static void RLInstallCrashHandlers(void) {
 @property(nonatomic, copy) NSDictionary *capturedLaunchOptions;
 @property(nonatomic, assign) BOOL gameBooted;
 + (instancetype)shared;
-- (void)bootRealGame;
+- (void)bootRealGameWithHost:(NSString *)host port:(NSInteger)port nickname:(NSString *)nick password:(NSString *)password;
 @end
 
 @implementation RLPrebootGate
@@ -1750,22 +1967,25 @@ static void RLInstallCrashHandlers(void) {
     self.capturedApp = application;
     self.capturedLaunchOptions = launchOptions;
 
-    RLPrebootUpdaterController *vc = [RLPrebootUpdaterController new];
+    RLLauncherViewController *vc = [RLLauncherViewController new];
+    vc.crashLogURL = RLCrashLogURL();
     __weak RLPrebootGate *weakSelf = self;
-    vc.onReadyToBootGame = ^{
-        [weakSelf bootRealGame];
+    vc.onPlayRequested = ^(NSString *host, NSInteger port, NSString *nickname, NSString *password) {
+        [weakSelf bootRealGameWithHost:host port:port nickname:nickname password:password];
     };
 
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-    self.window.backgroundColor = [UIColor colorWithRed:0.04 green:0.06 blue:0.10 alpha:1.0];
+    self.window.backgroundColor = [UIColor colorWithRed:0.03 green:0.06 blue:0.12 alpha:1.0];
     self.window.rootViewController = vc;
     [self.window makeKeyAndVisible];
     return YES;
 }
 
-- (void)bootRealGame {
+- (void)bootRealGameWithHost:(NSString *)host port:(NSInteger)port nickname:(NSString *)nick password:(NSString *)password {
     if (self.gameBooted) return;
     self.gameBooted = YES;
+
+    [[ZonaAppleRuntimeUI shared] prepareAutoConnectHost:host port:port nickname:nick password:password];
 
     RLInstallCrashHandlers();
     gRLBootStage = "bypassRockstarMobile";
@@ -1773,8 +1993,6 @@ static void RLInstallCrashHandlers(void) {
     gRLBootStage = "installLimitAdjuster";
     zonaapple::GTAIOSMappedEngine::shared().installModelLimitAdjusterHooks();
     gRLBootStage = "activateRedirect";
-
-    // Activate GTA/SA-MP filesystem redirection only now that UIKit & downloaded data are ready.
     [ZonaApplePathRedirect activateRedirect];
 
     id<UIApplicationDelegate> delegate = self.realDelegate;
@@ -1809,10 +2027,9 @@ static void RLInstallCrashHandlers(void) {
         [initialVC loadViewIfNeeded];
     }
 
-    // Switch keyWindow to gameWindow and hide the preboot window BEFORE calling
-    // GTA's didFinishLaunching so IOSViewController's EAGLView/IBOutlets are live.
-    // Defer releasing oldWindow to the next runloop tick so UIKit's UpdateCycle
-    // never touches a deallocated window mid-pass.
+    // Mount striped loading overlay on gameWindow BEFORE switching keyWindow so there is ZERO black flash!
+    [[ZonaAppleRuntimeUI shared] attachBootLoadingOverlayToWindow:gameWindow];
+
     gRLBootStage = "makeGameWindowKey";
     UIWindow *oldWindow = self.window;
     self.window = nil;
@@ -1837,6 +2054,7 @@ static void RLInstallCrashHandlers(void) {
         if (delegateWin && delegateWin != gameWindow) {
             self.gameWindow = delegateWin;
             [delegateWin makeKeyAndVisible];
+            [[ZonaAppleRuntimeUI shared] attachBootLoadingOverlayToWindow:delegateWin];
         }
     }
 
@@ -1845,9 +2063,7 @@ static void RLInstallCrashHandlers(void) {
         [delegate applicationDidBecomeActive:app];
     }
 
-    // IMPORTANT: Do NOT nil out self.realDelegate! UIApplication.delegate is weak/assign,
-    // so RLPrebootGate MUST retain IOSAppDelegate for the lifetime of the app (just as
-    // UIApplicationMain does), otherwise UIKitCore UpdateCycle crashes with SIGSEGV!
+    // Keep self.realDelegate retained for the lifetime of the app (prevents UIKitCore SIGSEGV).
     self.capturedLaunchOptions = nil;
 
     gRLBootStage = "installRuntimeUI";
@@ -1869,7 +2085,7 @@ static void RLHookedSetDelegate(id self, SEL _cmd, id<UIApplicationDelegate> del
     }
 }
 
-static BOOL RLNeedsPrebootUpdaterGate(void) {
+static BOOL RLNeedsPrebootLauncherGate(void) {
     NSDictionary *info = NSBundle.mainBundle.infoDictionary ?: @{};
     NSString *sb = info[@"ZAOriginalMainStoryboard"];
     if ([sb isKindOfClass:NSString.class] && sb.length > 0) return YES;
@@ -1877,7 +2093,7 @@ static BOOL RLNeedsPrebootUpdaterGate(void) {
 }
 
 extern "C" __attribute__((visibility("default"))) const char *zonaapple_runtime_build(void) {
-    return "Real Life Roleplay GTA-host runtime 1.0.0 / SA-MP 0.3.7-R4 + Flutter + W^X Hooks";
+    return "Real Life Roleplay iOS Launcher 2.0 / SA-MP 0.3.7 + W^X Hooks";
 }
 
 extern "C" __attribute__((visibility("default"))) int zonaapple_runtime_gameplay_ready(void) {
@@ -1886,7 +2102,7 @@ extern "C" __attribute__((visibility("default"))) int zonaapple_runtime_gameplay
 
 __attribute__((constructor)) static void ZonaAppleInjectedBootstrap(void) {
     @autoreleasepool {
-        if (RLNeedsPrebootUpdaterGate()) {
+        if (RLNeedsPrebootLauncherGate()) {
             Method m = class_getInstanceMethod(UIApplication.class, @selector(setDelegate:));
             if (m) {
                 gOrigSetDelegate = (RLSetDelegateIMP)method_getImplementation(m);

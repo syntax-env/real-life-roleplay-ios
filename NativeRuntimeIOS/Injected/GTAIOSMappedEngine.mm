@@ -531,6 +531,131 @@ int32_t GTAIOSMappedEngine::getVehicleHandle(void* vehicle) const {
     return (idx << 8) | static_cast<int32_t>(flags[idx]);
 }
 
+void* GTAIOSMappedEngine::getVehicleByHandle(int32_t handle) const {
+    if (handle <= 0) return nullptr;
+    const uintptr_t base = imageBase();
+    if (!base) return nullptr;
+    const void* pool = *reinterpret_cast<void* const*>(base + kVehiclePoolPtrRVA);
+    if (!pool) return nullptr;
+    uint8_t* objs = *reinterpret_cast<uint8_t* const*>(bytes(pool) + 0x00);
+    const uint8_t* flags = *reinterpret_cast<const uint8_t* const*>(bytes(pool) + 0x08);
+    const int32_t size = *reinterpret_cast<const int32_t*>(bytes(pool) + 0x10);
+    if (!objs || !flags || size <= 0) return nullptr;
+    const int32_t idx = handle >> 8;
+    const uint8_t expectedFlag = static_cast<uint8_t>(handle & 0xFF);
+    if (idx < 0 || idx >= size) return nullptr;
+    if ((flags[idx] & 0x80) != 0 || flags[idx] != expectedFlag) return nullptr;
+    return objs + static_cast<size_t>(idx) * kVehiclePoolStride;
+}
+
+float GTAIOSMappedEngine::getVehicleHealthByHandle(int32_t vehHandle) const {
+    void* veh = getVehicleByHandle(vehHandle);
+    if (!veh) return 1000.0f;
+    const float hp = readFloat(veh, kVehicleHealthOffset);
+    return std::isfinite(hp) ? hp : 1000.0f;
+}
+
+float GTAIOSMappedEngine::getVehicleSpeedMetersPerSec(int32_t vehHandle) const {
+    if (!isWorldRunning() || !vehHandle) return 0.0f;
+    int32_t rawSpeed = 0;
+    runScriptCommand(0x02E3, "iv", vehHandle, &rawSpeed);
+    float speed = 0.0f;
+    std::memcpy(&speed, &rawSpeed, sizeof(float));
+    return std::isfinite(speed) && speed >= 0.0f && speed < 300.0f ? speed : 0.0f;
+}
+
+bool GTAIOSMappedEngine::setVehicleParams(int32_t vehHandle, int engine, int lights, int doorsLocked) const {
+    if (!isWorldRunning() || !vehHandle) return false;
+    if (engine >= 0) runScriptCommand(0x0918, "ii", vehHandle, engine ? 1 : 0);
+    if (lights >= 0) runScriptCommand(0x067F, "ii", vehHandle, lights ? 2 : 1);
+    if (doorsLocked >= 0) runScriptCommand(0x020A, "ii", vehHandle, doorsLocked ? 2 : 1);
+    return true;
+}
+
+int GTAIOSMappedEngine::getLocalPlayerHealth() const {
+    if (!isWorldRunning()) return 100;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return 100;
+    int32_t hp = 100;
+    runScriptCommand(0x0226, "iv", actor, &hp);
+    return std::max(0, std::min(255, static_cast<int>(hp)));
+}
+
+int GTAIOSMappedEngine::getLocalPlayerArmour() const {
+    if (!isWorldRunning()) return 0;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return 0;
+    int32_t ar = 0;
+    runScriptCommand(0x04DD, "iv", actor, &ar);
+    return std::max(0, std::min(255, static_cast<int>(ar)));
+}
+
+int GTAIOSMappedEngine::getLocalPlayerWeapon() const {
+    if (!isWorldRunning()) return 0;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return 0;
+    int32_t weap = 0;
+    runScriptCommand(0x0470, "iv", actor, &weap);
+    return (weap >= 0 && weap <= 46) ? static_cast<int>(weap) : 0;
+}
+
+bool GTAIOSMappedEngine::isLocalPlayerDead() const {
+    if (!isWorldRunning()) return false;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return false;
+    return runScriptCommand(0x0118, "i", actor) != 0;
+}
+
+bool GTAIOSMappedEngine::isLocalPlayerInAnyVehicle() const {
+    if (!isWorldRunning()) return false;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return false;
+    return runScriptCommand(0x00DF, "i", actor) != 0;
+}
+
+int32_t GTAIOSMappedEngine::getLocalPlayerVehicleHandle() const {
+    if (!isWorldRunning()) return 0;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return 0;
+    if (runScriptCommand(0x00DF, "i", actor) == 0) return 0;
+    int32_t vehHandle = 0;
+    runScriptCommand(0x03C0, "iv", actor, &vehHandle);
+    return vehHandle;
+}
+
+bool GTAIOSMappedEngine::isLocalPlayerDriverOfVehicle(int32_t vehHandle) const {
+    if (!isWorldRunning() || !vehHandle) return false;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return false;
+    int32_t driver = 0;
+    runScriptCommand(0x046C, "iv", vehHandle, &driver);
+    return driver != 0 && driver == actor;
+}
+
+bool GTAIOSMappedEngine::taskEnterVehicleAsDriver(int32_t vehHandle) const {
+    if (!isWorldRunning() || !vehHandle) return false;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return false;
+    runScriptCommand(0x05CB, "iii", actor, vehHandle, 5000);
+    return true;
+}
+
+bool GTAIOSMappedEngine::taskEnterVehicleAsPassenger(int32_t vehHandle, int seat) const {
+    if (!isWorldRunning() || !vehHandle) return false;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return false;
+    runScriptCommand(0x05CA, "iiii", actor, vehHandle, 5000, seat >= 0 ? seat : 0);
+    return true;
+}
+
+bool GTAIOSMappedEngine::taskLeaveVehicle(int32_t vehHandle) const {
+    if (!isWorldRunning() || !vehHandle) return false;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return false;
+    runScriptCommand(0x05CD, "ii", actor, vehHandle);
+    return true;
+}
+
 void* GTAIOSMappedEngine::createWorldObject(int modelId, const GTAVec3& position, float headingRadians) const {
     const auto st = validate();
     if (!st.objectCoreReady || modelId <= 0 || modelId >= 20000 || !std::isfinite(headingRadians)) return nullptr;

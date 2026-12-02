@@ -29,14 +29,9 @@ on:
         default: "http://192.168.100.210:3332"
         type: string
       slim_ipa:
-        description: "Build slim ~15MB IPA (auto-downloads game data from API on launch)"
+        description: "Build slim IPA (auto-downloads game data from API on launch)"
         required: false
         default: true
-        type: boolean
-      enable_flutter_ui:
-        description: "EXPERIMENTAL: Replace Rockstar's Flutter.framework/App.framework (leave OFF for GTA iOS 2.2.21 because RockstarMobile.framework requires Rockstar's Flutter 3.22)"
-        required: false
-        default: false
         type: boolean
       enable_static_hooks:
         description: "Apply W^X-safe static ARM64 trampoline hooks (RLHK) for ESign"
@@ -112,29 +107,6 @@ jobs:
           echo "GTA_APP_PATH=$GTA_APP_PATH" >> "$GITHUB_ENV"
           df -h
 
-      - name: Set up Flutter (optional Flutter UI overlay)
-        if: ${{ inputs.enable_flutter_ui != false }}
-        uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-
-      - name: Build Real Life Flutter iOS frameworks
-        if: ${{ inputs.enable_flutter_ui != false }}
-        working-directory: FlutterUI
-        run: |
-          set -euxo pipefail
-          flutter pub get
-          flutter analyze --no-fatal-infos
-          flutter test
-          mkdir -p "$RUNNER_TEMP/flutter-frameworks/Release"
-          if flutter build ios-framework --help 2>&1 | grep -q -- "--no-codesign"; then
-            flutter build ios-framework --release --no-debug --no-profile --no-codesign --output="$RUNNER_TEMP/flutter-frameworks"
-          else
-            flutter build ios --release --no-codesign
-            cp -a build/ios/iphoneos/Runner.app/Frameworks/*.framework "$RUNNER_TEMP/flutter-frameworks/Release/"
-          fi
-          ls -lh "$RUNNER_TEMP/flutter-frameworks/Release"
-
       - name: Compile runtime and build GTA-host IPA
         env:
           SIGNING_IDENTITY: "-"
@@ -142,14 +114,13 @@ jobs:
           BUNDLE_ID: com.reallife.game
           APP_NAME: Real Life Roleplay
           IPA_NAME: RealLifeRoleplay.ipa
-          VERSION_NAME: "1.0.0"
-          VERSION_CODE: "12"
+          VERSION_NAME: "2.0.0"
+          VERSION_CODE: "20"
           SERVER_HOST: ${{ inputs.server_host || '192.168.100.210' }}
           SERVER_PORT: ${{ inputs.server_port || '7777' }}
           API_BASE_URL: ${{ inputs.api_base_url || 'http://192.168.100.210:3332' }}
           SLIM_IPA: ${{ inputs.slim_ipa && '1' || '0' }}
           ENABLE_STATIC_HOOKS: ${{ inputs.enable_static_hooks != false && '1' || '0' }}
-          FLUTTER_FRAMEWORKS_DIR: ${{ inputs.enable_flutter_ui != false && format('{0}/flutter-frameworks/Release', runner.temp) || '' }}
         run: |
           set -euxo pipefail
           chmod +x Scripts/build_gta_host_ipa.sh
@@ -166,7 +137,6 @@ jobs:
           API_BASE_URL="$API_BASE_URL" \
           SLIM_IPA="$SLIM_IPA" \
           ENABLE_STATIC_HOOKS="$ENABLE_STATIC_HOOKS" \
-          FLUTTER_FRAMEWORKS_DIR="$FLUTTER_FRAMEWORKS_DIR" \
           ./Scripts/build_gta_host_ipa.sh
 
       - name: Verify output
@@ -177,7 +147,7 @@ jobs:
           ls -lh "$RUNNER_TEMP/reallife-gta-host/RealLifeRoleplay.ipa" \
                  "$RUNNER_TEMP/reallife-gta-host/RealLifeRoleplay.ipa.sha256"
           cat "$RUNNER_TEMP/reallife-gta-host/RealLifeRoleplay.ipa.sha256"
-          unzip -l "$RUNNER_TEMP/reallife-gta-host/RealLifeRoleplay.ipa" | grep -E 'Payload/RealLifeRoleplay.app/(gtasa|Frameworks/libZonaAppleRuntime.dylib|ZonaAppleRuntime.json)' || true
+          unzip -l "$RUNNER_TEMP/reallife-gta-host/RealLifeRoleplay.ipa" | grep -E 'Payload/RealLifeRoleplay.app/(gtasa|Frameworks/libZonaAppleRuntime.dylib|ZonaAppleRuntime.json|RLAssets/Launcher/background_main.jpg)' || true
           df -h
 
       - name: Upload GTA-host IPA artifact

@@ -790,11 +790,15 @@ struct OmpSessionState {
                     _s.joinAttempts++;
                     if (_s.joinAttempts > kMaxJoinAttempts) {
                         _s.running = false;
-                        NSString *diag = [NSString stringWithFormat:
-                            @"Aurora CEF: no response from %s:%u (pid=%d, state=%d, tx=%u, rx=%u, err=%d/%d).",
-                            _s.remoteHost.c_str(), _s.cefPort, _s.playerId, _s.state,
-                            _s.udpSentCount, _s.udpRecvCount, _s.lastSendErrno, _s.lastRecvErrno];
-                        [self emitStatus:diag];
+                        // Standard SA-MP 0.3.7 servers do not run Aurora CEF on gamePort+2;
+                        // only report an error if we received a partial handshake reply.
+                        if (_s.udpRecvCount > 0) {
+                            NSString *diag = [NSString stringWithFormat:
+                                @"Aurora CEF: handshake stalled with %s:%u (pid=%d, state=%d, tx=%u, rx=%u, err=%d/%d).",
+                                _s.remoteHost.c_str(), _s.cefPort, _s.playerId, _s.state,
+                                _s.udpSentCount, _s.udpRecvCount, _s.lastSendErrno, _s.lastRecvErrno];
+                            [self emitStatus:diag];
+                        }
                         return;
                     }
                     auto req = encodeRequestJoin(_s.playerId);

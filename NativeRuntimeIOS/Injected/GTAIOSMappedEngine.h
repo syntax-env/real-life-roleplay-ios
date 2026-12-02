@@ -63,6 +63,22 @@ public:
     bool setVehicleHealth(void* vehicle, float health) const;
     bool setVehicleColors(void* vehicle, int color1, int color2) const;
     int32_t getVehicleHandle(void* vehicle) const;
+    void* getVehicleByHandle(int32_t handle) const;
+    float getVehicleHealthByHandle(int32_t vehHandle) const;
+    float getVehicleSpeedMetersPerSec(int32_t vehHandle) const;
+    bool setVehicleParams(int32_t vehHandle, int engine, int lights, int doorsLocked) const;
+
+    // Live local player & vehicle state queries (via CRunningScript opcodes).
+    int getLocalPlayerHealth() const;
+    int getLocalPlayerArmour() const;
+    int getLocalPlayerWeapon() const;
+    bool isLocalPlayerDead() const;
+    bool isLocalPlayerInAnyVehicle() const;
+    int32_t getLocalPlayerVehicleHandle() const;
+    bool isLocalPlayerDriverOfVehicle(int32_t vehHandle) const;
+    bool taskEnterVehicleAsDriver(int32_t vehHandle) const;
+    bool taskEnterVehicleAsPassenger(int32_t vehHandle, int seat) const;
+    bool taskLeaveVehicle(int32_t vehHandle) const;
 
     void* createWorldObject(int modelId, const GTAVec3& position, float headingRadians) const;
     bool destroyWorldObject(void* object) const;
