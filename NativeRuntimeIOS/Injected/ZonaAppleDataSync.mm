@@ -1,6 +1,7 @@
 #import "ZonaAppleDataSync.h"
 #import "ZonaApplePathRedirect.h"
 #import <CommonCrypto/CommonDigest.h>
+#include <stdlib.h>
 
 static NSString *ZAFormatMB(unsigned long long bytes) {
     return [NSString stringWithFormat:@"%.1f MB", (double)bytes / (1024.0 * 1024.0)];
@@ -8,6 +9,8 @@ static NSString *ZAFormatMB(unsigned long long bytes) {
 
 @interface ZonaAppleDataSync () <NSURLSessionDownloadDelegate>
 @property(nonatomic, strong) NSURLSession *downloadSession;
+@property(nonatomic, strong) NSOperationQueue *downloadQueue;
+@property(nonatomic, strong) NSURLSessionDownloadTask *activeTask;
 @property(nonatomic, copy) ZADataProgress activeProgress;
 @property(nonatomic, copy) ZADataCompletion activeCompletion;
 @property(nonatomic, strong) NSArray<NSDictionary *> *pendingFiles;
@@ -92,8 +95,10 @@ static NSString *ZAFormatMB(unsigned long long bytes) {
 
 - (void)cancelSync {
     self.cancelled = YES;
+    self.activeTask = nil;
     [self.downloadSession invalidateAndCancel];
     self.downloadSession = nil;
+    self.downloadQueue = nil;
 }
 
 - (void)syncFromAPI:(NSURL *)apiBaseURL progress:(ZADataProgress)progress completion:(ZADataCompletion)completion {
@@ -119,9 +124,9 @@ static NSString *ZAFormatMB(unsigned long long bytes) {
     [request setValue:@"application/json" forHTTPHeaderField:@"Accept"];
 
     NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-    cfg.waitsForConnectivity = YES;
-    cfg.timeoutIntervalForRequest = 60.0;
-    cfg.timeoutIntervalForResource = 180.0;
+    cfg.waitsForConnectivity = NO;
+    cfg.timeoutIntervalForRequest = 15.0;
+    cfg.timeoutIntervalForResource = 30.0;
     NSURLSession *manifestSession = [NSURLSession sessionWithConfiguration:cfg];
 
     NSURLSessionDataTask *task = [manifestSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
@@ -196,33 +201,41 @@ static NSString *ZAFormatMB(unsigned long long bytes) {
             [self finishSyncOK:NO message:@"Sync cancelled."];
             return;
         }
-        NSDictionary *entry = [files[i] isKindOfClass:NSDictionary.class] ? files[i] : @{};
-        NSString *relative = [entry[@"path"] isKindOfClass:NSString.class] ? entry[@"path"] : @"";
-        NSString *remoteText = [entry[@"url"] isKindOfClass:NSString.class] ? entry[@"url"] : @"";
-        unsigned long long expectedSize = [entry[@"size"] isKindOfClass:NSNumber.class] ? [entry[@"size"] unsignedLongLongValue] : 0;
-        NSString *expectedSHA = [entry[@"sha256"] isKindOfClass:NSString.class] ? [entry[@"sha256"] lowercaseString] : @"";
+        BOOL abortSync = NO;
+        NSString *abortMessage = nil;
+        @autoreleasepool {
+            NSDictionary *entry = [files[i] isKindOfClass:NSDictionary.class] ? files[i] : @{};
+            NSString *relative = [entry[@"path"] isKindOfClass:NSString.class] ? entry[@"path"] : @"";
+            NSString *remoteText = [entry[@"url"] isKindOfClass:NSString.class] ? entry[@"url"] : @"";
+            unsigned long long expectedSize = [entry[@"size"] isKindOfClass:NSNumber.class] ? [entry[@"size"] unsignedLongLongValue] : 0;
+            NSString *expectedSHA = [entry[@"sha256"] isKindOfClass:NSString.class] ? [entry[@"sha256"] lowercaseString] : @"";
 
-        if (![self isSafeRelativePath:relative] || remoteText.length == 0) {
-            [self finishSyncOK:NO message:[NSString stringWithFormat:@"Invalid/unsafe manifest entry: %@", relative]];
+            if (![self isSafeRelativePath:relative] || remoteText.length == 0) {
+                abortSync = YES;
+                abortMessage = [NSString stringWithFormat:@"Invalid/unsafe manifest entry: %@", relative];
+            } else {
+                NSURL *remote = [NSURL URLWithString:remoteText];
+                NSString *scheme = remote.scheme.lowercaseString;
+                if (!remote || (![scheme isEqualToString:@"https"] && ![scheme isEqualToString:@"http"])) {
+                    abortSync = YES;
+                    abortMessage = [NSString stringWithFormat:@"Unsupported URL scheme in manifest: %@", remoteText];
+                } else {
+                    if (i % 15 == 0 || i + 1 == totalCount) {
+                        double checkPct = 0.05 * ((double)(i + 1) / (double)MAX((NSUInteger)1, totalCount));
+                        [self emitProgress:checkPct message:[NSString stringWithFormat:@"Checking files (%lu/%lu)...", (unsigned long)(i + 1), (unsigned long)totalCount]];
+                    }
+
+                    NSURL *destination = [root URLByAppendingPathComponent:relative];
+                    if (![self localFile:destination matchesSize:expectedSize sha256:expectedSHA]) {
+                        [pending addObject:entry];
+                        pendingBytes += MAX((unsigned long long)1, expectedSize);
+                    }
+                }
+            }
+        }
+        if (abortSync) {
+            [self finishSyncOK:NO message:abortMessage ?: @"Invalid manifest entry."];
             return;
-        }
-
-        NSURL *remote = [NSURL URLWithString:remoteText];
-        NSString *scheme = remote.scheme.lowercaseString;
-        if (!remote || (![scheme isEqualToString:@"https"] && ![scheme isEqualToString:@"http"])) {
-            [self finishSyncOK:NO message:[NSString stringWithFormat:@"Unsupported URL scheme in manifest: %@", remoteText]];
-            return;
-        }
-
-        if (i % 15 == 0 || i + 1 == totalCount) {
-            double checkPct = 0.05 * ((double)(i + 1) / (double)MAX((NSUInteger)1, totalCount));
-            [self emitProgress:checkPct message:[NSString stringWithFormat:@"Checking files (%lu/%lu)...", (unsigned long)(i + 1), (unsigned long)totalCount]];
-        }
-
-        NSURL *destination = [root URLByAppendingPathComponent:relative];
-        if (![self localFile:destination matchesSize:expectedSize sha256:expectedSHA]) {
-            [pending addObject:entry];
-            pendingBytes += MAX((unsigned long long)1, expectedSize);
         }
     }
 
@@ -240,19 +253,28 @@ static NSString *ZAFormatMB(unsigned long long bytes) {
         return;
     }
 
-    NSURLSessionConfiguration *config = [NSURLSessionConfiguration defaultSessionConfiguration];
-    config.timeoutIntervalForRequest = 120.0;
-    config.timeoutIntervalForResource = 3600.0;
+    NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    config.URLCache = nil;
+    config.timeoutIntervalForRequest = 30.0;
+    config.timeoutIntervalForResource = 600.0;
     config.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
-    config.waitsForConnectivity = YES;
-    self.downloadSession = [NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:nil];
+    config.waitsForConnectivity = NO;
 
-    [self startNextDownload];
+    NSOperationQueue *queue = [NSOperationQueue new];
+    queue.name = @"com.reallife.datasync.download";
+    queue.maxConcurrentOperationCount = 1;
+    queue.qualityOfService = NSQualityOfServiceUserInitiated;
+    self.downloadQueue = queue;
+    self.downloadSession = [NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:queue];
+
+    [queue addOperationWithBlock:^{
+        [self startNextDownload];
+    }];
 }
 
 - (void)startNextDownload {
-    if (self.cancelled) {
-        [self finishSyncOK:NO message:@"Sync cancelled."];
+    if (self.cancelled || self.finished) {
+        if (self.cancelled) [self finishSyncOK:NO message:@"Sync cancelled."];
         return;
     }
     if (self.pendingIndex >= self.pendingFiles.count) {
@@ -271,6 +293,12 @@ static NSString *ZAFormatMB(unsigned long long bytes) {
     self.currentFileExpectedBytes = expectedSize;
     self.currentExpectedSHA = expectedSHA;
 
+    NSURL *remote = [NSURL URLWithString:remoteText];
+    if (!remote || !self.downloadSession) {
+        [self finishSyncOK:NO message:[NSString stringWithFormat:@"Invalid download URL for %@", relative]];
+        return;
+    }
+
     double overall = 0.05 + 0.95 * ((double)self.completedBytes / (double)self.totalBytesToDownload);
     NSString *msg = [NSString stringWithFormat:@"Downloading %@ (%lu/%lu) • %@ / %@",
                      relative.lastPathComponent,
@@ -280,24 +308,32 @@ static NSString *ZAFormatMB(unsigned long long bytes) {
                      ZAFormatMB(self.totalBytesToDownload)];
     [self emitProgress:overall message:msg];
 
-    NSURL *remote = [NSURL URLWithString:remoteText];
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:remote cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:120.0];
     NSURLSessionDownloadTask *task = [self.downloadSession downloadTaskWithRequest:request];
+    self.activeTask = task;
     [task resume];
 }
 
 - (void)retryOrFailWithMessage:(NSString *)message {
-    if (self.cancelled) {
-        [self finishSyncOK:NO message:@"Sync cancelled."];
+    if (self.cancelled || self.finished) {
+        if (self.cancelled) [self finishSyncOK:NO message:@"Sync cancelled."];
         return;
     }
+    self.activeTask = nil;
     if (self.currentAttempt < 3) {
         self.currentAttempt += 1;
-        NSString *retryMsg = [NSString stringWithFormat:@"Retrying %@ (%lu/3)...", self.currentRelativePath.lastPathComponent, (unsigned long)self.currentAttempt];
+        NSString *retryMsg = [NSString stringWithFormat:@"Retrying %@ (%lu/3)...", self.currentRelativePath.lastPathComponent ?: @"file", (unsigned long)self.currentAttempt];
         double overall = 0.05 + 0.95 * ((double)self.completedBytes / (double)self.totalBytesToDownload);
         [self emitProgress:overall message:retryMsg];
+        NSOperationQueue *queue = self.downloadQueue;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            [self startNextDownload];
+            if (queue) {
+                [queue addOperationWithBlock:^{
+                    [self startNextDownload];
+                }];
+            } else {
+                [self startNextDownload];
+            }
         });
         return;
     }
@@ -311,7 +347,7 @@ static NSString *ZAFormatMB(unsigned long long bytes) {
       didWriteData:(int64_t)bytesWritten
  totalBytesWritten:(int64_t)totalBytesWritten
 totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
-    if (self.cancelled) return;
+    if (self.cancelled || self.finished || downloadTask != self.activeTask) return;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if (now - self.lastProgressEmit < 0.12 && totalBytesWritten < totalBytesExpectedToWrite) return;
     self.lastProgressEmit = now;
@@ -320,7 +356,7 @@ totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
     unsigned long long totalNow = MIN(self.totalBytesToDownload, self.completedBytes + currentWritten);
     double overall = 0.05 + 0.95 * ((double)totalNow / (double)self.totalBytesToDownload);
     NSString *msg = [NSString stringWithFormat:@"Downloading %@ (%lu/%lu) • %@ / %@",
-                     self.currentRelativePath.lastPathComponent,
+                     self.currentRelativePath.lastPathComponent ?: @"file",
                      (unsigned long)(self.pendingIndex + 1),
                      (unsigned long)self.pendingFiles.count,
                      ZAFormatMB(totalNow),
@@ -331,49 +367,58 @@ totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
 - (void)URLSession:(NSURLSession *)session
       downloadTask:(NSURLSessionDownloadTask *)downloadTask
 didFinishDownloadingToURL:(NSURL *)location {
-    if (self.cancelled) return;
+    if (self.cancelled || self.finished || downloadTask != self.activeTask) return;
 
-    NSHTTPURLResponse *http = [downloadTask.response isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)downloadTask.response : nil;
-    if (http && (http.statusCode < 200 || http.statusCode >= 300)) {
-        [self retryOrFailWithMessage:[NSString stringWithFormat:@"HTTP %ld on %@", (long)http.statusCode, self.currentRelativePath]];
-        return;
-    }
+    @autoreleasepool {
+        NSHTTPURLResponse *http = [downloadTask.response isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)downloadTask.response : nil;
+        if (http && (http.statusCode < 200 || http.statusCode >= 300)) {
+            [self retryOrFailWithMessage:[NSString stringWithFormat:@"HTTP %ld on %@", (long)http.statusCode, self.currentRelativePath]];
+            return;
+        }
 
-    NSFileManager *fm = NSFileManager.defaultManager;
-    NSError *mkdirError = nil;
-    [fm createDirectoryAtURL:self.currentDestination.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&mkdirError];
-    if (mkdirError) {
-        [self finishSyncOK:NO message:mkdirError.localizedDescription];
-        return;
-    }
+        if (!location || !self.currentDestination) {
+            [self retryOrFailWithMessage:[NSString stringWithFormat:@"Missing temporary download file for %@", self.currentRelativePath]];
+            return;
+        }
 
-    NSURL *staging = [self.currentDestination.URLByDeletingLastPathComponent URLByAppendingPathComponent:[self.currentDestination.lastPathComponent stringByAppendingString:@".za-download"]];
-    [fm removeItemAtURL:staging error:nil];
-    NSError *moveError = nil;
-    [fm moveItemAtURL:location toURL:staging error:&moveError];
-    if (moveError || ![self localFile:staging matchesSize:self.currentFileExpectedBytes sha256:self.currentExpectedSHA]) {
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSURL *parentDir = self.currentDestination.URLByDeletingLastPathComponent;
+        NSError *mkdirError = nil;
+        [fm createDirectoryAtURL:parentDir withIntermediateDirectories:YES attributes:nil error:&mkdirError];
+        if (mkdirError) {
+            [self finishSyncOK:NO message:mkdirError.localizedDescription];
+            return;
+        }
+
+        NSURL *staging = [parentDir URLByAppendingPathComponent:[self.currentDestination.lastPathComponent stringByAppendingString:@".za-download"]];
         [fm removeItemAtURL:staging error:nil];
-        [self retryOrFailWithMessage:[NSString stringWithFormat:@"SHA-256/size verification failed on %@", self.currentRelativePath]];
-        return;
-    }
+        NSError *moveError = nil;
+        [fm moveItemAtURL:location toURL:staging error:&moveError];
+        if (moveError || ![self localFile:staging matchesSize:self.currentFileExpectedBytes sha256:self.currentExpectedSHA]) {
+            [fm removeItemAtURL:staging error:nil];
+            [self retryOrFailWithMessage:[NSString stringWithFormat:@"SHA-256/size verification failed on %@", self.currentRelativePath]];
+            return;
+        }
 
-    [fm removeItemAtURL:self.currentDestination error:nil];
-    NSError *commitError = nil;
-    [fm moveItemAtURL:staging toURL:self.currentDestination error:&commitError];
-    if (commitError) {
-        [fm removeItemAtURL:staging error:nil];
-        [self finishSyncOK:NO message:[NSString stringWithFormat:@"Failed installing %@: %@", self.currentRelativePath, commitError.localizedDescription]];
-        return;
-    }
+        [fm removeItemAtURL:self.currentDestination error:nil];
+        NSError *commitError = nil;
+        [fm moveItemAtURL:staging toURL:self.currentDestination error:&commitError];
+        if (commitError) {
+            [fm removeItemAtURL:staging error:nil];
+            [self finishSyncOK:NO message:[NSString stringWithFormat:@"Failed installing %@: %@", self.currentRelativePath, commitError.localizedDescription]];
+            return;
+        }
 
-    self.completedBytes += MAX((unsigned long long)1, self.currentFileExpectedBytes);
-    self.pendingIndex += 1;
-    self.currentAttempt = 1;
-    [self startNextDownload];
+        self.activeTask = nil;
+        self.completedBytes += MAX((unsigned long long)1, self.currentFileExpectedBytes);
+        self.pendingIndex += 1;
+        self.currentAttempt = 1;
+        [self startNextDownload];
+    }
 }
 
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
-    if (!error || self.cancelled || self.finished) return;
+    if (!error || self.cancelled || self.finished || task != self.activeTask) return;
     [self retryOrFailWithMessage:[NSString stringWithFormat:@"Failed downloading %@: %@", self.currentRelativePath, error.localizedDescription]];
 }
 
@@ -407,6 +452,7 @@ didFinishDownloadingToURL:(NSURL *)location {
 }
 
 - (BOOL)localFile:(NSURL *)url matchesSize:(unsigned long long)size sha256:(NSString *)sha {
+    if (!url.path.length) return NO;
     NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:url.path error:nil];
     if (!attrs) return NO;
     if (size > 0 && [attrs[NSFileSize] unsignedLongLongValue] != size) return NO;
@@ -415,15 +461,26 @@ didFinishDownloadingToURL:(NSURL *)location {
 }
 
 - (NSString *)sha256:(NSURL *)url {
+    if (!url) return @"";
     NSInputStream *stream = [NSInputStream inputStreamWithURL:url];
     if (!stream) return @"";
+
+    // Heap-allocate a 64 KB buffer: iOS background/NSURLSession threads only have a 512 KB stack,
+    // so a 1 MB stack array causes an instant EXC_BAD_ACCESS stack overflow on the first file.
+    const NSUInteger bufferSize = 64 * 1024;
+    uint8_t *buffer = (uint8_t *)malloc(bufferSize);
+    if (!buffer) return @"";
+
     [stream open];
     CC_SHA256_CTX ctx;
     CC_SHA256_Init(&ctx);
-    uint8_t buffer[1024 * 1024];
     NSInteger count = 0;
-    while ((count = [stream read:buffer maxLength:sizeof(buffer)]) > 0) CC_SHA256_Update(&ctx, buffer, (CC_LONG)count);
+    while ((count = [stream read:buffer maxLength:bufferSize]) > 0) {
+        CC_SHA256_Update(&ctx, buffer, (CC_LONG)count);
+    }
     [stream close];
+    free(buffer);
+
     if (count < 0) return @"";
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256_Final(digest, &ctx);
@@ -442,8 +499,10 @@ didFinishDownloadingToURL:(NSURL *)location {
 - (void)finishSyncOK:(BOOL)ok message:(NSString *)message {
     if (self.finished) return;
     self.finished = YES;
+    self.activeTask = nil;
     [self.downloadSession finishTasksAndInvalidate];
     self.downloadSession = nil;
+    self.downloadQueue = nil;
     ZADataCompletion block = self.activeCompletion;
     self.activeProgress = nil;
     self.activeCompletion = nil;
