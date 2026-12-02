@@ -3280,7 +3280,7 @@ void gen_auth_key(char buf[260], char* auth_in)
 	if(!auth_in) return;
 	sprintf(message, "%s", auth_in);
 
-	unsigned long out[5];
+	uint32_t out[5];
 	uint8_t *pb_out = (uint8_t*)&out;
 
 	SHA1(message, out);
