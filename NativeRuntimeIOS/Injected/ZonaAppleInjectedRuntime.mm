@@ -23,6 +23,7 @@
 
 static NSString * const RLNicknameKey = @"RealLifeRP.nickname";
 static NSString * const RLCustomAPIURLKey = @"RealLifeRP.apiBaseURL";
+static NSString * const RLCustomServerKey = @"RealLifeRP.serverAddr";
 static const NSUInteger kMaxChatLines = 80;
 
 static NSDictionary *RLConfig(void) {
@@ -152,6 +153,7 @@ static NSString *RLStripSampColors(NSString *text) {
 @property(nonatomic, strong) UIView *panel;
 @property(nonatomic, strong) UIButton *floatingButton;
 @property(nonatomic, strong) UIButton *chatToggleButton;
+@property(nonatomic, strong) UITextField *serverField;
 @property(nonatomic, strong) UITextField *nicknameField;
 @property(nonatomic, strong) UILabel *statusLabel;
 @property(nonatomic, strong) UIProgressView *progressView;
@@ -432,8 +434,12 @@ static NSString *RLStripSampColors(NSString *text) {
     [window addSubview:self.panel];
 
     UILabel *title = [self label:@"Real Life Roleplay • SA-MP" size:17 weight:UIFontWeightBold];
-    UILabel *server = [self label:[NSString stringWithFormat:@"%@:%ld • 0.3.7-R4", RLServerHost(), (long)RLServerPort()] size:12 weight:UIFontWeightMedium];
-    server.textColor = [UIColor colorWithWhite:0.8 alpha:1];
+    self.serverField = [self styledFieldWithPlaceholder:@"Server IP:Port (e.g. 192.168.100.210:7777)"];
+    self.serverField.keyboardType = UIKeyboardTypeURL;
+    NSString *savedServer = [NSUserDefaults.standardUserDefaults stringForKey:RLCustomServerKey];
+    self.serverField.text = savedServer.length > 0
+        ? savedServer
+        : [NSString stringWithFormat:@"%@:%ld", RLServerHost(), (long)RLServerPort()];
 
     self.nicknameField = [self styledFieldWithPlaceholder:@"Your nickname (e.g. John_Doe)"];
     self.nicknameField.text = [NSUserDefaults.standardUserDefaults stringForKey:RLNicknameKey] ?: @"";
@@ -453,7 +459,7 @@ static NSString *RLStripSampColors(NSString *text) {
     close.titleLabel.font = [UIFont systemFontOfSize:24 weight:UIFontWeightMedium];
     [close addTarget:self action:@selector(hidePanel) forControlEvents:UIControlEventTouchUpInside];
 
-    for (UIView *v in @[title, server, self.nicknameField, self.syncButton, self.connectButton, self.progressView, self.statusLabel, close]) {
+    for (UIView *v in @[title, self.serverField, self.nicknameField, self.syncButton, self.connectButton, self.progressView, self.statusLabel, close]) {
         v.translatesAutoresizingMaskIntoConstraints = NO;
         [self.panel addSubview:v];
     }
@@ -580,12 +586,13 @@ static NSString *RLStripSampColors(NSString *text) {
         [title.topAnchor constraintEqualToAnchor:self.panel.topAnchor constant:14],
         [close.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-12],
         [close.centerYAnchor constraintEqualToAnchor:title.centerYAnchor],
-        [server.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
-        [server.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-16],
-        [server.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:3],
+        [self.serverField.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
+        [self.serverField.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-16],
+        [self.serverField.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:8],
+        [self.serverField.heightAnchor constraintEqualToConstant:34],
         [self.nicknameField.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
         [self.nicknameField.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-16],
-        [self.nicknameField.topAnchor constraintEqualToAnchor:server.bottomAnchor constant:12],
+        [self.nicknameField.topAnchor constraintEqualToAnchor:self.serverField.bottomAnchor constant:8],
         [self.nicknameField.heightAnchor constraintEqualToConstant:38],
         [self.syncButton.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
         [self.syncButton.topAnchor constraintEqualToAnchor:self.nicknameField.bottomAnchor constant:10],
@@ -735,7 +742,20 @@ static NSString *RLStripSampColors(NSString *text) {
         self.statusLabel.text = [NSString stringWithFormat:@"Before connecting: %@", [ZonaAppleDataSync gameDataDiagnostic]];
         return;
     }
+    [self.serverField resignFirstResponder];
     [self.nicknameField resignFirstResponder];
+
+    NSString *serverText = [self.serverField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString *targetHost = RLServerHost();
+    NSInteger targetPort = RLServerPort();
+    if (serverText.length > 0) {
+        NSArray<NSString *> *parts = [serverText componentsSeparatedByString:@":"];
+        if (parts.firstObject.length > 0) targetHost = parts.firstObject;
+        if (parts.count >= 2 && parts[1].integerValue > 0 && parts[1].integerValue <= 65535) {
+            targetPort = parts[1].integerValue;
+        }
+        [NSUserDefaults.standardUserDefaults setObject:[NSString stringWithFormat:@"%@:%ld", targetHost, (long)targetPort] forKey:RLCustomServerKey];
+    }
     [NSUserDefaults.standardUserDefaults setObject:nick forKey:RLNicknameKey];
     [NSUserDefaults.standardUserDefaults synchronize];
 
@@ -743,7 +763,7 @@ static NSString *RLStripSampColors(NSString *text) {
     self.chatContainer.hidden = NO;
 
     __weak ZonaAppleRuntimeUI *weakSelf = self;
-    const bool started = _session->start(RLServerHost().UTF8String, (unsigned short)RLServerPort(), nick.UTF8String, "",
+    const bool started = _session->start(targetHost.UTF8String, (unsigned short)targetPort, nick.UTF8String, "",
         [weakSelf](const zonaapple::SampStatus& status) {
             NSString *text = [NSString stringWithUTF8String:status.message.c_str()];
             dispatch_async(dispatch_get_main_queue(), ^{

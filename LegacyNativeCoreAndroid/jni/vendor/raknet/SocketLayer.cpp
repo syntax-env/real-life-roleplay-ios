@@ -114,7 +114,10 @@ SOCKET SocketLayer::Connect( SOCKET writeSocket, unsigned int binaryAddress, uns
 {
 	assert( writeSocket != INVALID_SOCKET );
 	sockaddr_in connectSocketAddress;
-
+	memset( &connectSocketAddress, 0, sizeof( connectSocketAddress ) );
+#if defined(__APPLE__)
+	connectSocketAddress.sin_len = sizeof( connectSocketAddress );
+#endif
 	connectSocketAddress.sin_family = AF_INET;
 	connectSocketAddress.sin_port = htons( port );
 	connectSocketAddress.sin_addr.s_addr = binaryAddress;
@@ -258,6 +261,10 @@ SOCKET SocketLayer::CreateBoundSocket( unsigned short port, bool blockingSocket,
 	}
 
 	// Listen on our designated Port#
+	memset( &listenerSocketAddress, 0, sizeof( listenerSocketAddress ) );
+#if defined(__APPLE__)
+	listenerSocketAddress.sin_len = sizeof( listenerSocketAddress );
+#endif
 	listenerSocketAddress.sin_port = htons( port );
 
 	// Fill in the rest of the address structure
@@ -273,7 +280,7 @@ SOCKET SocketLayer::CreateBoundSocket( unsigned short port, bool blockingSocket,
 	}	
 
 	// bind our name to the socket
-	ret = bind( listenSocket, ( struct sockaddr * ) & listenerSocketAddress, sizeof( struct sockaddr ) );
+	ret = bind( listenSocket, ( struct sockaddr * ) & listenerSocketAddress, sizeof( struct sockaddr_in ) );
 
 	if ( ret == SOCKET_ERROR )
 	{
@@ -377,8 +384,9 @@ int SocketLayer::RecvFrom( const SOCKET s, RakPeer *rakPeer, int *errorCode )
 	int len;
 	char data[ MAXIMUM_MTU_SIZE ];
 	sockaddr_in sa;
+	memset( &sa, 0, sizeof( sa ) );
 
-	const socklen_t len2 = sizeof( struct sockaddr_in );
+	socklen_t len2 = sizeof( struct sockaddr_in );
 	sa.sin_family = AF_INET;
 
 #ifdef _DEBUG
@@ -495,6 +503,10 @@ int SocketLayer::SendTo( SOCKET s, const char *data, int length, unsigned int bi
 
 	int len;
 	sockaddr_in sa;
+	memset( &sa, 0, sizeof( sa ) );
+#if defined(__APPLE__)
+	sa.sin_len = sizeof( sa );
+#endif
 	sa.sin_port = htons( port );
 	sa.sin_addr.s_addr = binaryAddress;
 	sa.sin_family = AF_INET;
