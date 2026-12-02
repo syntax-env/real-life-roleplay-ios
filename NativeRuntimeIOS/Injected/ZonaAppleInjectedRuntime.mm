@@ -1117,8 +1117,48 @@ static uintptr_t RLGtasaImageBase(void) {
 
 static void RLRockstarNoOp0(id self, SEL _cmd) { (void)self; (void)_cmd; }
 static void RLRockstarNoOp1(id self, SEL _cmd, id a) { (void)self; (void)_cmd; (void)a; }
-static void RLRockstarNoOp2(id self, SEL _cmd, id a, id b) { (void)self; (void)_cmd; (void)a; (void)b; }
 static BOOL RLRockstarInTrial(id self, SEL _cmd) { (void)self; (void)_cmd; return NO; }
+
+static void RLInvokeRockstarStateDone(void) {
+    // Notify gtasa's native C++ stateChanged / rockstarShowInitial callback (RVA 0x3a3b0 in v2.2.21)
+    // with empty userId ("") so GTA:SA leaves the Rockstar launch gate and starts rendering.
+    uintptr_t base = RLGtasaImageBase();
+    if (!base) return;
+    const uint32_t *prologue = (const uint32_t *)(base + 0x3a3b0);
+    if (*prologue == 0xd10243ffu) {
+        typedef void (*RLStateCallbackFn)(const char *);
+        RLStateCallbackFn cb = (RLStateCallbackFn)(base + 0x3a3b0);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            cb("");
+        });
+    }
+}
+
+static void RLRockstarSetup(id self, SEL _cmd, id a, id b) {
+    (void)self; (void)_cmd; (void)a; (void)b;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        RLInvokeRockstarStateDone();
+    });
+}
+
+static void RLRockstarShowInitial(id self, SEL _cmd) {
+    (void)self; (void)_cmd;
+    RLInvokeRockstarStateDone();
+}
+
+static void RLRockstarShowCloudDisabled(id self, SEL _cmd) {
+    (void)self; (void)_cmd;
+    uintptr_t base = RLGtasaImageBase();
+    if (!base) return;
+    const uint32_t *prologue = (const uint32_t *)(base + 0x3abf8);
+    if (*prologue == 0xa9be4ff4u) {
+        typedef void (*RLCloudCallbackFn)(void);
+        RLCloudCallbackFn cb = (RLCloudCallbackFn)(base + 0x3abf8);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            cb();
+        });
+    }
+}
 
 static void RLRockstarShowGate(id self, SEL _cmd, int gate) {
     (void)self; (void)_cmd;
@@ -1166,15 +1206,15 @@ static void RLInstallRockstarMobileBypass(void) {
 
         // Bypass RockstarMobile.Rockstar.setup() which crashes with Swift `try!` SIGTRAP
         // on sideloaded/ESign builds lacking the 'rockstar' shared keychain entitlement.
-        replace("rockstarSetup:options:", (IMP)RLRockstarNoOp2);
+        replace("rockstarSetup:options:", (IMP)RLRockstarSetup);
         replace("rockstarInTrial", (IMP)RLRockstarInTrial);
         replace("rockstarShowGate:", (IMP)RLRockstarShowGate);
-        replace("rockstarShowInitial", (IMP)RLRockstarNoOp0);
-        replace("rockstarSignIn", (IMP)RLRockstarNoOp0);
-        replace("rockstarSignOut", (IMP)RLRockstarNoOp0);
+        replace("rockstarShowInitial", (IMP)RLRockstarShowInitial);
+        replace("rockstarSignIn", (IMP)RLRockstarShowInitial);
+        replace("rockstarSignOut", (IMP)RLRockstarShowInitial);
         replace("rockstarDeleteAccount", (IMP)RLRockstarNoOp0);
         replace("rockstarSetLocalePriority:", (IMP)RLRockstarNoOp1);
-        replace("rockstarShowCloudDisabled", (IMP)RLRockstarNoOp0);
+        replace("rockstarShowCloudDisabled", (IMP)RLRockstarShowCloudDisabled);
         replace("rockstarRequestReview", (IMP)RLRockstarNoOp0);
     });
 }
