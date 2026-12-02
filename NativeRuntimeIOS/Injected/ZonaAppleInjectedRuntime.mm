@@ -259,7 +259,7 @@ static NSString *RLStripSampColors(NSString *text) {
                 std::string str(reinterpret_cast<const char*>(jsonData.bytes), jsonData.length);
                 strongSelf->_session->sendCefEvent(str);
             }
-        });
+        }];
 
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardWillChange:) name:UIKeyboardWillShowNotification object:nil];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardWillHide:) name:UIKeyboardWillHideNotification object:nil];
