@@ -58,9 +58,11 @@ constexpr uint8_t kPktVehicleSync = 200;
 constexpr uint8_t kPktCef = 220;
 constexpr uint8_t kPktZoneDome = 253;
 constexpr uint8_t kPktPedClothes = 254;
-constexpr int kSampNetVersion = 4057;
-constexpr const char* kAuthBS = "15121F6F18550C00AC4B4F8A167D0379BB0ACA99043";
-constexpr const char* kClientVersion = "0.3.7-R4";
+constexpr int32_t kSampNetVersionDL = 4062;
+constexpr int32_t kSampNetVersion037 = 4057;
+constexpr const char* kAuthBS = "E02262CF28BC542486C558D4BE9EFB716592AFAF8B";
+constexpr const char* kClientVersionDL = "0.3.DL-R1";
+constexpr const char* kClientVersion037 = "0.3.7-R4";
 constexpr float kPi = 3.14159265358979323846f;
 constexpr uint16_t kInvalidPlayerId = 0xFFFF;
 
@@ -1219,9 +1221,10 @@ struct SampIOSSession::Impl {
             return;
         }
 
-        const auto startedAt = std::chrono::steady_clock::now();
+        auto startedAt = std::chrono::steady_clock::now();
         auto lastTraffic = startedAt;
         bool joinSent = false;
+        bool useVersion037Fallback = false;
 
         while (!shouldStop) {
             bool receivedAny = false;
@@ -1249,21 +1252,27 @@ struct SampIOSSession::Impl {
                     }
                 } else if (id == ID_CONNECTION_REQUEST_ACCEPTED) {
                     RakNet::BitStream accepted(packet->data, packet->length, true);
-                    PlayerID playerId{};
-                    unsigned int challenge = 0;
+                    // SA-MP PLAYERID is uint16_t (2 bytes), NOT RakNet struct PlayerID (8 bytes)!
+                    uint16_t myPlayerId = 0;
+                    uint32_t challenge = 0;
                     accepted.IgnoreBits(8);
                     accepted.IgnoreBits(32);
                     accepted.IgnoreBits(16);
-                    accepted.Read(playerId);
+                    accepted.Read(myPlayerId);
                     accepted.Read(challenge);
-                    challenge ^= kSampNetVersion;
+
+                    const int32_t netVersion = useVersion037Fallback ? kSampNetVersion037 : kSampNetVersionDL;
+                    const char* clientVer = useVersion037Fallback ? kClientVersion037 : kClientVersionDL;
+                    challenge ^= static_cast<uint32_t>(netVersion);
+
+                    emitChat(0xA9C4E4FF, std::string("Connected. Joining (") + clientVer + ")...");
 
                     const uint8_t mod = 1;
                     const auto nameLen = static_cast<uint8_t>(std::min<size_t>(24, nickname.size()));
                     const auto authLen = static_cast<uint8_t>(std::strlen(kAuthBS));
-                    const auto versionLen = static_cast<uint8_t>(std::strlen(kClientVersion));
+                    const auto versionLen = static_cast<uint8_t>(std::strlen(clientVer));
                     RakNet::BitStream join;
-                    join.Write(kSampNetVersion);
+                    join.Write(netVersion);
                     join.Write(mod);
                     join.Write(nameLen);
                     join.Write(nickname.data(), nameLen);
@@ -1271,17 +1280,21 @@ struct SampIOSSession::Impl {
                     join.Write(authLen);
                     join.Write(kAuthBS, authLen);
                     join.Write(versionLen);
-                    join.Write(kClientVersion, versionLen);
+                    join.Write(clientVer, versionLen);
+                    if (netVersion == kSampNetVersionDL) {
+                        join.Write(challenge);
+                    }
 
                     const bool sent = client.RPC(&rpcClientJoin, &join, HIGH_PRIORITY, RELIABLE, 0, false, UNASSIGNED_NETWORK_ID, nullptr);
                     {
                         std::lock_guard<std::mutex> lock(mutex);
+                        current.localPlayerId = myPlayerId;
                         current.joinSent = sent;
                         current.transportConnected = true;
                     }
                     joinSent = sent;
                     publish(sent ? SampPhase::JoinSent : SampPhase::ConnectionFailed,
-                            sent ? "ClientJoin 0.3.7-R4 sent; waiting for InitGame." : "Failed to send RPC_ClientJoin.", &client);
+                            sent ? (std::string("ClientJoin ") + clientVer + " sent; waiting for InitGame.") : "Failed to send RPC_ClientJoin.", &client);
                 } else if (id == ID_PLAYER_SYNC) {
                     handlePlayerSync(packet);
                 } else if (id == kPktVehicleSync) {
@@ -1325,9 +1338,21 @@ struct SampIOSSession::Impl {
                     emitChat(0xFF5555FF, "Incorrect server password.");
                     shouldStop = true;
                 } else if (id == ID_CONNECTION_LOST || id == ID_DISCONNECTION_NOTIFICATION) {
-                    publish(SampPhase::Disconnected, "Disconnected from server.", &client);
-                    emitChat(0xFFAA44FF, "Server closed the connection.");
-                    shouldStop = true;
+                    bool initAlreadyReceived = false;
+                    { std::lock_guard<std::mutex> lock(mutex); initAlreadyReceived = current.initGameReceived; }
+                    if (joinSent && !initAlreadyReceived && !useVersion037Fallback) {
+                        useVersion037Fallback = true;
+                        joinSent = false;
+                        startedAt = std::chrono::steady_clock::now();
+                        emitChat(0xFFCC55FF, "Server rejected 0.3.DL-R1, retrying with 0.3.7-R4...");
+                        client.Disconnect(0);
+                        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                        client.Connect(host.c_str(), port, 0, 0, 2);
+                    } else {
+                        publish(SampPhase::Disconnected, "Disconnected from server.", &client);
+                        emitChat(0xFFAA44FF, "Server closed the connection.");
+                        shouldStop = true;
+                    }
                 }
 
                 client.DeallocatePacket(packet);
