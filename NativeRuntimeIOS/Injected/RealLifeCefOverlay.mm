@@ -103,6 +103,7 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
 
 @interface RealLifeCefOverlay () <WKScriptMessageHandler, WKNavigationDelegate>
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, WKWebView *> *browsers;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *browserLayers;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *loadedBrowsers;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSMutableArray<NSString *> *> *pendingScripts;
 @property(nonatomic, strong) RLCefSchemeHandler *schemeHandler;
@@ -118,6 +119,7 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
     dispatch_once(&onceToken, ^{
         instance = [RealLifeCefOverlay new];
         instance.browsers = [NSMutableDictionary new];
+        instance.browserLayers = [NSMutableDictionary new];
         instance.loadedBrowsers = [NSMutableSet new];
         instance.pendingScripts = [NSMutableDictionary new];
         instance.schemeHandler = [RLCefSchemeHandler new];
@@ -272,12 +274,14 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
         }
         wv.navigationDelegate = self;
         wv.hidden = hidden;
-        wv.userInteractionEnabled = focused;
-        wv.layer.zPosition = 100.0;
+        wv.userInteractionEnabled = focused && !hidden;
+        wv.layer.zPosition = (focused && !hidden) ? 10010.0 : 9985.0;
         wv.tag = 94000 + browserId;
 
         [host addSubview:wv];
+        if (focused && !hidden) [host bringSubviewToFront:wv];
         self.browsers[@(browserId)] = wv;
+        self.browserLayers[@(browserId)] = @(0);
         [self.loadedBrowsers removeObject:@(browserId)];
         self.pendingScripts[@(browserId)] = [NSMutableArray new];
 
@@ -292,6 +296,7 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
     [wv stopLoading];
     [wv removeFromSuperview];
     [self.browsers removeObjectForKey:@(browserId)];
+    [self.browserLayers removeObjectForKey:@(browserId)];
     [self.loadedBrowsers removeObject:@(browserId)];
     [self.pendingScripts removeObjectForKey:@(browserId)];
 }
@@ -311,12 +316,26 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
     });
 }
 
+- (void)updateZOrderForBrowserSync:(NSInteger)browserId webView:(WKWebView *)wv {
+    if (!wv) return;
+    NSInteger layer = self.browserLayers[@(browserId)].integerValue;
+    BOOL interactive = (!wv.hidden && wv.userInteractionEnabled);
+    CGFloat base = interactive ? 10010.0 : 9985.0;
+    CGFloat z = base + (CGFloat)layer;
+    if (z > 19000.0) z = 19000.0;
+    wv.layer.zPosition = z;
+    if (interactive && wv.superview) {
+        [wv.superview bringSubviewToFront:wv];
+    }
+}
+
 - (void)setBrowserHidden:(NSInteger)browserId hidden:(BOOL)hidden {
     dispatch_async(dispatch_get_main_queue(), ^{
         WKWebView *wv = self.browsers[@(browserId)];
         if (wv) {
             wv.hidden = hidden;
             if (hidden) wv.userInteractionEnabled = NO;
+            [self updateZOrderForBrowserSync:browserId webView:wv];
         }
     });
 }
@@ -324,18 +343,19 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
 - (void)setBrowserFocused:(NSInteger)browserId focused:(BOOL)focused {
     dispatch_async(dispatch_get_main_queue(), ^{
         WKWebView *wv = self.browsers[@(browserId)];
-        if (wv) wv.userInteractionEnabled = focused;
+        if (wv) {
+            wv.userInteractionEnabled = focused && !wv.hidden;
+            [self updateZOrderForBrowserSync:browserId webView:wv];
+        }
     });
 }
 
 - (void)setBrowserLayer:(NSInteger)browserId layer:(NSInteger)layer {
     dispatch_async(dispatch_get_main_queue(), ^{
+        self.browserLayers[@(browserId)] = @(layer);
         WKWebView *wv = self.browsers[@(browserId)];
         if (wv) {
-            CGFloat z = 100.0 + (CGFloat)layer;
-            if (z < 10.0) z = 10.0;
-            if (z > 9000.0) z = 9000.0;
-            wv.layer.zPosition = z;
+            [self updateZOrderForBrowserSync:browserId webView:wv];
         }
     });
 }

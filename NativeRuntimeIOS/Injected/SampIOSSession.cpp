@@ -1152,7 +1152,10 @@ struct SampIOSSession::Impl {
         } else {
             emitChat(0xA9C4E4FF, "Connected to SA-MP server.");
         }
-        if (parsed && spawns > 0) sendRequestClass(0);
+        // Match Android SA-MP (CLocalPlayer::RequestClass): always request class 0 after InitGame
+        // even when spawns == 0, because RP gamemodes (e.g. scrp.pwn) have 0 AddPlayerClass calls
+        // and trigger login / AccountCheck / TogglePlayerSpectating inside OnPlayerRequestClass!
+        if (parsed) sendRequestClass(0);
     }
 
     void handleRequestClass(RPCParameters* params) {
@@ -1172,7 +1175,9 @@ struct SampIOSSession::Impl {
         }
         localSpawnInfo = info;
         hasLocalSpawnInfo = true;
-        sendRequestSpawn();
+        if (!localSpectating) {
+            sendRequestSpawn();
+        }
     }
 
     void handleRequestSpawn(RPCParameters* params) {
@@ -2789,7 +2794,7 @@ struct SampIOSSession::Impl {
         {
             std::lock_guard<std::mutex> lock(mutex);
             liveTelemetry.connected = true;
-            liveTelemetry.spawned = true;
+            liveTelemetry.spawned = spawned && !localSpectating;
             liveTelemetry.health = localHealth;
             liveTelemetry.armour = localArmour;
             liveTelemetry.money = localMoney;

@@ -5,8 +5,10 @@
 #import <CommonCrypto/CommonDigest.h>
 #include <arpa/inet.h>
 #include <cerrno>
+#include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -519,8 +521,10 @@ struct OmpSessionState {
     uint64_t nextJoinAtMs = 0;
     uint32_t udpSentCount = 0;
     uint32_t udpRecvCount = 0;
+    uint16_t lastFromPort = 0;
     int lastSendErrno = 0;
     int lastRecvErrno = 0;
+    int finalizeAttempts = 0;
 
     std::vector<uint8_t> cookie;
     uint8_t clientPk[32] = {0};
@@ -550,6 +554,37 @@ struct OmpSessionState {
     std::unordered_map<int32_t, int32_t> pendingLayers;
     std::vector<OmpPkt> pendingEmits;
 };
+
+static int createBoundNonBlockingUdpSocket(int *outErrno) {
+    int sock = socket(AF_INET, SOCK_DGRAM, 0);
+    if (sock < 0) {
+        if (outErrno) *outErrno = errno;
+        return -1;
+    }
+    int reuse = 1;
+    setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+    int rcvBuf = 512 * 1024;
+    setsockopt(sock, SOL_SOCKET, SO_RCVBUF, &rcvBuf, sizeof(rcvBuf));
+    int flags = fcntl(sock, F_GETFL, 0);
+    if (flags >= 0) {
+        fcntl(sock, F_SETFL, flags | O_NONBLOCK);
+    }
+
+    // Bind explicitly to an ephemeral local port BEFORE starting recvThread.
+    sockaddr_in localAddr{};
+    localAddr.sin_family = AF_INET;
+    localAddr.sin_addr.s_addr = htonl(INADDR_ANY);
+    localAddr.sin_port = htons(0);
+#if defined(__APPLE__)
+    localAddr.sin_len = sizeof(sockaddr_in);
+#endif
+    if (bind(sock, reinterpret_cast<const sockaddr *>(&localAddr), sizeof(localAddr)) != 0) {
+        if (outErrno) *outErrno = errno;
+        close(sock);
+        return -1;
+    }
+    return sock;
+}
 
 } // namespace
 
@@ -620,35 +655,12 @@ struct OmpSessionState {
     remote.sin_len = sizeof(sockaddr_in);
 #endif
 
-    int sock = socket(AF_INET, SOCK_DGRAM, 0);
+    int berr = 0;
+    int sock = createBoundNonBlockingUdpSocket(&berr);
     if (sock < 0) {
-        [self emitStatus:@"Aurora CEF: failed to create UDP socket."];
+        [self emitStatus:[NSString stringWithFormat:@"Aurora CEF: UDP socket failed (errno=%d).", berr]];
         return;
     }
-
-    // Bind explicitly to an ephemeral local port BEFORE starting recvThread.
-    // On Darwin/iOS, calling recvfrom() on an unbound UDP socket races with sendto()
-    // auto-bind and can drop/ignore early server replies.
-    sockaddr_in localAddr{};
-    localAddr.sin_family = AF_INET;
-    localAddr.sin_addr.s_addr = htonl(INADDR_ANY);
-    localAddr.sin_port = htons(0);
-#if defined(__APPLE__)
-    localAddr.sin_len = sizeof(sockaddr_in);
-#endif
-    if (bind(sock, reinterpret_cast<const sockaddr *>(&localAddr), sizeof(localAddr)) != 0) {
-        int berr = errno;
-        close(sock);
-        [self emitStatus:[NSString stringWithFormat:@"Aurora CEF: UDP bind failed (errno=%d).", berr]];
-        return;
-    }
-
-    struct timeval tv{};
-    tv.tv_sec = 0;
-    tv.tv_usec = 200000; // 200ms recv timeout
-    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    int rcvBuf = 512 * 1024;
-    setsockopt(sock, SOL_SOCKET, SO_RCVBUF, &rcvBuf, sizeof(rcvBuf));
 
     NSURL *appSup = [[[NSFileManager defaultManager] URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
     NSString *sub = [NSString stringWithFormat:@"ZonaApple/cef_omp/%@_%u", host, gamePort];
@@ -666,9 +678,11 @@ struct OmpSessionState {
         _s.versionAdapted = false;
         _s.state = 1;
         _s.joinAttempts = 0;
+        _s.finalizeAttempts = 0;
         _s.nextJoinAtMs = nowMs() + kJoinInitialDelayMs;
         _s.udpSentCount = 0;
         _s.udpRecvCount = 0;
+        _s.lastFromPort = 0;
         _s.lastSendErrno = 0;
         _s.lastRecvErrno = 0;
         _s.hasSessionKeys = false;
@@ -783,31 +797,65 @@ struct OmpSessionState {
     return [NSData dataWithBytes:fit->second.data() length:fit->second.size()];
 }
 
+- (void)rotateSocketLocked {
+    int err = 0;
+    int newSock = createBoundNonBlockingUdpSocket(&err);
+    if (newSock < 0) {
+        _s.lastSendErrno = err;
+        return;
+    }
+    int oldSock = _s.sock;
+    _s.sock = newSock;
+    if (oldSock >= 0) close(oldSock);
+}
+
 - (void)updateLoop {
     while (true) {
         @autoreleasepool {
             std::lock_guard<std::mutex> lock(_s.mutex);
             if (!_s.running) return;
             uint64_t now = nowMs();
-            if (_s.state == 1 || _s.state == 2) {
+            if (_s.state == 1) {
                 if (now >= _s.nextJoinAtMs) {
                     _s.joinAttempts++;
                     if (_s.joinAttempts > kMaxJoinAttempts) {
                         _s.running = false;
                         // Standard SA-MP 0.3.7 servers do not run Aurora CEF on gamePort+2;
-                        // only report an error if we received a partial handshake reply.
-                        if (_s.udpRecvCount > 0) {
+                        // only report an error if we received a reply or hit a socket error.
+                        if (_s.udpRecvCount > 0 || _s.lastSendErrno != 0 || _s.lastRecvErrno != 0) {
                             NSString *diag = [NSString stringWithFormat:
-                                @"Aurora CEF: handshake stalled with %s:%u (pid=%d, state=%d, tx=%u, rx=%u, err=%d/%d).",
+                                @"Aurora CEF: handshake stalled with %s:%u (pid=%d, state=%d, tx=%u, rx=%u, fromPort=%u, err=%d/%d).",
                                 _s.remoteHost.c_str(), _s.cefPort, _s.playerId, _s.state,
-                                _s.udpSentCount, _s.udpRecvCount, _s.lastSendErrno, _s.lastRecvErrno];
+                                _s.udpSentCount, _s.udpRecvCount, _s.lastFromPort, _s.lastSendErrno, _s.lastRecvErrno];
                             [self emitStatus:diag];
                         }
                         return;
                     }
+                    // Critical Cef.dll behavior: once RequestJoin #1 registers (IP, port) -> state=1,
+                    // Cef.dll silently drops all further RequestJoin packets from that SAME port!
+                    // Rotating to a fresh ephemeral local port forces Cef.dll to reset the endpoint
+                    // and send a fresh HandshakeChallenge.
+                    if (_s.joinAttempts >= 2) {
+                        [self rotateSocketLocked];
+                    }
                     auto req = encodeRequestJoin(_s.playerId, _s.clientVersion);
                     [self sendRawLocked:req.data() len:req.size()];
                     _s.nextJoinAtMs = now + kJoinRetryMs;
+                }
+            } else if (_s.state == 2) {
+                if (now >= _s.nextJoinAtMs) {
+                    _s.finalizeAttempts++;
+                    if (_s.finalizeAttempts <= 3 && _s.hasSessionKeys && !_s.cookie.empty()) {
+                        auto fin = encodeHandshakeFinalize(_s.cookie, _s.clientPk);
+                        [self sendRawLocked:fin.data() len:fin.size()];
+                        _s.nextJoinAtMs = now + kJoinRetryMs;
+                    } else {
+                        // Fall back to a fresh RequestJoin on a new ephemeral port
+                        _s.state = 1;
+                        _s.finalizeAttempts = 0;
+                        _s.hasSessionKeys = false;
+                        _s.nextJoinAtMs = now;
+                    }
                 }
             } else if (_s.state == 3 && _s.kcp) {
                 _s.kcp->update(static_cast<uint32_t>(now));
@@ -822,35 +870,43 @@ struct OmpSessionState {
     std::vector<uint8_t> buf(65535);
     while (true) {
         int sock = -1;
-        sockaddr_in expectedAddr{};
         {
             std::lock_guard<std::mutex> lock(_s.mutex);
             if (!_s.running || _s.sock < 0) return;
             sock = _s.sock;
-            expectedAddr = _s.remoteAddr;
         }
-        sockaddr_in from{};
-        socklen_t fromLen = sizeof(from);
-        ssize_t n = recvfrom(sock, buf.data(), buf.size(), 0,
-                             reinterpret_cast<sockaddr *>(&from), &fromLen);
-        if (n <= 0) {
-            int rerr = errno;
-            if (rerr != EAGAIN && rerr != EWOULDBLOCK && rerr != EINTR) {
-                std::lock_guard<std::mutex> lock(_s.mutex);
-                _s.lastRecvErrno = rerr;
-            }
+        struct pollfd pfd{};
+        pfd.fd = sock;
+        pfd.events = POLLIN;
+        int prc = poll(&pfd, 1, 25);
+        if (prc <= 0) continue;
+        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
             continue;
         }
-        // Match by server CEF UDP port rather than strict source IPv4 so multi-homed
-        // Windows Mobile Hotspot / dual-NIC hosts (e.g. request to 192.168.100.210:7779,
-        // reply sourced from 192.168.137.1:7779 on 0.0.0.0:7779) are accepted cleanly.
-        if (from.sin_port != expectedAddr.sin_port) continue;
 
-        @autoreleasepool {
-            std::lock_guard<std::mutex> lock(_s.mutex);
-            if (!_s.running) return;
-            _s.udpRecvCount++;
-            [self handleUdpLocked:buf.data() len:static_cast<size_t>(n)];
+        // Drain all queued UDP datagrams non-blockingly on this socket
+        while (true) {
+            sockaddr_in from{};
+            socklen_t fromLen = sizeof(from);
+            ssize_t n = recvfrom(sock, buf.data(), buf.size(), 0,
+                                 reinterpret_cast<sockaddr *>(&from), &fromLen);
+            if (n <= 0) {
+                int rerr = errno;
+                if (rerr != EAGAIN && rerr != EWOULDBLOCK && rerr != EINTR && rerr != EBADF) {
+                    std::lock_guard<std::mutex> lock(_s.mutex);
+                    _s.lastRecvErrno = rerr;
+                }
+                break;
+            }
+            if (from.sin_family != AF_INET) continue;
+
+            @autoreleasepool {
+                std::lock_guard<std::mutex> lock(_s.mutex);
+                if (!_s.running) return;
+                _s.udpRecvCount++;
+                _s.lastFromPort = ntohs(from.sin_port);
+                [self handleUdpLocked:buf.data() len:static_cast<size_t>(n)];
+            }
         }
     }
 }
@@ -872,6 +928,8 @@ struct OmpSessionState {
             return;
         }
         _s.state = 2;
+        _s.finalizeAttempts = 0;
+        _s.nextJoinAtMs = nowMs() + kJoinRetryMs;
         _s.cookie = p.cookie;
         generateKeypair(_s.clientPk, _s.clientSk);
         if (!kxClientSessionKeys(_s.rxKey, _s.txKey, _s.clientPk, _s.clientSk, p.publicKey.data())) {
