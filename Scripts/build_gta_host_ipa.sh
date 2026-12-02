@@ -154,6 +154,8 @@ for spec in \
   "$INJ/Portability/RPCMap.cpp:RPCMap" \
   "$INJ/Portability/SAMP/samp_auth.cpp:samp_auth" \
   "$INJ/Portability/SAMP/samp_netencr.cpp:samp_netencr" \
+  "$INJ/OmpCefCrypto.cpp:OmpCefCrypto" \
+  "$INJ/OmpCefKcp.cpp:OmpCefKcp" \
   "$INJ/SampIOSSession.cpp:SampIOSSession"; do
   src="${spec%%:*}"; name="${spec##*:}"; obj="$OUT_DIR/obj/$name.o"
   "$CLANGXX" "${COMMON_FLAGS[@]}" -c "$src" -o "$obj"
@@ -165,6 +167,7 @@ for spec in \
   "$INJ/GTAIOSMappedEngine.mm:GTAIOSMappedEngine" \
   "$INJ/GTAIOSBridge.mm:GTAIOSBridge" \
   "$INJ/RealLifeCefOverlay.mm:RealLifeCefOverlay" \
+  "$INJ/OmpCefClient.mm:OmpCefClient" \
   "$INJ/RealLifeFlutterBridge.mm:RealLifeFlutterBridge" \
   "$INJ/ZonaApplePathRedirect.mm:ZonaApplePathRedirect" \
   "$INJ/ZonaAppleDataSync.mm:ZonaAppleDataSync" \
@@ -177,7 +180,7 @@ done
 info "Linkando runtime arm64"
 "$CLANGXX" -arch arm64 -isysroot "$SDK" -miphoneos-version-min=13.0 -dynamiclib \
   -Wl,-install_name,@rpath/$DYLIB_NAME -Wl,-dead_strip \
-  "${OBJECTS[@]}" -framework Foundation -framework UIKit -framework WebKit -framework CoreGraphics -framework QuartzCore -framework Security -framework SystemConfiguration \
+  "${OBJECTS[@]}" -lz -framework Foundation -framework UIKit -framework WebKit -framework CoreGraphics -framework QuartzCore -framework Security -framework SystemConfiguration \
   -o "$APP/Frameworks/$DYLIB_NAME"
 
 if [[ -n "${FLUTTER_FRAMEWORKS_DIR:-}" && -d "$FLUTTER_FRAMEWORKS_DIR" ]]; then

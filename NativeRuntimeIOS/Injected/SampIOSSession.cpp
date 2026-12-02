@@ -23,6 +23,8 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <pthread.h>
 #include "GTAIOSMappedEngine.h"
+extern "C" void RLStartOmpCef(const char* host, uint16_t gamePort, int32_t playerId);
+extern "C" void RLStopOmpCef(void);
 #endif
 
 void gen_auth_key(char buf[260], char* auth_in);
@@ -1293,6 +1295,11 @@ struct SampIOSSession::Impl {
                         current.transportConnected = true;
                     }
                     joinSent = sent;
+#if defined(__APPLE__)
+                    if (sent) {
+                        RLStartOmpCef(host.c_str(), port, static_cast<int32_t>(myPlayerId));
+                    }
+#endif
                     publish(sent ? SampPhase::JoinSent : SampPhase::ConnectionFailed,
                             sent ? (std::string("ClientJoin ") + clientVer + " sent; waiting for InitGame.") : "Failed to send RPC_ClientJoin.", &client);
                 } else if (id == ID_PLAYER_SYNC) {
@@ -1382,6 +1389,9 @@ struct SampIOSSession::Impl {
             std::lock_guard<std::mutex> lock(outgoingMutex);
             outgoingQueue.clear();
         }
+#if defined(__APPLE__)
+        RLStopOmpCef();
+#endif
         client.Disconnect(100);
         unregisterGameplayRPCs(client);
         activeClient = nullptr;

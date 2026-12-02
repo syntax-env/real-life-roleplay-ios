@@ -1,9 +1,113 @@
 #import "RealLifeCefOverlay.h"
 #import <WebKit/WebKit.h>
 
+static NSString *RLMimeTypeForPath(NSString *path) {
+    NSString *ext = path.pathExtension.lowercaseString;
+    if ([ext isEqualToString:@"html"] || [ext isEqualToString:@"htm"]) return @"text/html; charset=utf-8";
+    if ([ext isEqualToString:@"js"] || [ext isEqualToString:@"mjs"]) return @"application/javascript; charset=utf-8";
+    if ([ext isEqualToString:@"css"]) return @"text/css; charset=utf-8";
+    if ([ext isEqualToString:@"json"]) return @"application/json; charset=utf-8";
+    if ([ext isEqualToString:@"svg"]) return @"image/svg+xml";
+    if ([ext isEqualToString:@"png"]) return @"image/png";
+    if ([ext isEqualToString:@"jpg"] || [ext isEqualToString:@"jpeg"]) return @"image/jpeg";
+    if ([ext isEqualToString:@"webp"]) return @"image/webp";
+    if ([ext isEqualToString:@"gif"]) return @"image/gif";
+    if ([ext isEqualToString:@"ico"]) return @"image/x-icon";
+    if ([ext isEqualToString:@"woff2"]) return @"font/woff2";
+    if ([ext isEqualToString:@"woff"]) return @"font/woff";
+    if ([ext isEqualToString:@"ttf"]) return @"font/ttf";
+    if ([ext isEqualToString:@"otf"]) return @"font/otf";
+    if ([ext isEqualToString:@"mp3"]) return @"audio/mpeg";
+    if ([ext isEqualToString:@"ogg"]) return @"audio/ogg";
+    if ([ext isEqualToString:@"wav"]) return @"audio/wav";
+    if ([ext isEqualToString:@"mp4"]) return @"video/mp4";
+    if ([ext isEqualToString:@"webm"]) return @"video/webm";
+    if ([ext isEqualToString:@"xml"]) return @"application/xml; charset=utf-8";
+    return @"application/octet-stream";
+}
+
+static NSString *RLRewriteCefUrl(NSString *rawUrl) {
+    if (!rawUrl.length) return @"";
+    if ([rawUrl.lowercaseString hasPrefix:@"http://cef/"]) {
+        return [@"rlcef://" stringByAppendingString:[rawUrl substringFromIndex:11]];
+    }
+    if ([rawUrl.lowercaseString hasPrefix:@"https://cef/"]) {
+        return [@"rlcef://" stringByAppendingString:[rawUrl substringFromIndex:12]];
+    }
+    if ([rawUrl.lowercaseString hasPrefix:@"cef://"]) {
+        return [@"rlcef://" stringByAppendingString:[rawUrl substringFromIndex:6]];
+    }
+    return rawUrl;
+}
+
+@interface RLCefSchemeHandler : NSObject <WKURLSchemeHandler>
+@property(nonatomic, copy, nullable) NSData * _Nullable (^vfsProvider)(NSString *resource, NSString *internalPath);
+@end
+
+@implementation RLCefSchemeHandler
+
+- (void)webView:(WKWebView *)webView startURLSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask {
+    (void)webView;
+    NSURL *url = urlSchemeTask.request.URL;
+    NSString *resource = url.host ?: @"";
+    NSString *path = url.path ?: @"";
+    while ([path hasPrefix:@"/"]) path = [path substringFromIndex:1];
+    if (!path.length) path = @"index.html";
+
+    NSData *data = self.vfsProvider ? self.vfsProvider(resource, path) : nil;
+    if (!data) {
+        NSHTTPURLResponse *resp = [[NSHTTPURLResponse alloc] initWithURL:url
+                                                              statusCode:404
+                                                             HTTPVersion:@"HTTP/1.1"
+                                                            headerFields:@{@"Content-Type": @"text/plain",
+                                                                           @"Access-Control-Allow-Origin": @"*"}];
+        [urlSchemeTask didReceiveResponse:resp];
+        [urlSchemeTask didReceiveData:[NSData data]];
+        [urlSchemeTask didFinish];
+        return;
+    }
+
+    NSString *mime = RLMimeTypeForPath(path);
+    // Rewrite any absolute http://cef/ references inside HTML/JS/CSS to rlcef:// so subresources load from VFS.
+    if ([mime hasPrefix:@"text/"] || [mime hasPrefix:@"application/javascript"]) {
+        NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        if (text && ([text containsString:@"http://cef/"] || [text containsString:@"https://cef/"])) {
+            text = [text stringByReplacingOccurrencesOfString:@"http://cef/" withString:@"rlcef://"];
+            text = [text stringByReplacingOccurrencesOfString:@"https://cef/" withString:@"rlcef://"];
+            NSData *rewritten = [text dataUsingEncoding:NSUTF8StringEncoding];
+            if (rewritten) data = rewritten;
+        }
+    }
+
+    NSDictionary *headers = @{
+        @"Content-Type": mime,
+        @"Content-Length": [NSString stringWithFormat:@"%lu", (unsigned long)data.length],
+        @"Access-Control-Allow-Origin": @"*",
+        @"Cache-Control": @"no-cache"
+    };
+    NSHTTPURLResponse *resp = [[NSHTTPURLResponse alloc] initWithURL:url
+                                                          statusCode:200
+                                                         HTTPVersion:@"HTTP/1.1"
+                                                        headerFields:headers];
+    [urlSchemeTask didReceiveResponse:resp];
+    [urlSchemeTask didReceiveData:data];
+    [urlSchemeTask didFinish];
+}
+
+- (void)webView:(WKWebView *)webView stopURLSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask {
+    (void)webView;
+    (void)urlSchemeTask;
+}
+
+@end
+
 @interface RealLifeCefOverlay () <WKScriptMessageHandler, WKNavigationDelegate>
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, WKWebView *> *browsers;
-@property(nonatomic, copy) void (^eventHandler)(NSInteger browserId, NSString *eventName, NSArray *args);
+@property(nonatomic, strong) NSMutableSet<NSNumber *> *loadedBrowsers;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSMutableArray<NSString *> *> *pendingScripts;
+@property(nonatomic, strong) RLCefSchemeHandler *schemeHandler;
+@property(nonatomic, copy, nullable) void (^eventHandler)(NSInteger browserId, NSString *eventName, NSArray *args);
+@property(nonatomic, copy, nullable) NSData * _Nullable (^vfsProvider)(NSString *resource, NSString *internalPath);
 @end
 
 @implementation RealLifeCefOverlay
@@ -14,6 +118,9 @@
     dispatch_once(&onceToken, ^{
         instance = [RealLifeCefOverlay new];
         instance.browsers = [NSMutableDictionary new];
+        instance.loadedBrowsers = [NSMutableSet new];
+        instance.pendingScripts = [NSMutableDictionary new];
+        instance.schemeHandler = [RLCefSchemeHandler new];
     });
     return instance;
 }
@@ -22,53 +129,118 @@
     _eventHandler = [handler copy];
 }
 
+- (void)setVfsProvider:(NSData * _Nullable (^)(NSString *, NSString *))provider {
+    _vfsProvider = [provider copy];
+    self.schemeHandler.vfsProvider = _vfsProvider;
+}
+
 - (BOOL)hasActiveBrowser {
     return self.browsers.count > 0;
+}
+
+- (UIWindow *)resolveHostWindow:(UIWindow *)window {
+    if (window) return window;
+    if (@available(iOS 13.0, *)) {
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if ([scene isKindOfClass:UIWindowScene.class]) {
+                UIWindowScene *ws = (UIWindowScene *)scene;
+                for (UIWindow *w in ws.windows) {
+                    if (w.isKeyWindow) return w;
+                }
+                if (ws.windows.firstObject) return ws.windows.firstObject;
+            }
+        }
+    }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    return UIApplication.sharedApplication.keyWindow;
+#pragma clang diagnostic pop
 }
 
 - (NSString *)cefBridgeBootstrapJS:(NSInteger)browserId {
     return [NSString stringWithFormat:@"(function(){\n"
             "  if (window.cef && window.cef.__rlInit) return;\n"
-            "  const listeners = {};\n"
-            "  window.cef = {\n"
+            "  var handlers = {};\n"
+            "  var pending = {};\n"
+            "  function flush(ev) {\n"
+            "    var q = pending[ev];\n"
+            "    if (!q) return;\n"
+            "    delete pending[ev];\n"
+            "    var list = handlers[ev] || [];\n"
+            "    for (var i = 0; i < q.length; i++) {\n"
+            "      for (var j = 0; j < list.length; j++) { try { list[j].apply(null, q[i]); } catch(e) {} }\n"
+            "    }\n"
+            "  }\n"
+            "  var api = {\n"
             "    __rlInit: true,\n"
+            "    __sampMobile: true,\n"
             "    __browserId: %ld,\n"
-            "    on: function(ev, cb) { (listeners[ev] = listeners[ev] || []).push(cb); },\n"
-            "    off: function(ev, cb) { if (!listeners[ev]) return; listeners[ev] = cb ? listeners[ev].filter(f => f !== cb) : []; },\n"
+            "    on: function(ev, cb) {\n"
+            "      if (typeof ev !== 'string' || typeof cb !== 'function') return;\n"
+            "      (handlers[ev] = handlers[ev] || []).push(cb);\n"
+            "      flush(ev);\n"
+            "    },\n"
+            "    off: function(ev, cb) {\n"
+            "      if (!handlers[ev]) return;\n"
+            "      if (typeof cb !== 'function') { handlers[ev] = []; return; }\n"
+            "      handlers[ev] = handlers[ev].filter(function(f){ return f !== cb; });\n"
+            "    },\n"
             "    emit: function(ev) {\n"
-            "      const args = Array.prototype.slice.call(arguments, 1);\n"
+            "      var args = Array.prototype.slice.call(arguments, 1);\n"
             "      try {\n"
-            "        window.webkit.messageHandlers.rlCef.postMessage({ browserId: %ld, event: String(ev), args: args });\n"
+            "        window.webkit.messageHandlers.rlCef.postMessage({ cmd: 'emit', browserId: %ld, event: String(ev), args: args });\n"
             "      } catch(e) {}\n"
             "    },\n"
+            "    set_focus: function(focused) {\n"
+            "      try {\n"
+            "        window.webkit.messageHandlers.rlCef.postMessage({ cmd: 'focus', browserId: %ld, focused: !!focused });\n"
+            "      } catch(e) {}\n"
+            "    },\n"
+            "    isChatInputOpen: function() { return false; },\n"
+            "    exitGame: function() {},\n"
             "    __dispatch: function(ev, args) {\n"
-            "      const list = listeners[ev] || [];\n"
-            "      for (let i = 0; i < list.length; i++) { try { list[i].apply(null, args || []); } catch(e) {} }\n"
+            "      var list = handlers[ev] || [];\n"
+            "      if (!list.length) { (pending[ev] = pending[ev] || []).push(args || []); return; }\n"
+            "      for (var i = 0; i < list.length; i++) { try { list[i].apply(null, args || []); } catch(e) {} }\n"
             "    }\n"
             "  };\n"
-            "  window.gecko = window.cef;\n"
-            "})();", (long)browserId, (long)browserId];
+            "  window.cef = api;\n"
+            "  window.gecko = api;\n"
+            "  window.__sampcef = {\n"
+            "    dispatch: function(ev, argsJson) {\n"
+            "      var args = [];\n"
+            "      try { args = JSON.parse(argsJson || '[]'); if (!Array.isArray(args)) args = [args]; }\n"
+            "      catch(e) { args = [argsJson]; }\n"
+            "      api.__dispatch(ev, args);\n"
+            "    }\n"
+            "  };\n"
+            "})();", (long)browserId, (long)browserId, (long)browserId];
+}
+
+- (void)loadUrlIntoWebView:(WKWebView *)wv rawUrl:(NSString *)url {
+    NSString *rewritten = RLRewriteCefUrl(url ?: @"");
+    NSURL *target = [NSURL URLWithString:rewritten];
+    if (!target || !target.scheme.length) {
+        NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject ?: @"";
+        NSString *localPath = [[docs stringByAppendingPathComponent:@"GameData/cef"] stringByAppendingPathComponent:(url ?: @"")];
+        if ([NSFileManager.defaultManager fileExistsAtPath:localPath]) {
+            NSURL *fileURL = [NSURL fileURLWithPath:localPath];
+            NSURL *readRoot = [NSURL fileURLWithPath:[docs stringByAppendingPathComponent:@"GameData/cef"]];
+            [wv loadFileURL:fileURL allowingReadAccessToURL:readRoot];
+            return;
+        }
+    }
+    if (target && target.isFileURL) {
+        [wv loadFileURL:target allowingReadAccessToURL:target.URLByDeletingLastPathComponent];
+    } else if (target) {
+        [wv loadRequest:[NSURLRequest requestWithURL:target]];
+    }
 }
 
 - (void)createBrowser:(NSInteger)browserId url:(NSString *)url focused:(BOOL)focused hidden:(BOOL)hidden inWindow:(UIWindow *)window {
     dispatch_async(dispatch_get_main_queue(), ^{
-        [self destroyBrowser:browserId];
-        UIWindow *host = window;
-        if (!host) {
-            if (@available(iOS 13.0, *)) {
-                for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-                    if ([scene isKindOfClass:UIWindowScene.class]) {
-                        UIWindowScene *ws = (UIWindowScene *)scene;
-                        for (UIWindow *w in ws.windows) {
-                            if (w.isKeyWindow) { host = w; break; }
-                        }
-                        if (!host && ws.windows.firstObject) host = ws.windows.firstObject;
-                        if (host) break;
-                    }
-                }
-            }
-            if (!host) host = UIApplication.sharedApplication.keyWindow;
-        }
+        [self destroyBrowserSync:browserId];
+        UIWindow *host = [self resolveHostWindow:window];
         if (!host) return;
 
         WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
@@ -76,6 +248,10 @@
         if (@available(iOS 10.0, *)) {
             cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
         }
+        if (@available(iOS 11.0, *)) {
+            [cfg setURLSchemeHandler:self.schemeHandler forURLScheme:@"rlcef"];
+        }
+
         WKUserContentController *ucc = [WKUserContentController new];
         [ucc addScriptMessageHandler:self name:@"rlCef"];
         WKUserScript *bootstrap = [[WKUserScript alloc] initWithSource:[self cefBridgeBootstrapJS:browserId]
@@ -90,6 +266,9 @@
         wv.backgroundColor = UIColor.clearColor;
         wv.scrollView.backgroundColor = UIColor.clearColor;
         wv.scrollView.bounces = NO;
+        if (@available(iOS 11.0, *)) {
+            wv.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+        }
         wv.navigationDelegate = self;
         wv.hidden = hidden;
         wv.userInteractionEnabled = focused;
@@ -97,34 +276,27 @@
 
         [host addSubview:wv];
         self.browsers[@(browserId)] = wv;
+        [self.loadedBrowsers removeObject:@(browserId)];
+        self.pendingScripts[@(browserId)] = [NSMutableArray new];
 
-        NSURL *target = [NSURL URLWithString:url ?: @""];
-        if (!target || !target.scheme.length) {
-            NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject ?: @"";
-            NSString *localPath = [[docs stringByAppendingPathComponent:@"GameData/cef"] stringByAppendingPathComponent:(url ?: @"")];
-            if ([NSFileManager.defaultManager fileExistsAtPath:localPath]) {
-                NSURL *fileURL = [NSURL fileURLWithPath:localPath];
-                NSURL *readRoot = [NSURL fileURLWithPath:[docs stringByAppendingPathComponent:@"GameData/cef"]];
-                [wv loadFileURL:fileURL allowingReadAccessToURL:readRoot];
-                return;
-            }
-        }
-        if (target && target.isFileURL) {
-            [wv loadFileURL:target allowingReadAccessToURL:target.URLByDeletingLastPathComponent];
-        } else if (target) {
-            [wv loadRequest:[NSURLRequest requestWithURL:target]];
-        }
+        [self loadUrlIntoWebView:wv rawUrl:url];
     });
+}
+
+- (void)destroyBrowserSync:(NSInteger)browserId {
+    WKWebView *wv = self.browsers[@(browserId)];
+    if (!wv) return;
+    [wv.configuration.userContentController removeScriptMessageHandlerForName:@"rlCef"];
+    [wv stopLoading];
+    [wv removeFromSuperview];
+    [self.browsers removeObjectForKey:@(browserId)];
+    [self.loadedBrowsers removeObject:@(browserId)];
+    [self.pendingScripts removeObjectForKey:@(browserId)];
 }
 
 - (void)destroyBrowser:(NSInteger)browserId {
     dispatch_async(dispatch_get_main_queue(), ^{
-        WKWebView *wv = self.browsers[@(browserId)];
-        if (!wv) return;
-        [wv.configuration.userContentController removeScriptMessageHandlerForName:@"rlCef"];
-        [wv stopLoading];
-        [wv removeFromSuperview];
-        [self.browsers removeObjectForKey:@(browserId)];
+        [self destroyBrowserSync:browserId];
     });
 }
 
@@ -132,7 +304,7 @@
     dispatch_async(dispatch_get_main_queue(), ^{
         NSArray<NSNumber *> *keys = self.browsers.allKeys.copy;
         for (NSNumber *k in keys) {
-            [self destroyBrowser:k.integerValue];
+            [self destroyBrowserSync:k.integerValue];
         }
     });
 }
@@ -151,6 +323,29 @@
     });
 }
 
+- (void)setBrowserLayer:(NSInteger)browserId layer:(NSInteger)layer {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        WKWebView *wv = self.browsers[@(browserId)];
+        if (wv) wv.layer.zPosition = (CGFloat)layer;
+    });
+}
+
+- (void)loadUrl:(NSInteger)browserId url:(NSString *)url {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        WKWebView *wv = self.browsers[@(browserId)];
+        if (!wv) return;
+        [self.loadedBrowsers removeObject:@(browserId)];
+        [self loadUrlIntoWebView:wv rawUrl:url];
+    });
+}
+
+- (void)reloadBrowser:(NSInteger)browserId {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        WKWebView *wv = self.browsers[@(browserId)];
+        if (wv) [wv reload];
+    });
+}
+
 - (void)emitToBrowser:(NSInteger)browserId eventName:(NSString *)eventName argsJson:(NSString *)argsJson {
     NSString *safeArgs = (argsJson.length > 0) ? argsJson : @"[]";
     NSData *evData = [NSJSONSerialization dataWithJSONObject:@[eventName ?: @""] options:0 error:nil];
@@ -163,14 +358,47 @@
     if (!script.length) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         WKWebView *wv = self.browsers[@(browserId)];
-        if (wv) [wv evaluateJavaScript:script completionHandler:nil];
+        if (!wv) return;
+        if (![self.loadedBrowsers containsObject:@(browserId)]) {
+            NSMutableArray *q = self.pendingScripts[@(browserId)];
+            if (q && q.count < 128) [q addObject:script];
+            return;
+        }
+        [wv evaluateJavaScript:script completionHandler:nil];
     });
 }
 
+#pragma mark - WKNavigationDelegate
+
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+    (void)navigation;
+    NSInteger browserId = webView.tag - 94000;
+    [self.loadedBrowsers addObject:@(browserId)];
+    NSMutableArray<NSString *> *q = self.pendingScripts[@(browserId)];
+    if (q.count > 0) {
+        NSArray<NSString *> *copy = [q copy];
+        [q removeAllObjects];
+        for (NSString *js in copy) {
+            [webView evaluateJavaScript:js completionHandler:nil];
+        }
+    }
+}
+
+#pragma mark - WKScriptMessageHandler
+
 - (void)userContentController:(WKUserContentController *)userContentController didReceiveScriptMessage:(WKScriptMessage *)message {
+    (void)userContentController;
     if (![message.name isEqualToString:@"rlCef"] || ![message.body isKindOfClass:NSDictionary.class]) return;
     NSDictionary *dict = (NSDictionary *)message.body;
+    NSString *cmd = [dict[@"cmd"] isKindOfClass:NSString.class] ? dict[@"cmd"] : @"emit";
     NSInteger browserId = [dict[@"browserId"] integerValue];
+
+    if ([cmd isEqualToString:@"focus"]) {
+        BOOL focused = [dict[@"focused"] boolValue];
+        [self setBrowserFocused:browserId focused:focused];
+        return;
+    }
+
     NSString *eventName = [dict[@"event"] isKindOfClass:NSString.class] ? dict[@"event"] : @"";
     NSArray *args = [dict[@"args"] isKindOfClass:NSArray.class] ? dict[@"args"] : @[];
     if (self.eventHandler && eventName.length) {

@@ -17,6 +17,7 @@
 #import "ZonaAppleDataSync.h"
 #import "ZonaApplePathRedirect.h"
 #import "RealLifeCefOverlay.h"
+#import "OmpCefClient.h"
 #import "RealLifeFlutterBridge.h"
 #include "SampIOSSession.h"
 #include "GTAIOSBridge.h"
@@ -272,6 +273,12 @@ static NSString *RLStripSampColors(NSString *text) {
             }
         }];
 
+        [[OmpCefClient shared] setOnStatusMessage:^(NSString *msg) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [weakSelf appendChatText:msg rgba:0x66CCFFFFu];
+            });
+        }];
+
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardWillChange:) name:UIKeyboardWillShowNotification object:nil];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardWillHide:) name:UIKeyboardWillHideNotification object:nil];
     }
@@ -464,11 +471,18 @@ static NSString *RLStripSampColors(NSString *text) {
         [self.panel addSubview:v];
     }
 
+    self.chatContainer.layer.zPosition = 9999;
+    self.floatingButton.layer.zPosition = 10000;
+    self.chatToggleButton.layer.zPosition = 10000;
+    self.panel.layer.zPosition = 10001;
+    self.chatInputBar.layer.zPosition = 10002;
+
     // --- 5. SA-MP Dialog Modal ---
     self.dialogBackdrop = [UIView new];
     self.dialogBackdrop.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.62];
     self.dialogBackdrop.translatesAutoresizingMaskIntoConstraints = NO;
     self.dialogBackdrop.hidden = YES;
+    self.dialogBackdrop.layer.zPosition = 10003;
     [window addSubview:self.dialogBackdrop];
 
     self.dialogCard = [UIView new];
