@@ -33,6 +33,16 @@ on:
         required: false
         default: true
         type: boolean
+      enable_flutter_ui:
+        description: "Bundle Real Life Flutter UI (App.framework + Flutter.framework)"
+        required: false
+        default: true
+        type: boolean
+      enable_static_hooks:
+        description: "Apply W^X-safe static ARM64 trampoline hooks (RLHK) for ESign"
+        required: false
+        default: true
+        type: boolean
       runner:
         description: "macOS runner (use Intel if ARM64 queue is busy)"
         required: false
@@ -102,6 +112,23 @@ jobs:
           echo "GTA_APP_PATH=$GTA_APP_PATH" >> "$GITHUB_ENV"
           df -h
 
+      - name: Set up Flutter (optional Flutter UI overlay)
+        if: ${{ inputs.enable_flutter_ui != false }}
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Build Real Life Flutter iOS frameworks
+        if: ${{ inputs.enable_flutter_ui != false }}
+        working-directory: FlutterUI
+        run: |
+          set -euxo pipefail
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter build ios-framework --release --no-debug --no-profile --output="$RUNNER_TEMP/flutter-frameworks"
+          ls -lh "$RUNNER_TEMP/flutter-frameworks/Release"
+
       - name: Compile runtime and build GTA-host IPA
         env:
           SIGNING_IDENTITY: "-"
@@ -109,12 +136,14 @@ jobs:
           BUNDLE_ID: com.reallife.game
           APP_NAME: Real Life Roleplay
           IPA_NAME: RealLifeRoleplay.ipa
-          VERSION_NAME: "0.9.2"
-          VERSION_CODE: "11"
+          VERSION_NAME: "1.0.0"
+          VERSION_CODE: "12"
           SERVER_HOST: ${{ inputs.server_host || '192.168.100.210' }}
           SERVER_PORT: ${{ inputs.server_port || '7777' }}
           API_BASE_URL: ${{ inputs.api_base_url || 'http://192.168.100.210:3332' }}
           SLIM_IPA: ${{ inputs.slim_ipa && '1' || '0' }}
+          ENABLE_STATIC_HOOKS: ${{ inputs.enable_static_hooks != false && '1' || '0' }}
+          FLUTTER_FRAMEWORKS_DIR: ${{ inputs.enable_flutter_ui != false && format('{0}/flutter-frameworks/Release', runner.temp) || '' }}
         run: |
           set -euxo pipefail
           chmod +x Scripts/build_gta_host_ipa.sh
@@ -130,6 +159,8 @@ jobs:
           SERVER_PORT="$SERVER_PORT" \
           API_BASE_URL="$API_BASE_URL" \
           SLIM_IPA="$SLIM_IPA" \
+          ENABLE_STATIC_HOOKS="$ENABLE_STATIC_HOOKS" \
+          FLUTTER_FRAMEWORKS_DIR="$FLUTTER_FRAMEWORKS_DIR" \
           ./Scripts/build_gta_host_ipa.sh
 
       - name: Verify output

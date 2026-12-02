@@ -1,9 +1,11 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace zonaapple {
 
@@ -35,6 +37,8 @@ struct SampStatus {
     bool gameplayActive = false;
     uint16_t localPlayerId = 0xFFFF;
     int remotePlayers = 0;
+    int vehicles = 0;
+    int objects = 0;
 };
 
 struct SampChatMessage {
@@ -51,11 +55,17 @@ struct SampDialog {
     std::string info;
 };
 
+struct SampCustomPacket {
+    uint8_t packetId = 0; // 220=CEF, 253=ZoneDome, 254=PedClothes
+    std::vector<uint8_t> payload;
+};
+
 class SampIOSSession {
 public:
     using StatusCallback = std::function<void(const SampStatus&)>;
     using ChatCallback = std::function<void(const SampChatMessage&)>;
     using DialogCallback = std::function<void(const SampDialog&)>;
+    using CustomPacketCallback = std::function<void(const SampCustomPacket&)>;
 
     SampIOSSession();
     ~SampIOSSession();
@@ -65,6 +75,7 @@ public:
 
     void setChatCallback(ChatCallback callback);
     void setDialogCallback(DialogCallback callback);
+    void setCustomPacketCallback(CustomPacketCallback callback);
 
     bool start(const std::string& host,
                unsigned short port,
@@ -80,6 +91,9 @@ public:
                             uint8_t buttonId,
                             int16_t listItem,
                             const std::string& inputText);
+    bool requestSpawn();
+    bool sendRawPacket(const uint8_t* data, size_t length);
+    bool sendCefEvent(const std::string& jsonOrPayload);
 
 private:
     struct Impl;

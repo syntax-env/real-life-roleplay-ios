@@ -42,6 +42,11 @@ constexpr int kRpcServerJoin = 137;
 constexpr int kRpcServerQuit = 138;
 constexpr int kRpcInitGame = 139;
 constexpr int kRpcWorldPlayerAdd = 32;
+constexpr int kRpcCreateObject = 44;
+constexpr int kRpcSetObjectPos = 45;
+constexpr int kRpcDestroyObject = 47;
+constexpr int kRpcWorldVehicleAdd = 164;
+constexpr int kRpcWorldVehicleRemove = 165;
 constexpr int kRpcWorldPlayerDeath = 166;
 constexpr int kRpcWorldPlayerRemove = 163;
 constexpr int kRpcSetPlayerSkin = 153;
@@ -49,6 +54,10 @@ constexpr int kRpcSetPlayerPos = 12;
 constexpr int kRpcSetPlayerFacingAngle = 19;
 constexpr int kRpcSetSpawnInfo = 68;
 constexpr int kRpcSetArmedWeapon = 67;
+constexpr uint8_t kPktVehicleSync = 200;
+constexpr uint8_t kPktCef = 220;
+constexpr uint8_t kPktZoneDome = 253;
+constexpr uint8_t kPktPedClothes = 254;
 constexpr int kSampNetVersion = 4057;
 constexpr const char* kAuthBS = "15121F6F18550C00AC4B4F8A167D0379BB0ACA99043";
 constexpr const char* kClientVersion = "0.3.7-R4";
@@ -147,15 +156,41 @@ struct SampIOSSession::Impl {
         bool pendingModelChange = false;
     };
 
+    struct RemoteVehicleState {
+        uint16_t vehicleId = 0;
+        int modelId = 411;
+        float x = 0.0f;
+        float y = 0.0f;
+        float z = 0.0f;
+        float headingRadians = 0.0f;
+        int color1 = 0;
+        int color2 = 0;
+        float health = 1000.0f;
+        void* vehicle = nullptr;
+        bool pendingSpawn = true;
+    };
+
+    struct WorldObjectState {
+        uint16_t objectId = 0;
+        int modelId = 0;
+        float x = 0.0f;
+        float y = 0.0f;
+        float z = 0.0f;
+        float headingRadians = 0.0f;
+        void* object = nullptr;
+        bool pendingSpawn = true;
+    };
+
     struct PlayerDirectoryEntry {
         std::string name;
         uint32_t color = 0xFFFFFFFF;
     };
 
     struct OutgoingAction {
-        enum class Kind { Chat, Command, DialogResponse };
+        enum class Kind { Chat, Command, DialogResponse, RequestSpawn, RawPacket };
         Kind kind = Kind::Chat;
         std::string text;
+        std::vector<uint8_t> rawBytes;
         int16_t dialogId = -1;
         uint8_t buttonId = 0;
         int16_t listItem = -1;
@@ -171,6 +206,7 @@ struct SampIOSSession::Impl {
     StatusCallback callback;
     ChatCallback chatCallback;
     DialogCallback dialogCallback;
+    CustomPacketCallback customPacketCallback;
     RakClient* activeClient = nullptr;
     std::string localNickname;
 
@@ -187,6 +223,11 @@ struct SampIOSSession::Impl {
     int rpcWorldPlayerAdd = kRpcWorldPlayerAdd;
     int rpcWorldPlayerRemove = kRpcWorldPlayerRemove;
     int rpcWorldPlayerDeath = kRpcWorldPlayerDeath;
+    int rpcWorldVehicleAdd = kRpcWorldVehicleAdd;
+    int rpcWorldVehicleRemove = kRpcWorldVehicleRemove;
+    int rpcCreateObject = kRpcCreateObject;
+    int rpcSetObjectPos = kRpcSetObjectPos;
+    int rpcDestroyObject = kRpcDestroyObject;
     int rpcServerJoin = kRpcServerJoin;
     int rpcServerQuit = kRpcServerQuit;
     int rpcSetPlayerSkin = kRpcSetPlayerSkin;
@@ -196,6 +237,8 @@ struct SampIOSSession::Impl {
     int rpcSetArmedWeapon = kRpcSetArmedWeapon;
 
     std::unordered_map<uint16_t, RemotePedState> remotePeds;
+    std::unordered_map<uint16_t, RemoteVehicleState> remoteVehicles;
+    std::unordered_map<uint16_t, WorldObjectState> worldObjects;
     std::unordered_map<uint16_t, PlayerDirectoryEntry> playerDirectory;
     SpawnInfoNet localSpawnInfo{};
     bool hasLocalSpawnInfo = false;
@@ -223,6 +266,20 @@ struct SampIOSSession::Impl {
         if (cb) cb(dialog);
     }
 
+    void emitCustomPacket(uint8_t packetId, const uint8_t* data, size_t len) {
+        CustomPacketCallback cb;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            cb = customPacketCallback;
+        }
+        if (cb && data && len > 0) {
+            SampCustomPacket pkt;
+            pkt.packetId = packetId;
+            pkt.payload.assign(data, data + len);
+            cb(pkt);
+        }
+    }
+
     void publish(SampPhase phase, std::string message, RakClient* client = nullptr) {
         SampStatus snapshot;
         StatusCallback cb;
@@ -235,6 +292,8 @@ struct SampIOSSession::Impl {
                 current.ping = client->GetLastPing();
             }
             current.remotePlayers = static_cast<int>(remotePeds.size());
+            current.vehicles = static_cast<int>(remoteVehicles.size());
+            current.objects = static_cast<int>(worldObjects.size());
             snapshot = current;
             cb = callback;
         }
@@ -249,6 +308,8 @@ struct SampIOSSession::Impl {
             current.phase = current.localSpawned ? SampPhase::GameplayActive : current.phase;
             current.gameplayActive = current.localSpawned;
             current.remotePlayers = static_cast<int>(remotePeds.size());
+            current.vehicles = static_cast<int>(remoteVehicles.size());
+            current.objects = static_cast<int>(worldObjects.size());
             current.message = message;
             snapshot = current;
             cb = callback;
@@ -266,6 +327,11 @@ struct SampIOSSession::Impl {
     static void onWorldPlayerAdd(RPCParameters* p) { if (auto* impl = active()) impl->handleWorldPlayerAdd(p); }
     static void onWorldPlayerRemove(RPCParameters* p) { if (auto* impl = active()) impl->handleWorldPlayerRemove(p); }
     static void onWorldPlayerDeath(RPCParameters* p) { if (auto* impl = active()) impl->handleWorldPlayerRemove(p); }
+    static void onWorldVehicleAdd(RPCParameters* p) { if (auto* impl = active()) impl->handleWorldVehicleAdd(p); }
+    static void onWorldVehicleRemove(RPCParameters* p) { if (auto* impl = active()) impl->handleWorldVehicleRemove(p); }
+    static void onCreateObject(RPCParameters* p) { if (auto* impl = active()) impl->handleCreateObject(p); }
+    static void onSetObjectPos(RPCParameters* p) { if (auto* impl = active()) impl->handleSetObjectPos(p); }
+    static void onDestroyObject(RPCParameters* p) { if (auto* impl = active()) impl->handleDestroyObject(p); }
     static void onServerJoin(RPCParameters* p) { if (auto* impl = active()) impl->handleServerJoin(p); }
     static void onServerQuit(RPCParameters* p) { if (auto* impl = active()) impl->handleServerQuit(p); }
     static void onSetPlayerSkin(RPCParameters* p) { if (auto* impl = active()) impl->handleSetPlayerSkin(p); }
@@ -284,6 +350,11 @@ struct SampIOSSession::Impl {
         client.RegisterAsRemoteProcedureCall(&rpcWorldPlayerAdd, &Impl::onWorldPlayerAdd);
         client.RegisterAsRemoteProcedureCall(&rpcWorldPlayerRemove, &Impl::onWorldPlayerRemove);
         client.RegisterAsRemoteProcedureCall(&rpcWorldPlayerDeath, &Impl::onWorldPlayerDeath);
+        client.RegisterAsRemoteProcedureCall(&rpcWorldVehicleAdd, &Impl::onWorldVehicleAdd);
+        client.RegisterAsRemoteProcedureCall(&rpcWorldVehicleRemove, &Impl::onWorldVehicleRemove);
+        client.RegisterAsRemoteProcedureCall(&rpcCreateObject, &Impl::onCreateObject);
+        client.RegisterAsRemoteProcedureCall(&rpcSetObjectPos, &Impl::onSetObjectPos);
+        client.RegisterAsRemoteProcedureCall(&rpcDestroyObject, &Impl::onDestroyObject);
         client.RegisterAsRemoteProcedureCall(&rpcServerJoin, &Impl::onServerJoin);
         client.RegisterAsRemoteProcedureCall(&rpcServerQuit, &Impl::onServerQuit);
         client.RegisterAsRemoteProcedureCall(&rpcSetPlayerSkin, &Impl::onSetPlayerSkin);
@@ -303,6 +374,11 @@ struct SampIOSSession::Impl {
         client.UnregisterAsRemoteProcedureCall(&rpcWorldPlayerAdd);
         client.UnregisterAsRemoteProcedureCall(&rpcWorldPlayerRemove);
         client.UnregisterAsRemoteProcedureCall(&rpcWorldPlayerDeath);
+        client.UnregisterAsRemoteProcedureCall(&rpcWorldVehicleAdd);
+        client.UnregisterAsRemoteProcedureCall(&rpcWorldVehicleRemove);
+        client.UnregisterAsRemoteProcedureCall(&rpcCreateObject);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetObjectPos);
+        client.UnregisterAsRemoteProcedureCall(&rpcDestroyObject);
         client.UnregisterAsRemoteProcedureCall(&rpcServerJoin);
         client.UnregisterAsRemoteProcedureCall(&rpcServerQuit);
         client.UnregisterAsRemoteProcedureCall(&rpcSetPlayerSkin);
@@ -366,6 +442,13 @@ struct SampIOSSession::Impl {
                 if (len > 0) bs.Write(action.text.data(), len);
                 client.RPC(&rpcDialogResponse, &bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0,
                            false, UNASSIGNED_NETWORK_ID, nullptr);
+            } else if (action.kind == OutgoingAction::Kind::RequestSpawn) {
+                sendRequestSpawn();
+            } else if (action.kind == OutgoingAction::Kind::RawPacket && !action.rawBytes.empty()) {
+                RakNet::BitStream bs;
+                bs.Write(reinterpret_cast<const char*>(action.rawBytes.data()),
+                         static_cast<unsigned int>(action.rawBytes.size()));
+                client.Send(&bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
             }
         }
     }
@@ -740,14 +823,195 @@ struct SampIOSSession::Impl {
 #if defined(__APPLE__)
         std::vector<void*> peds;
         for (auto& entry : remotePeds) if (entry.second.ped) peds.push_back(entry.second.ped);
-        if (!peds.empty()) {
-            runOnMainSync([&peds] {
+        std::vector<void*> vehs;
+        for (auto& entry : remoteVehicles) if (entry.second.vehicle) vehs.push_back(entry.second.vehicle);
+        std::vector<void*> objs;
+        for (auto& entry : worldObjects) if (entry.second.object) objs.push_back(entry.second.object);
+        if (!peds.empty() || !vehs.empty() || !objs.empty()) {
+            runOnMainSync([&peds, &vehs, &objs] {
                 auto& engine = GTAIOSMappedEngine::shared();
                 for (void* ped : peds) engine.destroyRemoteCivilianPed(ped);
+                for (void* veh : vehs) engine.destroyVehicle(veh);
+                for (void* obj : objs) engine.destroyWorldObject(obj);
             });
         }
 #endif
         remotePeds.clear();
+        remoteVehicles.clear();
+        worldObjects.clear();
+    }
+
+    void handleWorldVehicleAdd(RPCParameters* params) {
+        if (!params || !params->input || params->numberOfBitsOfData < 24 * 8) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t vehId = 0;
+        int32_t modelId = 0;
+        float x = 0.0f, y = 0.0f, z = 0.0f, angle = 0.0f;
+        uint8_t c1 = 0, c2 = 0;
+        float health = 1000.0f;
+        if (!bs.Read(vehId) || !bs.Read(modelId) || !bs.Read(x) || !bs.Read(y) || !bs.Read(z) ||
+            !bs.Read(angle) || !bs.Read(c1) || !bs.Read(c2) || !bs.Read(health)) return;
+        if (modelId < 400 || modelId > 611) return;
+
+        auto& st = remoteVehicles[vehId];
+        st.vehicleId = vehId;
+        st.modelId = modelId;
+        st.x = x; st.y = y; st.z = z;
+        st.headingRadians = degreesToRadians(angle);
+        st.color1 = c1;
+        st.color2 = c2;
+        st.health = health;
+        st.pendingSpawn = (st.vehicle == nullptr);
+        pumpVehicles();
+    }
+
+    void handleWorldVehicleRemove(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t vehId = 0;
+        if (!bs.Read(vehId)) return;
+        auto it = remoteVehicles.find(vehId);
+        if (it == remoteVehicles.end()) return;
+#if defined(__APPLE__)
+        if (it->second.vehicle) {
+            void* veh = it->second.vehicle;
+            runOnMainSync([veh] { GTAIOSMappedEngine::shared().destroyVehicle(veh); });
+        }
+#endif
+        remoteVehicles.erase(it);
+    }
+
+    void handleVehicleSync(Packet* packet) {
+        if (!packet || !packet->data || packet->length < 30) return;
+        RakNet::BitStream bs(packet->data, packet->length, false);
+        if (packet->data[0] == ID_TIMESTAMP) {
+            if (packet->length <= 5) return;
+            bs.IgnoreBits(40);
+        }
+        uint8_t pktId = 0;
+        uint16_t playerId = 0, vehId = 0;
+        uint16_t lr = 0, ud = 0, keys = 0;
+        float qw = 1.0f, qx = 0.0f, qy = 0.0f, qz = 0.0f;
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        if (!bs.Read(pktId) || pktId != kPktVehicleSync || !bs.Read(playerId) || !bs.Read(vehId)) return;
+        if (!bs.Read(lr) || !bs.Read(ud) || !bs.Read(keys)) return;
+        if (!bs.Read(qw) || !bs.Read(qx) || !bs.Read(qy) || !bs.Read(qz)) return;
+        if (!bs.Read(x) || !bs.Read(y) || !bs.Read(z)) return;
+
+        auto it = remoteVehicles.find(vehId);
+        if (it == remoteVehicles.end()) return;
+        const float yaw = std::atan2(2.0f * (qw * qz + qx * qy), 1.0f - 2.0f * (qy * qy + qz * qz));
+        it->second.x = x; it->second.y = y; it->second.z = z;
+        it->second.headingRadians = yaw;
+#if defined(__APPLE__)
+        if (it->second.vehicle) {
+            void* veh = it->second.vehicle;
+            runOnMainSync([veh, x, y, z, yaw] {
+                GTAIOSMappedEngine::shared().setEntityTransform(veh, {x, y, z}, yaw, true);
+            });
+        }
+#endif
+    }
+
+    void handleCreateObject(RPCParameters* params) {
+        if (!params || !params->input || params->numberOfBitsOfData < 30 * 8) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t objId = 0;
+        uint32_t modelId = 0;
+        float x = 0.0f, y = 0.0f, z = 0.0f, rx = 0.0f, ry = 0.0f, rz = 0.0f;
+        if (!bs.Read(objId) || !bs.Read(modelId) || !bs.Read(x) || !bs.Read(y) || !bs.Read(z) ||
+            !bs.Read(rx) || !bs.Read(ry) || !bs.Read(rz)) return;
+        if (modelId == 0 || modelId >= 20000) return;
+
+        auto& st = worldObjects[objId];
+        st.objectId = objId;
+        st.modelId = static_cast<int>(modelId);
+        st.x = x; st.y = y; st.z = z;
+        st.headingRadians = degreesToRadians(rz);
+        st.pendingSpawn = (st.object == nullptr);
+        pumpObjects();
+    }
+
+    void handleSetObjectPos(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t objId = 0;
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        if (!bs.Read(objId) || !bs.Read(x) || !bs.Read(y) || !bs.Read(z)) return;
+        auto it = worldObjects.find(objId);
+        if (it == worldObjects.end()) return;
+        it->second.x = x; it->second.y = y; it->second.z = z;
+#if defined(__APPLE__)
+        if (it->second.object) {
+            void* obj = it->second.object;
+            runOnMainSync([obj, x, y, z] {
+                GTAIOSMappedEngine::shared().setEntityPosition(obj, {x, y, z}, true);
+            });
+        }
+#endif
+    }
+
+    void handleDestroyObject(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t objId = 0;
+        if (!bs.Read(objId)) return;
+        auto it = worldObjects.find(objId);
+        if (it == worldObjects.end()) return;
+#if defined(__APPLE__)
+        if (it->second.object) {
+            void* obj = it->second.object;
+            runOnMainSync([obj] { GTAIOSMappedEngine::shared().destroyWorldObject(obj); });
+        }
+#endif
+        worldObjects.erase(it);
+    }
+
+    void pumpVehicles() {
+#if defined(__APPLE__)
+        for (auto& pair : remoteVehicles) {
+            auto& st = pair.second;
+            if (!st.pendingSpawn || st.vehicle) continue;
+            void* created = nullptr;
+            const int model = st.modelId;
+            const GTAVec3 pos{st.x, st.y, st.z};
+            const float heading = st.headingRadians;
+            const int c1 = st.color1, c2 = st.color2;
+            const float hp = st.health;
+            runOnMainSync([&] {
+                created = GTAIOSMappedEngine::shared().createVehicle(model, pos, heading, c1, c2, hp);
+            });
+            if (created) {
+                st.vehicle = created;
+                st.pendingSpawn = false;
+            }
+        }
+#endif
+    }
+
+    void pumpObjects() {
+#if defined(__APPLE__)
+        for (auto& pair : worldObjects) {
+            auto& st = pair.second;
+            if (!st.pendingSpawn || st.object) continue;
+            void* created = nullptr;
+            const int model = st.modelId;
+            const GTAVec3 pos{st.x, st.y, st.z};
+            const float heading = st.headingRadians;
+            runOnMainSync([&] {
+                created = GTAIOSMappedEngine::shared().createWorldObject(model, pos, heading);
+            });
+            if (created) {
+                st.object = created;
+                st.pendingSpawn = false;
+            }
+        }
+#endif
     }
 
     void pumpLocalModelChange() {
@@ -927,6 +1191,8 @@ struct SampIOSSession::Impl {
         pumpLocalSpawn();
         pumpLocalModelChange();
         pumpRemoteSpawns();
+        pumpVehicles();
+        pumpObjects();
         sendLocalOnFoot(client, now);
     }
 
@@ -1018,6 +1284,30 @@ struct SampIOSSession::Impl {
                             sent ? "ClientJoin 0.3.7-R4 sent; waiting for InitGame." : "Failed to send RPC_ClientJoin.", &client);
                 } else if (id == ID_PLAYER_SYNC) {
                     handlePlayerSync(packet);
+                } else if (id == kPktVehicleSync) {
+                    handleVehicleSync(packet);
+                } else if (id == kPktCef || id == kPktZoneDome || id == kPktPedClothes) {
+                    // Handle Packet 254 SUB_SET_CUSTOM_SKIN (7) directly for NEWTHINGS / custom skins
+                    if (id == kPktPedClothes && packet->length >= 8 && packet->data[1] == 7) {
+                        uint16_t rawPid = 0;
+                        int32_t skinId = 0;
+                        std::memcpy(&rawPid, packet->data + 2, 2);
+                        std::memcpy(&skinId, packet->data + 4, 4);
+                        if (skinId >= 0 && skinId < 20000) {
+                            uint16_t localId = kInvalidPlayerId;
+                            { std::lock_guard<std::mutex> lock(mutex); localId = current.localPlayerId; }
+                            if (rawPid == 0xFFFF || rawPid == localId) {
+                                pendingLocalModel = skinId;
+                            } else {
+                                auto it = remotePeds.find(rawPid);
+                                if (it != remotePeds.end()) {
+                                    it->second.skin = skinId;
+                                    it->second.pendingModelChange = true;
+                                }
+                            }
+                        }
+                    }
+                    emitCustomPacket(id, packet->data, packet->length);
                 } else if (id == ID_CONNECTION_ATTEMPT_FAILED) {
                     publish(SampPhase::ConnectionFailed, "Could not connect to SA-MP server. Check IP, port, Wi-Fi & firewall.", &client);
                     emitChat(0xFF5555FF, "The server didn't respond. Check IP/port and local Wi-Fi firewall.");
@@ -1088,6 +1378,11 @@ void SampIOSSession::setDialogCallback(DialogCallback callback) {
     impl_->dialogCallback = std::move(callback);
 }
 
+void SampIOSSession::setCustomPacketCallback(CustomPacketCallback callback) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->customPacketCallback = std::move(callback);
+}
+
 bool SampIOSSession::start(const std::string& host, unsigned short port, const std::string& nickname,
                            const std::string& password, StatusCallback callback) {
     if (impl_->isRunning) return false;
@@ -1121,6 +1416,39 @@ bool SampIOSSession::sendChatOrCommand(const std::string& text) {
     std::lock_guard<std::mutex> lock(impl_->outgoingMutex);
     impl_->outgoingQueue.push_back(std::move(action));
     return true;
+}
+
+bool SampIOSSession::requestSpawn() {
+    if (!impl_->isRunning) return false;
+    Impl::OutgoingAction action{};
+    action.kind = Impl::OutgoingAction::Kind::RequestSpawn;
+    std::lock_guard<std::mutex> lock(impl_->outgoingMutex);
+    impl_->outgoingQueue.push_back(std::move(action));
+    return true;
+}
+
+bool SampIOSSession::sendRawPacket(const uint8_t* data, size_t length) {
+    if (!impl_->isRunning || !data || length == 0) return false;
+    Impl::OutgoingAction action{};
+    action.kind = Impl::OutgoingAction::Kind::RawPacket;
+    action.rawBytes.assign(data, data + length);
+    std::lock_guard<std::mutex> lock(impl_->outgoingMutex);
+    impl_->outgoingQueue.push_back(std::move(action));
+    return true;
+}
+
+bool SampIOSSession::sendCefEvent(const std::string& jsonOrPayload) {
+    if (!impl_->isRunning || jsonOrPayload.empty()) return false;
+    std::vector<uint8_t> buf;
+    buf.reserve(5 + jsonOrPayload.size());
+    buf.push_back(kPktCef);
+    const uint32_t len = static_cast<uint32_t>(jsonOrPayload.size());
+    buf.push_back(static_cast<uint8_t>(len & 0xFF));
+    buf.push_back(static_cast<uint8_t>((len >> 8) & 0xFF));
+    buf.push_back(static_cast<uint8_t>((len >> 16) & 0xFF));
+    buf.push_back(static_cast<uint8_t>((len >> 24) & 0xFF));
+    buf.insert(buf.end(), jsonOrPayload.begin(), jsonOrPayload.end());
+    return sendRawPacket(buf.data(), buf.size());
 }
 
 bool SampIOSSession::sendDialogResponse(int16_t dialogId,

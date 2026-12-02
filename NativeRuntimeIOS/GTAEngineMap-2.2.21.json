@@ -2,7 +2,7 @@
   "gta_short_version": "2.2.21",
   "gta_build": "2025.0311.1526",
   "architecture": "arm64-apple-ios",
-  "mapping_method": "ARM64 Ghidra control-flow + RTTI/vtable + PedPool layout + byte-signature validation against exact GTA iOS 2.2.21 Mach-O",
+  "mapping_method": "ARM64 Ghidra control-flow + RTTI/vtable + Ped/Vehicle/ObjectPool layout + byte-signature validation against exact GTA iOS 2.2.21 Mach-O",
   "functions": {
     "FindPlayerCoors": "0x00190FC8",
     "FindPlayerHeading": "0x00191860",
@@ -19,7 +19,16 @@
     "CEntity::RenderPostSync": "0x001431F0",
     "CPlaceableSimpleToMatrix": "0x0016C590",
     "CMatrix::CopySync": "0x0022A654",
-    "CMatrix::SetRotateZ": "0x0022A7C8"
+    "CMatrix::SetRotateZ": "0x0022A7C8",
+    "CreateVehicleByModel": "0x00096124",
+    "CVehicle::OperatorNew": "0x00408960",
+    "CVehicle::OperatorDelete": "0x0040889C",
+    "CAutomobile::CAutomobile": "0x003D7D48",
+    "CAutomobile::DeletingDestructor": "0x003D86C8",
+    "CObject::OperatorNew": "0x00235850",
+    "CObject::OperatorDelete": "0x00235808",
+    "CObject::CObject": "0x00235448",
+    "CObject::DeletingDestructor": "0x002357B0"
   },
   "globals": {
     "CurrentPlayerIndex": "0x00741E18",
@@ -27,25 +36,19 @@
     "PlayerInfoStride": "0x1D8",
     "PedPool": "0x00734FD8",
     "PedPoolStride": "0x9C8",
+    "VehiclePool": "0x00734FE0",
+    "ObjectPool": "0x00734FF0",
+    "ModelInfoPtrs": "0x007BC170",
     "StreamingModelState": "0x0086762C",
     "StreamingModelStateStride": "0x14"
   },
-  "notes": "RVAs relativos ao header Mach-O carregado. Perfil 0.8 valida assinaturas e âncoras RTTI antes de ativar spawn/destruição de CCivilianPed e sync on-foot.",
+  "notes": "RVAs relativos ao header Mach-O carregado. Perfil 1.0 valida assinaturas e âncoras RTTI antes de ativar peds, veículos (todas as 11 classes via factory 0x096124), objetos (CObject) e hooks estáticos W^X (RLHK).",
   "dyld_resolution": "resolve loaded image named gtasa; do not assume dyld image index 0",
   "reference_sources": [
     "supplied Android SA-MP native core / libGTASA ARM64 mappings",
     "squ1dd13/gtasa-ios-ghidra (actual DB requires Git LFS blobs)",
     "squ1dd13/CLEO-iOS public source (ASLR/image handling and known historical hook targets)"
   ],
-  "reference_only_cleo_ios_targets": {
-    "script_tick": "0x1001D0F40",
-    "find_absolute_path": "0x1004E4C48",
-    "load_cd_directory": "0x1002F0E18",
-    "update_pads": "0x100244908",
-    "do_game_state": "0x1004B6A54",
-    "reset_before_start": "0x1002CE55C"
-  },
-  "reference_warning": "CLEO-iOS target addresses are reference-only and are NOT invoked by Zona Apple 2.2.21 unless separately remapped and signature-validated.",
   "layouts": {
     "CPlaceable": {
       "position_x": "0x08",
@@ -69,6 +72,18 @@
       "pool_slot_stride": "0x9C8",
       "vtable": "0x004A70F8",
       "rtti": "0x004A71D0"
+    },
+    "CVehicle": {
+      "color1": "0x574",
+      "color2": "0x575",
+      "health": "0x634",
+      "automobile_vtable": "0x004B2E88",
+      "automobile_rtti": "0x004B30C8"
+    },
+    "CObject": {
+      "allocation_size": "0x1F8",
+      "vtable": "0x004A6F28",
+      "rtti": "0x004A6FE8"
     }
   }
 }

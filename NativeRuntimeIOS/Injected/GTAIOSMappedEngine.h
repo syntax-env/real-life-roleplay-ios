@@ -15,8 +15,12 @@ struct GTAIOSMappedStatus {
     bool pedCoreReady = false;
     bool entityCoreReady = false;
     bool remotePedCoreReady = false;
+    bool vehicleCoreReady = false;
+    bool objectCoreReady = false;
+    bool staticHooksReady = false;
     bool gtaImageResolved = false;
     uint32_t gtaImageIndex = UINT32_MAX;
+    uint32_t staticHookCount = 0;
     intptr_t gtaImageSlide = 0;
     uintptr_t gtaImageBase = 0;
     std::string diagnostic;
@@ -47,11 +51,19 @@ public:
     bool setEntityTransform(void* entity, const GTAVec3& position, float headingRadians,
                             bool updateWorld = true) const;
 
-    // Runtime multiplayer bridge. Remote SA-MP players are represented by
-    // CCivilianPed until a safe multi-CPlayerPed slot bridge is fully mapped.
+    // Runtime multiplayer bridge: remote peds, vehicles (all 11 classes), and world objects.
     void* createRemoteCivilianPed(int model, int pedType, const GTAVec3& position,
                                   float headingRadians) const;
     bool destroyRemoteCivilianPed(void* ped) const;
+
+    void* createVehicle(int modelId, const GTAVec3& position, float headingRadians,
+                        int color1 = -1, int color2 = -1, float health = 1000.0f) const;
+    bool destroyVehicle(void* vehicle) const;
+    bool setVehicleHealth(void* vehicle, float health) const;
+    bool setVehicleColors(void* vehicle, int color1, int color2) const;
+
+    void* createWorldObject(int modelId, const GTAVec3& position, float headingRadians) const;
+    bool destroyWorldObject(void* object) const;
 
 private:
     GTAIOSMappedEngine() = default;
@@ -61,6 +73,7 @@ private:
     bool checkBytes(uintptr_t rva, const uint8_t* expected, size_t length) const;
     bool checkCString(uintptr_t rva, const char* expected) const;
     bool validateRemotePedLayout() const;
+    bool validateVehicleAndObjectLayouts() const;
     bool syncEntityRenderAndSectors(void* entity) const;
 };
 

@@ -161,8 +161,11 @@ for spec in \
 done
 
 for spec in \
+  "$INJ/GTAIOSStaticHooks.mm:GTAIOSStaticHooks" \
   "$INJ/GTAIOSMappedEngine.mm:GTAIOSMappedEngine" \
   "$INJ/GTAIOSBridge.mm:GTAIOSBridge" \
+  "$INJ/RealLifeCefOverlay.mm:RealLifeCefOverlay" \
+  "$INJ/RealLifeFlutterBridge.mm:RealLifeFlutterBridge" \
   "$INJ/ZonaApplePathRedirect.mm:ZonaApplePathRedirect" \
   "$INJ/ZonaAppleDataSync.mm:ZonaAppleDataSync" \
   "$INJ/ZonaAppleInjectedRuntime.mm:ZonaAppleInjectedRuntime"; do
@@ -174,8 +177,41 @@ done
 info "Linkando runtime arm64"
 "$CLANGXX" -arch arm64 -isysroot "$SDK" -miphoneos-version-min=13.0 -dynamiclib \
   -Wl,-install_name,@rpath/$DYLIB_NAME -Wl,-dead_strip \
-  "${OBJECTS[@]}" -framework Foundation -framework UIKit -framework CoreGraphics -framework QuartzCore -framework Security -framework SystemConfiguration \
+  "${OBJECTS[@]}" -framework Foundation -framework UIKit -framework WebKit -framework CoreGraphics -framework QuartzCore -framework Security -framework SystemConfiguration \
   -o "$APP/Frameworks/$DYLIB_NAME"
+
+if [[ -n "${FLUTTER_FRAMEWORKS_DIR:-}" && -d "$FLUTTER_FRAMEWORKS_DIR" ]]; then
+  info "Bundling Real Life Flutter UI frameworks from $FLUTTER_FRAMEWORKS_DIR"
+  copied_flutter_fw=0
+  # Support both Flutter 3.x (*.xcframework/ios-arm64/*.framework) and direct *.framework outputs
+  for xcfw in "$FLUTTER_FRAMEWORKS_DIR"/*.xcframework; do
+    [[ -d "$xcfw" ]] || continue
+    for fw in "$xcfw"/ios-arm64/*.framework "$xcfw"/ios-arm64_armv7/*.framework; do
+      [[ -d "$fw" ]] || continue
+      fw_name="$(basename "$fw")"
+      info "  Bundling $fw_name (from $(basename "$xcfw"))"
+      rm -rf "$APP/Frameworks/$fw_name"
+      cp -a "$fw" "$APP/Frameworks/$fw_name"
+      copied_flutter_fw=$((copied_flutter_fw + 1))
+    done
+  done
+  for fw in "$FLUTTER_FRAMEWORKS_DIR"/*.framework; do
+    [[ -d "$fw" ]] || continue
+    fw_name="$(basename "$fw")"
+    info "  Bundling $fw_name"
+    rm -rf "$APP/Frameworks/$fw_name"
+    cp -a "$fw" "$APP/Frameworks/$fw_name"
+    copied_flutter_fw=$((copied_flutter_fw + 1))
+  done
+  [[ "$copied_flutter_fw" -gt 0 && -d "$APP/Frameworks/App.framework" ]] || fail "FLUTTER_FRAMEWORKS_DIR set but App.framework not found in $FLUTTER_FRAMEWORKS_DIR"
+  touch "$APP/RLFlutterEnabled.flag"
+  set_plist RLEnableFlutterUI bool true
+fi
+
+if [[ "${ENABLE_STATIC_HOOKS:-1}" == "1" && -f "$ROOT/NativeRuntimeIOS/GTAStaticHooks-2.2.21.json" ]]; then
+  info "Aplicando static W^X ARM64 hooks (RLHK) no gtasa para ESign"
+  python3 "$ROOT/Scripts/macho_static_hooks.py" "$APP/gtasa" "$ROOT/NativeRuntimeIOS/GTAStaticHooks-2.2.21.json"
+fi
 
 info "Injetando LC_LOAD_DYLIB no gtasa"
 python3 "$ROOT/Scripts/macho_add_dylib.py" "$APP/gtasa" "$DYLIB_LOAD"

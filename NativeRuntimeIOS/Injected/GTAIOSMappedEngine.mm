@@ -4,6 +4,7 @@
 #include <cstring>
 #include <limits>
 #include "GTAIOSMappedEngine.h"
+#include "GTAIOSStaticHooks.h"
 
 namespace zonaapple {
 namespace {
@@ -26,43 +27,66 @@ constexpr uintptr_t kEntityUpdateSectorsRVA     = 0x0016091C;
 constexpr uintptr_t kEntityRenderPostSyncRVA    = 0x001431F0;
 constexpr uintptr_t kSimplePlacementToMatrixRVA = 0x0016C590;
 constexpr uintptr_t kMatrixCopySyncRVA          = 0x0022A654;
-constexpr uintptr_t kMatrixSetRotateZRVA         = 0x0022A7C8;
+constexpr uintptr_t kMatrixSetRotateZRVA        = 0x0022A7C8;
+
+// Vehicle & Object factory/pool RVAs (verified against GTA SA iOS 2.2.21 Mach-O).
+constexpr uintptr_t kCreateVehicleByModelRVA    = 0x00096124; // switches on m_nVehicleType (all 11 classes)
+constexpr uintptr_t kVehiclePoolNewRVA          = 0x00408960;
+constexpr uintptr_t kVehiclePoolDeleteRVA       = 0x0040889C;
+constexpr uintptr_t kObjectPoolNewRVA           = 0x00235850;
+constexpr uintptr_t kObjectPoolDeleteRVA        = 0x00235808;
+constexpr uintptr_t kObjectCtorRVA              = 0x00235448;
+constexpr uintptr_t kObjectDeletingDtorRVA      = 0x002357B0;
 
 // Globals / data layouts.
 constexpr uintptr_t kCurrentPlayerIndexRVA      = 0x00741E18;
 constexpr uintptr_t kPlayerInfoArrayRVA         = 0x00741A68;
-constexpr size_t    kPlayerInfoStride            = 0x1D8;
-constexpr size_t    kPedPoolStride               = 0x9C8;
-constexpr size_t    kCivilianPedAllocationSize   = 0x988;
-constexpr uintptr_t kStreamingModelStateRVA      = 0x0086762C; // state byte; stride 0x14
-constexpr size_t    kStreamingModelStride        = 0x14;
+constexpr size_t    kPlayerInfoStride           = 0x1D8;
+constexpr size_t    kPedPoolStride              = 0x9C8;
+constexpr size_t    kCivilianPedAllocationSize  = 0x988;
+constexpr size_t    kObjectAllocationSize       = 0x1F8;
+constexpr uintptr_t kStreamingModelStateRVA     = 0x0086762C; // state byte; stride 0x14
+constexpr size_t    kStreamingModelStride       = 0x14;
 
-// Entity / CPlaceable fields confirmed from ARM64 read/write paths.
-constexpr size_t kSimplePosXOffset = 0x08;
-constexpr size_t kSimplePosYOffset = 0x0C;
-constexpr size_t kSimplePosZOffset = 0x10;
+// Entity / CPlaceable / CVehicle fields confirmed from ARM64 read/write paths.
+constexpr size_t kSimplePosXOffset    = 0x08;
+constexpr size_t kSimplePosYOffset    = 0x0C;
+constexpr size_t kSimplePosZOffset    = 0x10;
 constexpr size_t kSimpleHeadingOffset = 0x14;
-constexpr size_t kMatrixPtrOffset = 0x18;
-constexpr size_t kRwObjectPtrOffset = 0x20;
-constexpr size_t kMatrixPosXOffset = 0x30;
-constexpr size_t kMatrixPosYOffset = 0x34;
-constexpr size_t kMatrixPosZOffset = 0x38;
+constexpr size_t kMatrixPtrOffset     = 0x18;
+constexpr size_t kRwObjectPtrOffset   = 0x20;
+constexpr size_t kMatrixPosXOffset    = 0x30;
+constexpr size_t kMatrixPosYOffset    = 0x34;
+constexpr size_t kMatrixPosZOffset    = 0x38;
+constexpr size_t kVehicleColor1Offset = 0x574;
+constexpr size_t kVehicleColor2Offset = 0x575;
+constexpr size_t kVehicleHealthOffset = 0x634;
 
 // RTTI/vtable anchors for the exact target build.
-constexpr uintptr_t kCivilianPedNameRVA         = 0x0046553E; // "12CCivilianPed"
-constexpr uintptr_t kCPedNameRVA                = 0x00465748; // "4CPed"
-constexpr uintptr_t kPlayerPedNameRVA           = 0x00465C70; // "10CPlayerPed"
-constexpr uintptr_t kCivilianPedVTableRVA       = 0x004A70F8;
-constexpr uintptr_t kCivilianPedRTTIRVA         = 0x004A71D0;
-constexpr uintptr_t kCivilianPedVTableRTTIPtrRVA= 0x004A70F0;
-constexpr uintptr_t kCivilianPedSetModelSlotRVA = 0x004A7128; // vtable + 0x30
+constexpr uintptr_t kCivilianPedNameRVA          = 0x0046553E; // "12CCivilianPed"
+constexpr uintptr_t kCPedNameRVA                 = 0x00465748; // "4CPed"
+constexpr uintptr_t kPlayerPedNameRVA            = 0x00465C70; // "10CPlayerPed"
+constexpr uintptr_t kAutomobileNameRVA           = 0x0046BEFE; // "11CAutomobile"
+constexpr uintptr_t kObjectNameRVA               = 0x00465518; // "7CObject"
+constexpr uintptr_t kCivilianPedVTableRVA        = 0x004A70F8;
+constexpr uintptr_t kCivilianPedRTTIRVA          = 0x004A71D0;
+constexpr uintptr_t kCivilianPedVTableRTTIPtrRVA = 0x004A70F0;
+constexpr uintptr_t kCivilianPedSetModelSlotRVA  = 0x004A7128; // vtable + 0x30
+constexpr uintptr_t kObjectVTableRVA             = 0x004A6F28;
+constexpr uintptr_t kObjectRTTIRVA               = 0x004A6FE8;
+constexpr uintptr_t kObjectVTableRTTIPtrRVA      = 0x004A6F20;
 
-const uint8_t sigFindCoors[]   = {0x88,0x2d,0x00,0xb0,0x08,0x61,0x38,0x91};
-const uint8_t sigFindHeading[] = {0x89,0x2d,0x00,0x90,0x29,0xa1,0x29,0x91};
-const uint8_t sigSetModel[]    = {0xf4,0x4f,0xbe,0xa9,0xfd,0x7b,0x01,0xa9};
-const uint8_t sigSetWeapon[]   = {0xf4,0x4f,0xbe,0xa9,0xfd,0x7b,0x01,0xa9};
-const uint8_t sigRequest[]     = {0xf6,0x57,0xbd,0xa9,0xf4,0x4f,0x01,0xa9};
-const uint8_t sigLoadReq[]     = {0xf6,0x57,0xbd,0xa9,0xf4,0x4f,0x01,0xa9};
+const uint8_t sigFindCoors[]     = {0x88,0x2d,0x00,0xb0,0x08,0x61,0x38,0x91};
+const uint8_t sigFindHeading[]   = {0x89,0x2d,0x00,0x90,0x29,0xa1,0x29,0x91};
+const uint8_t sigSetModel[]      = {0xf4,0x4f,0xbe,0xa9,0xfd,0x7b,0x01,0xa9};
+const uint8_t sigSetWeapon[]     = {0xf4,0x4f,0xbe,0xa9,0xfd,0x7b,0x01,0xa9};
+const uint8_t sigRequest[]       = {0xf6,0x57,0xbd,0xa9,0xf4,0x4f,0x01,0xa9};
+const uint8_t sigLoadReq[]       = {0xf6,0x57,0xbd,0xa9,0xf4,0x4f,0x01,0xa9};
+const uint8_t sigCreateVehicle[] = {0xf6,0x57,0xbd,0xa9,0xf4,0x4f,0x01,0xa9};
+const uint8_t sigVehicleNew[]    = {0x09,0x00,0x80,0x52,0x68,0x19,0x00,0x90};
+const uint8_t sigObjectNew[]     = {0x09,0x00,0x80,0x52,0xe8,0x27,0x00,0xf0};
+const uint8_t sigObjectCtor[]    = {0xf6,0x57,0xbd,0xa9,0xf4,0x4f,0x01,0xa9};
+const uint8_t sigObjectDelDtor[] = {0xfd,0x7b,0xbf,0xa9,0xfd,0x03,0x00,0x91};
 
 static inline uint8_t* bytes(void* p) { return reinterpret_cast<uint8_t*>(p); }
 static inline const uint8_t* bytes(const void* p) { return reinterpret_cast<const uint8_t*>(p); }
@@ -75,7 +99,7 @@ static inline void writeFloat(void* base, size_t offset, float value) {
 static inline void* readPointer(const void* base, size_t offset) {
     return *reinterpret_cast<void* const*>(bytes(base) + offset);
 }
-}
+} // namespace
 
 GTAIOSMappedEngine& GTAIOSMappedEngine::shared() {
     static GTAIOSMappedEngine instance;
@@ -142,6 +166,16 @@ bool GTAIOSMappedEngine::validateRemotePedLayout() const {
     return rtti == base + kCivilianPedRTTIRVA && setModel == base + kCPedSetModelIndexRVA;
 }
 
+bool GTAIOSMappedEngine::validateVehicleAndObjectLayouts() const {
+    const uintptr_t base = imageBase();
+    if (!base) return false;
+    if (!checkCString(kAutomobileNameRVA, "11CAutomobile") ||
+        !checkCString(kObjectNameRVA, "7CObject")) return false;
+
+    const uintptr_t objRtti = *reinterpret_cast<const uintptr_t*>(base + kObjectVTableRTTIPtrRVA);
+    return objRtti == base + kObjectRTTIRVA;
+}
+
 GTAIOSMappedStatus GTAIOSMappedEngine::validate() const {
     GTAIOSMappedStatus s;
     @autoreleasepool {
@@ -170,15 +204,31 @@ GTAIOSMappedStatus GTAIOSMappedEngine::validate() const {
     const bool e = checkBytes(kStreamingRequestModelRVA, sigRequest, sizeof(sigRequest));
     const bool f = checkBytes(kStreamingLoadRequestedRVA, sigLoadReq, sizeof(sigLoadReq));
     const bool g = validateRemotePedLayout();
+    const bool vo = validateVehicleAndObjectLayouts();
+    const bool vehOk = vo &&
+        checkBytes(kCreateVehicleByModelRVA, sigCreateVehicle, sizeof(sigCreateVehicle)) &&
+        checkBytes(kVehiclePoolNewRVA, sigVehicleNew, sizeof(sigVehicleNew));
+    const bool objOk = vo &&
+        checkBytes(kObjectPoolNewRVA, sigObjectNew, sizeof(sigObjectNew)) &&
+        checkBytes(kObjectCtorRVA, sigObjectCtor, sizeof(sigObjectCtor)) &&
+        checkBytes(kObjectDeletingDtorRVA, sigObjectDelDtor, sizeof(sigObjectDelDtor));
+
+    const auto hookStatus = GTAIOSStaticHooks::shared().inspect();
+    s.staticHooksReady = hookStatus.tableFound;
+    s.staticHookCount = hookStatus.hookCount;
 
     s.playerCoreReady = a && b;
     s.pedCoreReady = c && d;
     s.streamingCoreReady = e && f;
     s.entityCoreReady = c && g;
     s.remotePedCoreReady = s.pedCoreReady && s.streamingCoreReady && g;
+    s.vehicleCoreReady = s.streamingCoreReady && vehOk;
+    s.objectCoreReady = s.streamingCoreReady && objOk;
     s.signaturesValid = s.playerCoreReady && s.remotePedCoreReady;
     s.diagnostic = s.signaturesValid
-        ? "ARM64 engine map verified (local player, streaming, PedPool, CCivilianPed, matrix/world)."
+        ? "ARM64 engine map verified (peds, streaming, vehicles=" + std::string(s.vehicleCoreReady ? "ON" : "OFF") +
+          ", objects=" + std::string(s.objectCoreReady ? "ON" : "OFF") +
+          ", wxHooks=" + std::to_string(s.staticHookCount) + ")."
         : "Build matched, but a Mach-O signature/RTTI anchor failed; engine calls blocked for safety.";
     return s;
 }
@@ -311,7 +361,7 @@ bool GTAIOSMappedEngine::syncEntityRenderAndSectors(void* entity) const {
 }
 
 bool GTAIOSMappedEngine::setEntityTransform(void* entity, const GTAVec3& position, float headingRadians,
-                                             bool updateWorld) const {
+                                            bool updateWorld) const {
     const auto st = validate();
     if (!st.entityCoreReady || !entity || !std::isfinite(position.x) || !std::isfinite(position.y) ||
         !std::isfinite(position.z) || !std::isfinite(headingRadians)) return false;
@@ -344,9 +394,9 @@ bool GTAIOSMappedEngine::setEntityHeadingRadians(void* entity, float headingRadi
 }
 
 void* GTAIOSMappedEngine::createRemoteCivilianPed(int model, int pedType, const GTAVec3& position,
-                                                   float headingRadians) const {
+                                                  float headingRadians) const {
     const auto st = validate();
-    if (!st.remotePedCoreReady || model < 0 || model > 311 || !std::isfinite(headingRadians)) return nullptr;
+    if (!st.remotePedCoreReady || model < 0 || model >= 20000 || !std::isfinite(headingRadians)) return nullptr;
     if (!prepareModel(model, 8)) return nullptr;
 
     using NewFn = void* (*)(size_t);
@@ -379,6 +429,87 @@ bool GTAIOSMappedEngine::destroyRemoteCivilianPed(void* ped) const {
     if (*reinterpret_cast<const uintptr_t*>(ped) != expectedVtable) return false;
     using DeleteFn = void (*)(void*);
     reinterpret_cast<DeleteFn>(imageBase() + kCivilianDeletingDtorRVA)(ped);
+    return true;
+}
+
+void* GTAIOSMappedEngine::createVehicle(int modelId, const GTAVec3& position, float headingRadians,
+                                        int color1, int color2, float health) const {
+    const auto st = validate();
+    if (!st.vehicleCoreReady || modelId < 400 || modelId > 611 || !std::isfinite(headingRadians)) return nullptr;
+    if (!prepareModel(modelId, 8)) return nullptr;
+
+    // 0x00096124 switches on CVehicleModelInfo::m_nVehicleType and instantiates
+    // the exact vehicle subclass (Automobile, Bike, Boat, Heli, Plane, BMX, Quad, Trailer, etc.).
+    using FactoryFn = void* (*)(int, int);
+    void* veh = reinterpret_cast<FactoryFn>(imageBase() + kCreateVehicleByModelRVA)(modelId, 2 /* MISSION_VEHICLE */);
+    if (!veh) return nullptr;
+
+    if (color1 >= 0) bytes(veh)[kVehicleColor1Offset] = static_cast<uint8_t>(color1 & 0xFF);
+    if (color2 >= 0) bytes(veh)[kVehicleColor2Offset] = static_cast<uint8_t>(color2 & 0xFF);
+    if (std::isfinite(health) && health > 0.0f) {
+        writeFloat(veh, kVehicleHealthOffset, health);
+    }
+
+    setEntityTransform(veh, position, headingRadians, false);
+    using PostFn = void (*)(void*);
+    reinterpret_cast<PostFn>(imageBase() + kPostCreateWorldRVA)(veh);
+    return veh;
+}
+
+bool GTAIOSMappedEngine::destroyVehicle(void* vehicle) const {
+    const auto st = validate();
+    if (!st.vehicleCoreReady || !vehicle) return false;
+    auto* vtable = *reinterpret_cast<void* const* const*>(vehicle);
+    if (!vtable || !vtable[1]) return false;
+    // Virtual deleting destructor at vtable slot 1 handles every CVehicle subclass safely.
+    using DeletingDtorFn = void (*)(void*);
+    reinterpret_cast<DeletingDtorFn>(vtable[1])(vehicle);
+    return true;
+}
+
+bool GTAIOSMappedEngine::setVehicleHealth(void* vehicle, float health) const {
+    if (!vehicle || !std::isfinite(health)) return false;
+    writeFloat(vehicle, kVehicleHealthOffset, health);
+    return true;
+}
+
+bool GTAIOSMappedEngine::setVehicleColors(void* vehicle, int color1, int color2) const {
+    if (!vehicle) return false;
+    if (color1 >= 0) bytes(vehicle)[kVehicleColor1Offset] = static_cast<uint8_t>(color1 & 0xFF);
+    if (color2 >= 0) bytes(vehicle)[kVehicleColor2Offset] = static_cast<uint8_t>(color2 & 0xFF);
+    return true;
+}
+
+void* GTAIOSMappedEngine::createWorldObject(int modelId, const GTAVec3& position, float headingRadians) const {
+    const auto st = validate();
+    if (!st.objectCoreReady || modelId <= 0 || modelId >= 20000 || !std::isfinite(headingRadians)) return nullptr;
+    if (!prepareModel(modelId, 8)) return nullptr;
+
+    using NewFn = void* (*)(size_t);
+    void* obj = reinterpret_cast<NewFn>(imageBase() + kObjectPoolNewRVA)(kObjectAllocationSize);
+    if (!obj) return nullptr;
+
+    using CtorFn = void* (*)(void*, int, bool);
+    void* created = reinterpret_cast<CtorFn>(imageBase() + kObjectCtorRVA)(obj, modelId, true);
+    if (!created) {
+        using FreeFn = void (*)(void*);
+        reinterpret_cast<FreeFn>(imageBase() + kObjectPoolDeleteRVA)(obj);
+        return nullptr;
+    }
+
+    setEntityTransform(obj, position, headingRadians, false);
+    using PostFn = void (*)(void*);
+    reinterpret_cast<PostFn>(imageBase() + kPostCreateWorldRVA)(obj);
+    return obj;
+}
+
+bool GTAIOSMappedEngine::destroyWorldObject(void* object) const {
+    const auto st = validate();
+    if (!st.objectCoreReady || !object) return false;
+    const uintptr_t expectedVtable = imageBase() + kObjectVTableRVA;
+    if (*reinterpret_cast<const uintptr_t*>(object) != expectedVtable) return false;
+    using DeleteFn = void (*)(void*);
+    reinterpret_cast<DeleteFn>(imageBase() + kObjectDeletingDtorRVA)(object);
     return true;
 }
 

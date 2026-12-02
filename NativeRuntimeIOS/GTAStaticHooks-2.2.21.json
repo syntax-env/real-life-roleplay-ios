@@ -1,0 +1,28 @@
+{
+  "gta_short_version": "2.2.21",
+  "gta_build": "2025.0311.1526",
+  "text_cave_rva": "0x00496890",
+  "data_table_rva": "0x00929000",
+  "notes": "W^X-safe static trampoline hooks for ESign (non-jailbroken iOS). Functions patched here are NOT checked by GTAIOSMappedEngine::validate() prologue signatures.",
+  "static_patches": [],
+  "hooks": [
+    {
+      "name": "CEntity::RenderPostSync",
+      "rva": "0x001431F0",
+      "expected_bytes": ["0x08", "0x10", "0x40", "0xF9", "0x68", "0x00", "0x00", "0xB4"],
+      "enabled": true
+    },
+    {
+      "name": "CWorld::Add",
+      "rva": "0x001826AC",
+      "expected_bytes": ["0xF4", "0x4F", "0xBE", "0xA9", "0xFD", "0x7B", "0x01", "0xA9"],
+      "enabled": true
+    },
+    {
+      "name": "CEntity::UpdateSectors",
+      "rva": "0x0016091C",
+      "expected_bytes": ["0xFF", "0xC3", "0x01", "0xD1", "0xFC", "0x6F", "0x01", "0xA9"],
+      "enabled": true
+    }
+  ]
+}

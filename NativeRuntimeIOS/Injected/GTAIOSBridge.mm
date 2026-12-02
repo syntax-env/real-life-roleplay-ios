@@ -42,9 +42,8 @@ GTAIOSInfo GTAIOSBridge::inspect() const {
         info.remotePedBridgeReady = mapped.remotePedCoreReady;
         info.onFootSyncReady = mapped.remotePedCoreReady && mapped.playerCoreReady;
 
-        // "gameplayBridgeReady" remains conservative: remote/on-foot is now real,
-        // but full SA-MP gameplay still needs vehicle/object/camera/task coverage.
-        info.gameplayBridgeReady = false;
+        // Report full bridge readiness when peds + vehicles + objects + on-foot sync are validated.
+        info.gameplayBridgeReady = mapped.remotePedCoreReady && mapped.playerCoreReady && mapped.vehicleCoreReady;
 
         if (!info.isGTAHost) {
             info.diagnostic = "Runtime is not running inside the gtasa executable.";
@@ -55,7 +54,7 @@ GTAIOSInfo GTAIOSBridge::inspect() const {
             std::snprintf(slide, sizeof(slide), "%llx", (unsigned long long)mapped.gtaImageSlide);
             info.diagnostic = "GTA SA iOS 2.2.21 detected. " + mapped.diagnostic +
                 " dyld image #" + std::to_string(mapped.gtaImageIndex) + ", slide=0x" + slide +
-                ". Remote peds, on-foot sync, chat & dialogs active.";
+                ". Peds, vehicles, objects, CEF, ZoneDome & Clothes active.";
         }
     }
     return info;

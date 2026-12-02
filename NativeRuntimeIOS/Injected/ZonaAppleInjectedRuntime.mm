@@ -7,6 +7,8 @@
 
 #import "ZonaAppleDataSync.h"
 #import "ZonaApplePathRedirect.h"
+#import "RealLifeCefOverlay.h"
+#import "RealLifeFlutterBridge.h"
 #include "SampIOSSession.h"
 #include "GTAIOSBridge.h"
 
@@ -218,6 +220,46 @@ static NSString *RLStripSampColors(NSString *text) {
                 [weakSelf showDialogId:dlgId style:style title:title info:info button1:button1 button2:button2];
             });
         });
+        _session->setCustomPacketCallback([weakSelf](const zonaapple::SampCustomPacket& pkt) {
+            if (pkt.packetId != 220 || pkt.payload.size() < 5) return;
+            std::string raw(reinterpret_cast<const char*>(pkt.payload.data() + 1), pkt.payload.size() - 1);
+            if (pkt.payload.size() >= 6) {
+                uint32_t prefLen = static_cast<uint32_t>(pkt.payload[1]) |
+                                   (static_cast<uint32_t>(pkt.payload[2]) << 8) |
+                                   (static_cast<uint32_t>(pkt.payload[3]) << 16) |
+                                   (static_cast<uint32_t>(pkt.payload[4]) << 24);
+                if (prefLen == pkt.payload.size() - 5) {
+                    raw.assign(reinterpret_cast<const char*>(pkt.payload.data() + 5), prefLen);
+                }
+            }
+            NSData *data = [NSData dataWithBytes:raw.data() length:raw.size()];
+            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if (![obj isKindOfClass:NSDictionary.class]) return;
+            NSDictionary *d = (NSDictionary *)obj;
+            NSString *cmd = [d[@"cmd"] isKindOfClass:NSString.class] ? d[@"cmd"] : @"";
+            NSInteger bid = [d[@"id"] respondsToSelector:@selector(integerValue)] ? [d[@"id"] integerValue] : 9401;
+            if ([cmd isEqualToString:@"create"]) {
+                NSString *url = [d[@"url"] isKindOfClass:NSString.class] ? d[@"url"] : @"";
+                [[RealLifeCefOverlay shared] createBrowser:bid url:url focused:YES hidden:NO inWindow:nil];
+            } else if ([cmd isEqualToString:@"destroy"]) {
+                [[RealLifeCefOverlay shared] destroyBrowser:bid];
+            } else if ([cmd isEqualToString:@"emit"]) {
+                NSString *ev = [d[@"event"] isKindOfClass:NSString.class] ? d[@"event"] : @"";
+                NSString *argsJson = [d[@"args"] isKindOfClass:NSString.class] ? d[@"args"] : @"[]";
+                [[RealLifeCefOverlay shared] emitToBrowser:bid eventName:ev argsJson:argsJson];
+            }
+            (void)weakSelf;
+        });
+        [[RealLifeCefOverlay shared] setEventHandler:^(NSInteger browserId, NSString *eventName, NSArray *args) {
+            ZonaAppleRuntimeUI *strongSelf = weakSelf;
+            if (!strongSelf || !strongSelf->_session || !strongSelf->_session->running()) return;
+            NSDictionary *pkt = @{ @"browserId": @(browserId), @"event": eventName ?: @"", @"args": args ?: @[] };
+            NSData *jsonData = [NSJSONSerialization dataWithJSONObject:pkt options:0 error:nil];
+            if (jsonData) {
+                std::string str(reinterpret_cast<const char*>(jsonData.bytes), jsonData.length);
+                strongSelf->_session->sendCefEvent(str);
+            }
+        });
 
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardWillChange:) name:UIKeyboardWillShowNotification object:nil];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardWillHide:) name:UIKeyboardWillHideNotification object:nil];
@@ -257,6 +299,9 @@ static NSString *RLStripSampColors(NSString *text) {
     }
     if (!window) return;
     self.hostWindow = window;
+    if ([[RealLifeFlutterBridge shared] mountOverlayInWindow:window]) {
+        return;
+    }
     [self buildUIInWindow:window];
 }
 
@@ -1309,7 +1354,7 @@ static BOOL RLNeedsPrebootUpdaterGate(void) {
 }
 
 extern "C" __attribute__((visibility("default"))) const char *zonaapple_runtime_build(void) {
-    return "Real Life Roleplay GTA-host runtime 0.9.2 / SA-MP 0.3.7-R4";
+    return "Real Life Roleplay GTA-host runtime 1.0.0 / SA-MP 0.3.7-R4 + Flutter + W^X Hooks";
 }
 
 extern "C" __attribute__((visibility("default"))) int zonaapple_runtime_gameplay_ready(void) {
