@@ -1077,6 +1077,9 @@ static BOOL RLIsBikeModel(int modelId) {
             } else if (!strongSelf.serverCameraTookOver) {
                 engine.dismissMobileMenuScreens();
                 engine.suppressSinglePlayerTraffic();
+                // Keep camera unfaded & on Santa Maria Beach Pier so mainv1.scm intro
+                // cannot fade the screen back to black before the server takes over.
+                engine.cameraFade(0, 1);
             }
         }
     }];

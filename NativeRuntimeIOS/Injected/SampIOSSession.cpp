@@ -1575,6 +1575,15 @@ struct SampIOSSession::Impl {
         uint16_t localId = kInvalidPlayerId;
         { std::lock_guard<std::mutex> lock(mutex); localId = current.localPlayerId; }
         if (playerId != localId) return;
+        // Standard SA-MP PreloadAnimations() sends 100+ ApplyAnimation(pid, lib, "null", ...)
+        // calls during OnPlayerConnect. Never execute TASK_PLAY_ANIM for "null" (stalls main thread!).
+        if (nameBuf[0] == '\0' ||
+            (nameLen == 4 && (nameBuf[0] == 'n' || nameBuf[0] == 'N') &&
+             (nameBuf[1] == 'u' || nameBuf[1] == 'U') &&
+             (nameBuf[2] == 'l' || nameBuf[2] == 'L') &&
+             (nameBuf[3] == 'l' || nameBuf[3] == 'L'))) {
+            return;
+        }
 #if defined(__APPLE__)
         std::string lib(libBuf), name(nameBuf);
         runOnMainSync([lib, name, delta, loop, lockX, lockY, freeze, timeMs] {
@@ -2035,7 +2044,7 @@ struct SampIOSSession::Impl {
         st.color2 = c2;
         st.health = health;
         st.pendingSpawn = (st.vehicle == nullptr);
-        pumpVehicles();
+        st.spawnAttempts = 0;
     }
 
     void handleWorldVehicleRemove(RPCParameters* params) {
@@ -2104,7 +2113,7 @@ struct SampIOSSession::Impl {
         st.x = x; st.y = y; st.z = z;
         st.headingRadians = degreesToRadians(rz);
         st.pendingSpawn = (st.object == nullptr);
-        pumpObjects();
+        st.spawnAttempts = 0;
     }
 
     void handleSetObjectPos(RPCParameters* params) {
@@ -2146,9 +2155,11 @@ struct SampIOSSession::Impl {
 
     void pumpVehicles() {
 #if defined(__APPLE__)
+        int spawnedThisTick = 0;
         for (auto& pair : remoteVehicles) {
             auto& st = pair.second;
             if (!st.pendingSpawn || st.vehicle) continue;
+            if (spawnedThisTick >= 2) break;
             void* created = nullptr;
             bool worldReady = false;
             const int model = st.modelId;
@@ -2161,10 +2172,12 @@ struct SampIOSSession::Impl {
                 worldReady = engine.isWorldRunning();
                 if (worldReady) created = engine.createVehicle(model, pos, heading, c1, c2, hp);
             });
+            if (!worldReady) break;
+            spawnedThisTick++;
             if (created) {
                 st.vehicle = created;
                 st.pendingSpawn = false;
-            } else if (worldReady && ++st.spawnAttempts >= 3) {
+            } else if (++st.spawnAttempts >= 3) {
                 st.pendingSpawn = false;
             }
         }
@@ -2173,9 +2186,11 @@ struct SampIOSSession::Impl {
 
     void pumpObjects() {
 #if defined(__APPLE__)
+        int spawnedThisTick = 0;
         for (auto& pair : worldObjects) {
             auto& st = pair.second;
             if (!st.pendingSpawn || st.object) continue;
+            if (spawnedThisTick >= 2) break;
             void* created = nullptr;
             bool worldReady = false;
             const int model = st.modelId;
@@ -2186,10 +2201,12 @@ struct SampIOSSession::Impl {
                 worldReady = engine.isWorldRunning();
                 if (worldReady) created = engine.createWorldObject(model, pos, heading);
             });
+            if (!worldReady) break;
+            spawnedThisTick++;
             if (created) {
                 st.object = created;
                 st.pendingSpawn = false;
-            } else if (worldReady && ++st.spawnAttempts >= 2) {
+            } else if (++st.spawnAttempts >= 2) {
                 st.pendingSpawn = false;
             }
         }
@@ -2699,6 +2716,14 @@ struct SampIOSSession::Impl {
                         current.transportConnected = true;
                     }
                     joinSent = sent;
+#if defined(__APPLE__)
+                    // Start Aurora CEF immediately once ClientJoin is sent so omp-server's
+                    // 10s OnPlayerConnect CEF handshake timer is met in <300ms.
+                    if (sent && !cefStarted && !activeHost.empty() && myPlayerId != kInvalidPlayerId) {
+                        cefStarted = true;
+                        RLStartOmpCef(activeHost.c_str(), activePort, static_cast<int32_t>(myPlayerId));
+                    }
+#endif
                     publish(sent ? SampPhase::JoinSent : SampPhase::ConnectionFailed,
                             sent ? (std::string("ClientJoin ") + clientVer + " sent; waiting for InitGame.") : "Failed to send RPC_ClientJoin.", &client);
                 } else if (id == ID_PLAYER_SYNC) {

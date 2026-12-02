@@ -59,9 +59,9 @@ constexpr uint32_t kMaxResourceKeyBytes = 64;
 constexpr uint32_t kMaxFileChunkBytes = 64 * 1024;
 constexpr uint32_t kClientVersion = (1u << 24) | (4u << 16) | (2u << 8) | 0u; // 1.4.2.0
 
-constexpr int kMaxJoinAttempts = 10;
-constexpr uint64_t kJoinInitialDelayMs = 350;
-constexpr uint64_t kJoinRetryMs = 1500;
+constexpr int kMaxJoinAttempts = 16;
+constexpr uint64_t kJoinInitialDelayMs = 150;
+constexpr uint64_t kJoinRetryMs = 600;
 constexpr int kCefPortOffset = 2;
 
 struct OmpArg {

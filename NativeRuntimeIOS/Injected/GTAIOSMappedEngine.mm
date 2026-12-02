@@ -5,6 +5,7 @@
 #include <cstdarg>
 #include <cstdlib>
 #include <cstring>
+#include <strings.h>
 #include <limits>
 #include "GTAIOSMappedEngine.h"
 #include "GTAIOSStaticHooks.h"
@@ -1185,6 +1186,7 @@ bool GTAIOSMappedEngine::loadSceneAt(float x, float y, float z) const {
 bool GTAIOSMappedEngine::applyLocalAnimation(const char* lib, const char* name, float delta,
                                              bool loop, bool lockX, bool lockY, bool freeze, int timeMs) const {
     if (!isWorldRunning() || !lib || !name || !lib[0] || !name[0]) return false;
+    if (strcasecmp(name, "null") == 0) return true;
     int32_t actor = getLocalPlayerActorHandle();
     if (!actor) return false;
     runScriptCommand(0x04ED, "s", lib);
