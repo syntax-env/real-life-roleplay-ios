@@ -309,10 +309,26 @@ bool GTAIOSMappedEngine::isModelLoaded(int model) const {
 }
 
 bool GTAIOSMappedEngine::prepareModel(int model, int flags) const {
+    if (model < 0 || model >= 20000) return false;
+    const uintptr_t base = imageBase();
+    if (!base) return false;
+    // Never request a model slot that has no CBaseModelInfo entry (prevents streaming/CWorld crashes).
+    void* mi = reinterpret_cast<void* const*>(base + kModelInfoPtrsRVA)[model];
+    if (!mi) return false;
     if (isModelLoaded(model)) return true;
     if (!requestModel(model, flags)) return false;
     if (!loadRequestedModels()) return false;
     return isModelLoaded(model);
+}
+
+static bool hasValidColModel(uintptr_t base, int modelId) {
+    if (!base || modelId < 0 || modelId >= 20000) return false;
+    void* mi = reinterpret_cast<void* const*>(base + kModelInfoPtrsRVA)[modelId];
+    if (!mi) return false;
+    // CEntity::GetBoundCentre (0x1430f8) and CEntity::Add (0x1605fc) dereference
+    // mi->m_pColModel (+0x30) + 0x18 without a null check -> SIGSEGV fault=0x18 if null!
+    void* col = readPointer(mi, 0x30);
+    return col != nullptr;
 }
 
 bool GTAIOSMappedEngine::setPedModelIndex(void* ped, unsigned model) const {
@@ -427,8 +443,9 @@ bool GTAIOSMappedEngine::setEntityHeadingRadians(void* entity, float headingRadi
 void* GTAIOSMappedEngine::createRemoteCivilianPed(int model, int pedType, const GTAVec3& position,
                                                   float headingRadians) const {
     const auto st = validate();
-    if (!st.remotePedCoreReady || model < 0 || model >= 20000 || !std::isfinite(headingRadians)) return nullptr;
+    if (!st.remotePedCoreReady || !isWorldRunning() || model < 0 || model >= 20000 || !std::isfinite(headingRadians)) return nullptr;
     if (!prepareModel(model, 8)) return nullptr;
+    if (!hasValidColModel(imageBase(), model)) return nullptr;
 
     using NewFn = void* (*)(size_t);
     void* ped = reinterpret_cast<NewFn>(imageBase() + kPedPoolNewRVA)(kCivilianPedAllocationSize);
@@ -466,8 +483,9 @@ bool GTAIOSMappedEngine::destroyRemoteCivilianPed(void* ped) const {
 void* GTAIOSMappedEngine::createVehicle(int modelId, const GTAVec3& position, float headingRadians,
                                         int color1, int color2, float health) const {
     const auto st = validate();
-    if (!st.vehicleCoreReady || modelId < 400 || modelId > 611 || !std::isfinite(headingRadians)) return nullptr;
+    if (!st.vehicleCoreReady || !isWorldRunning() || modelId < 400 || modelId > 611 || !std::isfinite(headingRadians)) return nullptr;
     if (!prepareModel(modelId, 8)) return nullptr;
+    if (!hasValidColModel(imageBase(), modelId)) return nullptr;
 
     // 0x00096124 switches on CVehicleModelInfo::m_nVehicleType and instantiates
     // the exact vehicle subclass (Automobile, Bike, Boat, Heli, Plane, BMX, Quad, Trailer, etc.).
@@ -658,8 +676,9 @@ bool GTAIOSMappedEngine::taskLeaveVehicle(int32_t vehHandle) const {
 
 void* GTAIOSMappedEngine::createWorldObject(int modelId, const GTAVec3& position, float headingRadians) const {
     const auto st = validate();
-    if (!st.objectCoreReady || modelId <= 0 || modelId >= 20000 || !std::isfinite(headingRadians)) return nullptr;
+    if (!st.objectCoreReady || !isWorldRunning() || modelId <= 0 || modelId >= 20000 || !std::isfinite(headingRadians)) return nullptr;
     if (!prepareModel(modelId, 8)) return nullptr;
+    if (!hasValidColModel(imageBase(), modelId)) return nullptr;
 
     using NewFn = void* (*)(size_t);
     void* obj = reinterpret_cast<NewFn>(imageBase() + kObjectPoolNewRVA)(kObjectAllocationSize);

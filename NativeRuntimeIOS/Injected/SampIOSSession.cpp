@@ -272,6 +272,7 @@ struct SampIOSSession::Impl {
         void* ped = nullptr;
         bool pendingSpawn = true;
         bool pendingModelChange = false;
+        int spawnAttempts = 0;
     };
 
     struct RemoteVehicleState {
@@ -286,6 +287,7 @@ struct SampIOSSession::Impl {
         float health = 1000.0f;
         void* vehicle = nullptr;
         bool pendingSpawn = true;
+        int spawnAttempts = 0;
     };
 
     struct WorldObjectState {
@@ -297,6 +299,7 @@ struct SampIOSSession::Impl {
         float headingRadians = 0.0f;
         void* object = nullptr;
         bool pendingSpawn = true;
+        int spawnAttempts = 0;
     };
 
     struct PlayerDirectoryEntry {
@@ -2147,16 +2150,21 @@ struct SampIOSSession::Impl {
             auto& st = pair.second;
             if (!st.pendingSpawn || st.vehicle) continue;
             void* created = nullptr;
+            bool worldReady = false;
             const int model = st.modelId;
             const GTAVec3 pos{st.x, st.y, st.z};
             const float heading = st.headingRadians;
             const int c1 = st.color1, c2 = st.color2;
             const float hp = st.health;
             runOnMainSync([&] {
-                created = GTAIOSMappedEngine::shared().createVehicle(model, pos, heading, c1, c2, hp);
+                auto& engine = GTAIOSMappedEngine::shared();
+                worldReady = engine.isWorldRunning();
+                if (worldReady) created = engine.createVehicle(model, pos, heading, c1, c2, hp);
             });
             if (created) {
                 st.vehicle = created;
+                st.pendingSpawn = false;
+            } else if (worldReady && ++st.spawnAttempts >= 3) {
                 st.pendingSpawn = false;
             }
         }
@@ -2169,14 +2177,19 @@ struct SampIOSSession::Impl {
             auto& st = pair.second;
             if (!st.pendingSpawn || st.object) continue;
             void* created = nullptr;
+            bool worldReady = false;
             const int model = st.modelId;
             const GTAVec3 pos{st.x, st.y, st.z};
             const float heading = st.headingRadians;
             runOnMainSync([&] {
-                created = GTAIOSMappedEngine::shared().createWorldObject(model, pos, heading);
+                auto& engine = GTAIOSMappedEngine::shared();
+                worldReady = engine.isWorldRunning();
+                if (worldReady) created = engine.createWorldObject(model, pos, heading);
             });
             if (created) {
                 st.object = created;
+                st.pendingSpawn = false;
+            } else if (worldReady && ++st.spawnAttempts >= 2) {
                 st.pendingSpawn = false;
             }
         }
@@ -2213,17 +2226,28 @@ struct SampIOSSession::Impl {
             }
             if (!state.pendingSpawn || state.ped) continue;
             void* created = nullptr;
+            bool worldReady = false;
             const int model = state.skin;
             const int pedType = 4; // CIVMALE-compatible neutral remote representation.
             const GTAVec3 pos{state.x, state.y, state.z};
             const float heading = state.headingRadians;
             runOnMainSync([&] {
-                created = GTAIOSMappedEngine::shared().createRemoteCivilianPed(model, pedType, pos, heading);
+                auto& engine = GTAIOSMappedEngine::shared();
+                worldReady = engine.isWorldRunning();
+                if (worldReady) {
+                    created = engine.createRemoteCivilianPed(model, pedType, pos, heading);
+                    if (!created && model != 0) {
+                        // Fall back to skin 0 if server sent a missing custom skin model.
+                        created = engine.createRemoteCivilianPed(0, pedType, pos, heading);
+                    }
+                }
             });
             if (created) {
                 state.ped = created;
                 state.pendingSpawn = false;
                 changed = true;
+            } else if (worldReady && ++state.spawnAttempts >= 3) {
+                state.pendingSpawn = false;
             }
         }
         if (changed) updateGameplayStatus("On-foot bridge active: remote players spawned.");
@@ -2238,10 +2262,11 @@ struct SampIOSSession::Impl {
         runOnMainSync([&] {
             auto& engine = GTAIOSMappedEngine::shared();
             if (!engine.isWorldRunning()) return;
-            if (!engine.prepareModel(info.skin, 8)) return;
             void* ped = engine.findPlayerPed(-1);
             if (!ped) return;
-            if (!engine.setPedModelIndex(ped, static_cast<unsigned>(info.skin))) return;
+            if (info.skin >= 0 && info.skin < 20000 && engine.prepareModel(info.skin, 8)) {
+                engine.setPedModelIndex(ped, static_cast<unsigned>(info.skin));
+            }
             engine.loadSceneAt(info.x, info.y, info.z);
             GTAVec3 position{info.x, info.y, info.z + 0.5f};
             applied = engine.setEntityTransform(ped, position, degreesToRadians(info.rotationDegrees), true);
