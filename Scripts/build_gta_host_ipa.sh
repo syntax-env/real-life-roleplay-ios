@@ -181,31 +181,35 @@ info "Linkando runtime arm64"
   -o "$APP/Frameworks/$DYLIB_NAME"
 
 if [[ -n "${FLUTTER_FRAMEWORKS_DIR:-}" && -d "$FLUTTER_FRAMEWORKS_DIR" ]]; then
-  info "Bundling Real Life Flutter UI frameworks from $FLUTTER_FRAMEWORKS_DIR"
-  copied_flutter_fw=0
-  # Support both Flutter 3.x (*.xcframework/ios-arm64/*.framework) and direct *.framework outputs
-  for xcfw in "$FLUTTER_FRAMEWORKS_DIR"/*.xcframework; do
-    [[ -d "$xcfw" ]] || continue
-    for fw in "$xcfw"/ios-arm64/*.framework "$xcfw"/ios-arm64_armv7/*.framework; do
+  if [[ -d "$APP/Frameworks/RockstarMobile.framework" && "${FORCE_REPLACE_ROCKSTAR_FLUTTER:-0}" != "1" ]]; then
+    info "Preservando Flutter.framework/App.framework originais exigidos por RockstarMobile.framework (usando UIKit + WKWebView nativos para Real Life overlay)"
+  else
+    info "Bundling Real Life Flutter UI frameworks from $FLUTTER_FRAMEWORKS_DIR"
+    copied_flutter_fw=0
+    # Support both Flutter 3.x (*.xcframework/ios-arm64/*.framework) and direct *.framework outputs
+    for xcfw in "$FLUTTER_FRAMEWORKS_DIR"/*.xcframework; do
+      [[ -d "$xcfw" ]] || continue
+      for fw in "$xcfw"/ios-arm64/*.framework "$xcfw"/ios-arm64_armv7/*.framework; do
+        [[ -d "$fw" ]] || continue
+        fw_name="$(basename "$fw")"
+        info "  Bundling $fw_name (from $(basename "$xcfw"))"
+        rm -rf "$APP/Frameworks/$fw_name"
+        cp -a "$fw" "$APP/Frameworks/$fw_name"
+        copied_flutter_fw=$((copied_flutter_fw + 1))
+      done
+    done
+    for fw in "$FLUTTER_FRAMEWORKS_DIR"/*.framework; do
       [[ -d "$fw" ]] || continue
       fw_name="$(basename "$fw")"
-      info "  Bundling $fw_name (from $(basename "$xcfw"))"
+      info "  Bundling $fw_name"
       rm -rf "$APP/Frameworks/$fw_name"
       cp -a "$fw" "$APP/Frameworks/$fw_name"
       copied_flutter_fw=$((copied_flutter_fw + 1))
     done
-  done
-  for fw in "$FLUTTER_FRAMEWORKS_DIR"/*.framework; do
-    [[ -d "$fw" ]] || continue
-    fw_name="$(basename "$fw")"
-    info "  Bundling $fw_name"
-    rm -rf "$APP/Frameworks/$fw_name"
-    cp -a "$fw" "$APP/Frameworks/$fw_name"
-    copied_flutter_fw=$((copied_flutter_fw + 1))
-  done
-  [[ "$copied_flutter_fw" -gt 0 && -d "$APP/Frameworks/App.framework" ]] || fail "FLUTTER_FRAMEWORKS_DIR set but App.framework not found in $FLUTTER_FRAMEWORKS_DIR"
-  touch "$APP/RLFlutterEnabled.flag"
-  set_plist RLEnableFlutterUI bool true
+    [[ "$copied_flutter_fw" -gt 0 && -d "$APP/Frameworks/App.framework" ]] || fail "FLUTTER_FRAMEWORKS_DIR set but App.framework not found in $FLUTTER_FRAMEWORKS_DIR"
+    touch "$APP/RLFlutterEnabled.flag"
+    set_plist RLEnableFlutterUI bool true
+  fi
 fi
 
 if [[ "${ENABLE_STATIC_HOOKS:-1}" == "1" && -f "$ROOT/NativeRuntimeIOS/GTAStaticHooks-2.2.21.json" ]]; then

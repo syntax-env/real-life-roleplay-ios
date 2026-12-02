@@ -1248,6 +1248,7 @@ static BOOL gDelegateReplaced = NO;
 
 @interface RLPrebootGate : NSObject <UIApplicationDelegate>
 @property(nonatomic, strong) UIWindow *window;
+@property(nonatomic, strong) UIWindow *gameWindow;
 @property(nonatomic, strong) id<UIApplicationDelegate> realDelegate;
 @property(nonatomic, weak) UIApplication *capturedApp;
 @property(nonatomic, copy) NSDictionary *capturedLaunchOptions;
@@ -1302,6 +1303,7 @@ static BOOL gDelegateReplaced = NO;
     }
 
     UIWindow *gameWindow = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    self.gameWindow = gameWindow;
     if ([delegate respondsToSelector:@selector(setWindow:)]) {
         [(id)delegate setWindow:gameWindow];
     }
@@ -1319,7 +1321,16 @@ static BOOL gDelegateReplaced = NO;
         [delegate application:app didFinishLaunchingWithOptions:launchOptions];
     }
 
-    [gameWindow makeKeyAndVisible];
+    UIWindow *activeWindow = gameWindow;
+    if ([delegate respondsToSelector:@selector(window)]) {
+        UIWindow *delegateWin = [(id)delegate window];
+        if (delegateWin) {
+            activeWindow = delegateWin;
+            self.gameWindow = delegateWin;
+        }
+    }
+
+    [activeWindow makeKeyAndVisible];
     self.window.hidden = YES;
     self.window.rootViewController = nil;
     self.window = nil;

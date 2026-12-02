@@ -34,9 +34,9 @@ on:
         default: true
         type: boolean
       enable_flutter_ui:
-        description: "Bundle Real Life Flutter UI (App.framework + Flutter.framework)"
+        description: "EXPERIMENTAL: Replace Rockstar's Flutter.framework/App.framework (leave OFF for GTA iOS 2.2.21 because RockstarMobile.framework requires Rockstar's Flutter 3.22)"
         required: false
-        default: true
+        default: false
         type: boolean
       enable_static_hooks:
         description: "Apply W^X-safe static ARM64 trampoline hooks (RLHK) for ESign"
