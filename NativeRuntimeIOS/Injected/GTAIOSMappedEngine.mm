@@ -53,6 +53,7 @@ constexpr uintptr_t kMobileMenuUnloadFnRVA      = 0x001DD534; // MobileMenu::Unl
 constexpr uintptr_t kMobileMenuStartGameFlagRVA = 0x00790E55; // gMobileMenu (0x790DE8) + 0x6D
 constexpr uintptr_t kScriptCommandTableRVA      = 0x0049AB08; // 27 x {fn, adj} CRunningScript::ProcessCommands* table
 constexpr uintptr_t kScriptBucket0FnRVA         = 0x000DD1B4; // ProcessCommands0To99 anchor
+constexpr uintptr_t kPedPoolPtrRVA              = 0x00734FD8; // CPools::ms_pPedPool
 constexpr uintptr_t kVehiclePoolPtrRVA          = 0x00734FE0; // CPools::ms_pVehiclePool
 constexpr size_t    kVehiclePoolStride          = 0xC68;
 // CModelInfo fixed CStore addresses, capacities, and constructors (GTA SA iOS 2.2.21).
@@ -431,7 +432,10 @@ bool GTAIOSMappedEngine::syncEntityRenderAndSectors(void* entity) const {
 
     using EntityFn = void (*)(void*);
     reinterpret_cast<EntityFn>(base + kEntityRenderPostSyncRVA)(entity);
-    reinterpret_cast<EntityFn>(base + kEntityUpdateSectorsRVA)(entity);
+    const int16_t modelIndex = *reinterpret_cast<const int16_t*>(bytes(entity) + 0x32);
+    if (hasValidColModel(base, static_cast<int>(modelIndex))) {
+        reinterpret_cast<EntityFn>(base + kEntityUpdateSectorsRVA)(entity);
+    }
     return true;
 }
 
@@ -1173,7 +1177,9 @@ bool GTAIOSMappedEngine::setPlayerMoney(int32_t money) const {
 
 bool GTAIOSMappedEngine::givePlayerWeapon(int weaponId, int ammo) const {
     if (!isWorldRunning() || weaponId < 0 || weaponId > 46) return false;
-    runScriptCommand(0x01B1, "iii", 0, weaponId, ammo);
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return false;
+    runScriptCommand(0x01B2, "iii", actor, weaponId, ammo);
     return true;
 }
 
@@ -1182,6 +1188,52 @@ bool GTAIOSMappedEngine::resetPlayerWeapons() const {
     int32_t actor = getLocalPlayerActorHandle();
     if (!actor) return false;
     runScriptCommand(0x048F, "i", actor);
+    return true;
+}
+
+bool GTAIOSMappedEngine::setPlayerSpecialAction(int action) const {
+    if (!isWorldRunning()) return false;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return false;
+    if (action == 2) {
+        runScriptCommand(0x07A7, "i", actor); // TASK_JETPACK
+    } else if (action == 10) {
+        runScriptCommand(0x05C4, "ii", actor, 10000); // TASK_HANDS_UP
+    } else if (action == 0) {
+        runScriptCommand(0x0792, "i", actor); // CLEAR_CHAR_TASKS_IMMEDIATELY
+    }
+    return true;
+}
+
+int32_t GTAIOSMappedEngine::getPedHandle(void* ped) const {
+    if (!ped) return 0;
+    const uintptr_t base = imageBase();
+    if (!base) return 0;
+    const void* pool = *reinterpret_cast<void* const*>(base + kPedPoolPtrRVA);
+    if (!pool) return 0;
+    const uint8_t* objs = *reinterpret_cast<const uint8_t* const*>(bytes(pool) + 0x00);
+    const uint8_t* flags = *reinterpret_cast<const uint8_t* const*>(bytes(pool) + 0x08);
+    const int32_t size = *reinterpret_cast<const int32_t*>(bytes(pool) + 0x10);
+    if (!objs || !flags || size <= 0) return 0;
+    const uintptr_t paddr = reinterpret_cast<uintptr_t>(ped);
+    const uintptr_t oaddr = reinterpret_cast<uintptr_t>(objs);
+    if (paddr < oaddr) return 0;
+    const uintptr_t diff = paddr - oaddr;
+    if (diff % kPedPoolStride != 0) return 0;
+    const int32_t idx = static_cast<int32_t>(diff / kPedPoolStride);
+    if (idx < 0 || idx >= size) return 0;
+    return (idx << 8) | static_cast<int32_t>(flags[idx]);
+}
+
+bool GTAIOSMappedEngine::spectateActorHandle(int32_t actorHandle, int mode) const {
+    if (!isWorldRunning() || !actorHandle) return false;
+    runScriptCommand(0x0159, "iii", actorHandle, mode, 2);
+    return true;
+}
+
+bool GTAIOSMappedEngine::spectateVehicleHandle(int32_t vehHandle, int mode) const {
+    if (!isWorldRunning() || !vehHandle) return false;
+    runScriptCommand(0x0158, "iii", vehHandle, mode, 2);
     return true;
 }
 

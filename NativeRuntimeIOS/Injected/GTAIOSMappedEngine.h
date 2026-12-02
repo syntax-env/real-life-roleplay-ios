@@ -110,6 +110,10 @@ public:
     bool setPlayerMoney(int32_t money) const;
     bool givePlayerWeapon(int weaponId, int ammo) const;
     bool resetPlayerWeapons() const;
+    bool setPlayerSpecialAction(int action) const;
+    int32_t getPedHandle(void* ped) const;
+    bool spectateActorHandle(int32_t actorHandle, int mode = 4) const;
+    bool spectateVehicleHandle(int32_t vehHandle, int mode = 3) const;
     bool setWorldTime(int hour, int minute) const;
     bool setWorldWeather(int weatherId) const;
     bool playSound(int soundId, float x, float y, float z) const;

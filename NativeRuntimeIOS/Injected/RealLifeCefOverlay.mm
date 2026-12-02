@@ -314,7 +314,10 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
 - (void)setBrowserHidden:(NSInteger)browserId hidden:(BOOL)hidden {
     dispatch_async(dispatch_get_main_queue(), ^{
         WKWebView *wv = self.browsers[@(browserId)];
-        if (wv) wv.hidden = hidden;
+        if (wv) {
+            wv.hidden = hidden;
+            if (hidden) wv.userInteractionEnabled = NO;
+        }
     });
 }
 

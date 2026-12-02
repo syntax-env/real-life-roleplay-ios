@@ -173,11 +173,11 @@ struct WireReader {
     }
 };
 
-static std::vector<uint8_t> encodeRequestJoin(int32_t playerId) {
+static std::vector<uint8_t> encodeRequestJoin(int32_t playerId, uint32_t clientVer) {
     std::vector<uint8_t> out;
     writeU8(out, kTypeRequestJoin);
     writeI32(out, playerId);
-    writeU32(out, kClientVersion);
+    writeU32(out, clientVer);
     return out;
 }
 
@@ -510,6 +510,8 @@ struct OmpSessionState {
     std::thread updateThread;
 
     int32_t playerId = 0;
+    uint32_t clientVersion = kClientVersion;
+    bool versionAdapted = false;
     std::string remoteHost;
     uint16_t cefPort = 0;
     int state = 0; // 0 idle, 1 sending join, 2 awaiting join response, 3 connected
@@ -660,6 +662,8 @@ struct OmpSessionState {
         _s.remoteHost = host.UTF8String ?: "";
         _s.cefPort = cefPort;
         _s.playerId = playerId;
+        _s.clientVersion = kClientVersion;
+        _s.versionAdapted = false;
         _s.state = 1;
         _s.joinAttempts = 0;
         _s.nextJoinAtMs = nowMs() + kJoinInitialDelayMs;
@@ -801,7 +805,7 @@ struct OmpSessionState {
                         }
                         return;
                     }
-                    auto req = encodeRequestJoin(_s.playerId);
+                    auto req = encodeRequestJoin(_s.playerId, _s.clientVersion);
                     [self sendRawLocked:req.data() len:req.size()];
                     _s.nextJoinAtMs = now + kJoinRetryMs;
                 }
@@ -882,6 +886,14 @@ struct OmpSessionState {
         [self sendRawLocked:fin.data() len:fin.size()];
     } else if (p.type == kTypeJoinResponse && (_s.state == 2 || _s.state == 1)) {
         if (!p.accepted) {
+            if (p.serverVersion != 0 && p.serverVersion != _s.clientVersion && !_s.versionAdapted) {
+                _s.clientVersion = p.serverVersion;
+                _s.versionAdapted = true;
+                _s.state = 1;
+                _s.hasSessionKeys = false;
+                _s.nextJoinAtMs = nowMs();
+                return;
+            }
             _s.running = false;
             NSString *reason = [NSString stringWithUTF8String:p.message.c_str()] ?: @"";
             [self emitStatus:[NSString stringWithFormat:@"Aurora CEF rejected: %@ (reason %u)", reason, p.rejectReason]];
