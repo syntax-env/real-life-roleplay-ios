@@ -19,7 +19,7 @@
 }
 
 - (void)setEventHandler:(void (^)(NSInteger, NSString *, NSArray *))handler {
-    self.eventHandler = handler;
+    _eventHandler = [handler copy];
 }
 
 - (BOOL)hasActiveBrowser {
