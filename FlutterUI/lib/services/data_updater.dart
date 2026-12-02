@@ -19,15 +19,19 @@ class GameDataUpdater extends ChangeNotifier {
 
   Future<Directory> _resolveDataDir() async {
     final base = await getApplicationSupportDirectory();
-    final dir = Directory(p.join(base.path, 'RealLifeRoleplay', 'GameData'));
+    // Match ZonaApplePathRedirect.mm (<ApplicationSupport>/ZonaApple/GameData) on iOS
+    final sub = Platform.isIOS ? 'ZonaApple' : 'RealLifeRoleplay';
+    final dir = Directory(p.join(base.path, sub, 'GameData'));
     if (!await dir.exists()) await dir.create(recursive: true);
     gameDataPath = dir.path;
     return dir;
   }
 
+  String get _readyMarkerName => Platform.isIOS ? '.zonaapple_ready.json' : '.rlrp_ready.json';
+
   Future<void> refreshLocalStatus() async {
     final dir = await _resolveDataDir();
-    final marker = File(p.join(dir.path, '.rlrp_ready.json'));
+    final marker = File(p.join(dir.path, _readyMarkerName));
     if (await marker.exists()) {
       try {
         final json = jsonDecode(await marker.readAsString()) as Map<String, dynamic>;
@@ -42,6 +46,27 @@ class GameDataUpdater extends ChangeNotifier {
       status = 'Game data not downloaded yet.';
     }
     notifyListeners();
+  }
+
+  /// Automatically checks /api/files/version and triggers delta sync if missing or outdated.
+  Future<void> autoCheckAndSync(String apiBaseUrl) async {
+    if (isSyncing) return;
+    await refreshLocalStatus();
+    try {
+      final api = LauncherApiClient(apiBaseUrl);
+      final info = await api.fetchManifestVersion();
+      final remoteRev = (info['revision'] ?? '').toString();
+      final remoteReady = info['data_ready'] != false;
+      if (!remoteReady || remoteRev.isEmpty) return;
+      final needsUpdate = !dataReady || installedRevision == null || installedRevision != remoteRev;
+      if (needsUpdate) {
+        await syncFromApi(apiBaseUrl);
+      }
+    } catch (_) {
+      if (!dataReady) {
+        await syncFromApi(apiBaseUrl);
+      }
+    }
   }
 
   void cancel() {
@@ -108,7 +133,7 @@ class GameDataUpdater extends ChangeNotifier {
         downloadedBytes += f.size > 0 ? f.size : 1;
       }
 
-      final marker = File(p.join(dir.path, '.rlrp_ready.json'));
+      final marker = File(p.join(dir.path, _readyMarkerName));
       await marker.writeAsString(jsonEncode({
         'revision': manifest.revision,
         'files': manifest.files.length,

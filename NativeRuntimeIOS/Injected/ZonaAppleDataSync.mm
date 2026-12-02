@@ -104,18 +104,42 @@ static NSString *ZAFormatMB(unsigned long long bytes) {
     self.activeCompletion = completion;
     self.lastProgressEmit = 0;
 
+    [self emitProgress:0.0 message:@"Connecting to update API..."];
+    [self fetchManifestFromAPI:apiBaseURL attempt:1];
+}
+
+- (void)fetchManifestFromAPI:(NSURL *)apiBaseURL attempt:(NSUInteger)attempt {
+    if (self.cancelled) {
+        [self finishSyncOK:NO message:@"Sync cancelled."];
+        return;
+    }
+
     NSURL *manifestURL = [apiBaseURL URLByAppendingPathComponent:@"api/files"];
-    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:manifestURL cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:180.0];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:manifestURL cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:60.0];
     [request setValue:@"application/json" forHTTPHeaderField:@"Accept"];
 
-    [self emitProgress:0.0 message:@"Connecting to update API..."];
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    cfg.waitsForConnectivity = YES;
+    cfg.timeoutIntervalForRequest = 60.0;
+    cfg.timeoutIntervalForResource = 180.0;
+    NSURLSession *manifestSession = [NSURLSession sessionWithConfiguration:cfg];
 
-    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+    NSURLSessionDataTask *task = [manifestSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        [manifestSession finishTasksAndInvalidate];
         if (self.cancelled) {
             [self finishSyncOK:NO message:@"Sync cancelled."];
             return;
         }
         if (error || !data) {
+            // On iOS 14+, the first LAN request triggers the Local Network permission prompt and
+            // immediately fails with CannotConnectToHost / EHOSTUNREACH until the user taps Allow.
+            if (attempt < 4) {
+                [self emitProgress:0.0 message:[NSString stringWithFormat:@"Waiting for Local Network / API (retry %lu/4)...", (unsigned long)(attempt + 1)]];
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                    [self fetchManifestFromAPI:apiBaseURL attempt:attempt + 1];
+                });
+                return;
+            }
             [self finishSyncOK:NO message:[NSString stringWithFormat:@"Manifest request failed: %@", error.localizedDescription ?: @"no response"]];
             return;
         }

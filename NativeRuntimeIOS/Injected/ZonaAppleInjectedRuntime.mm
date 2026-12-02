@@ -1349,8 +1349,10 @@ static void RLHookedSetDelegate(id self, SEL _cmd, id<UIApplicationDelegate> del
 }
 
 static BOOL RLNeedsPrebootUpdaterGate(void) {
-    NSString *sb = NSBundle.mainBundle.infoDictionary[@"ZAOriginalMainStoryboard"];
-    return [sb isKindOfClass:NSString.class] && sb.length > 0;
+    NSDictionary *info = NSBundle.mainBundle.infoDictionary ?: @{};
+    NSString *sb = info[@"ZAOriginalMainStoryboard"];
+    if ([sb isKindOfClass:NSString.class] && sb.length > 0) return YES;
+    return [info[@"ZASlimIPA"] respondsToSelector:@selector(boolValue)] && [info[@"ZASlimIPA"] boolValue];
 }
 
 extern "C" __attribute__((visibility("default"))) const char *zonaapple_runtime_build(void) {

@@ -40,6 +40,8 @@ class _LauncherShellState extends State<LauncherShell> {
     if (savedApi != null && savedApi.isNotEmpty) _apiCtrl.text = savedApi;
     await _updater.refreshLocalStatus();
     await _refreshServers();
+    // Auto-check & download game data updates in background if missing or outdated
+    _updater.autoCheckAndSync(_apiCtrl.text.trim());
   }
 
   Future<void> _savePrefs() async {
