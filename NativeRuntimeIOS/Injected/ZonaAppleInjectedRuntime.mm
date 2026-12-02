@@ -1,7 +1,15 @@
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
+#import <mach-o/dyld.h>
+#include <dlfcn.h>
+#include <execinfo.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <unistd.h>
 
+#include <cstdio>
+#include <cstring>
 #include <memory>
 #include <string>
 
@@ -1011,6 +1019,108 @@ typedef void (*RLSetDelegateIMP)(id, SEL, id<UIApplicationDelegate>);
 static RLSetDelegateIMP gOrigSetDelegate = NULL;
 static BOOL gDelegateReplaced = NO;
 
+static char gRLCrashLogPath[1024] = {0};
+static volatile const char *gRLBootStage = "preboot";
+
+static NSURL *RLCrashLogURL(void) {
+    NSURL *base = [[[NSFileManager defaultManager] URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
+    NSURL *dir = [base URLByAppendingPathComponent:@"ZonaApple" isDirectory:YES];
+    [[NSFileManager defaultManager] createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    return [dir URLByAppendingPathComponent:@"last_crash.txt"];
+}
+
+static void RLWriteCrashReportText(const char *kind, int sig, void *faultAddr, const char *detail) {
+    if (!gRLCrashLogPath[0]) return;
+    int fd = open(gRLCrashLogPath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+
+    char buf[4096];
+    int pos = std::snprintf(buf, sizeof(buf),
+        "CRASH: %s (sig=%d) fault=%p\nStage: %s\n",
+        kind ? kind : "unknown", sig, faultAddr,
+        gRLBootStage ? (const char *)gRLBootStage : "?");
+    if (detail && *detail && pos > 0 && (size_t)pos < sizeof(buf) - 64) {
+        pos += std::snprintf(buf + pos, sizeof(buf) - (size_t)pos, "Detail: %s\n", detail);
+    }
+
+    void *frames[16];
+    int nframes = backtrace(frames, 16);
+    if (pos > 0 && (size_t)pos < sizeof(buf) - 64) {
+        pos += std::snprintf(buf + pos, sizeof(buf) - (size_t)pos, "Stack (%d):\n", nframes);
+    }
+    for (int i = 0; i < nframes && pos > 0 && (size_t)pos < sizeof(buf) - 160; ++i) {
+        Dl_info info;
+        if (dladdr(frames[i], &info) && info.dli_fname) {
+            const char *leaf = std::strrchr(info.dli_fname, '/');
+            leaf = leaf ? leaf + 1 : info.dli_fname;
+            uintptr_t off = (uintptr_t)frames[i] - (uintptr_t)info.dli_fbase;
+            pos += std::snprintf(buf + pos, sizeof(buf) - (size_t)pos,
+                " #%d %s+0x%lx (%s)\n", i, leaf, (unsigned long)off,
+                info.dli_sname ? info.dli_sname : "?");
+        } else {
+            pos += std::snprintf(buf + pos, sizeof(buf) - (size_t)pos, " #%d %p\n", i, frames[i]);
+        }
+    }
+
+    char filesBuf[1600];
+    filesBuf[0] = '\0';
+    ZACopyRecentFileLog(filesBuf, sizeof(filesBuf));
+    if (filesBuf[0] && pos > 0 && (size_t)pos < sizeof(buf) - 64) {
+        pos += std::snprintf(buf + pos, sizeof(buf) - (size_t)pos, "Recent files:\n%s", filesBuf);
+    }
+
+    if (pos > 0) {
+        if ((size_t)pos > sizeof(buf)) pos = (int)sizeof(buf);
+        (void)write(fd, buf, (size_t)pos);
+    }
+    close(fd);
+}
+
+static void RLSignalHandler(int sig, siginfo_t *info, void *uap) {
+    (void)uap;
+    const char *name = "SIGNAL";
+    switch (sig) {
+        case SIGSEGV: name = "SIGSEGV"; break;
+        case SIGBUS:  name = "SIGBUS"; break;
+        case SIGABRT: name = "SIGABRT"; break;
+        case SIGILL:  name = "SIGILL"; break;
+        case SIGTRAP: name = "SIGTRAP"; break;
+        case SIGFPE:  name = "SIGFPE"; break;
+    }
+    RLWriteCrashReportText(name, sig, info ? info->si_addr : nullptr, nullptr);
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static void RLUncaughtExceptionHandler(NSException *exception) {
+    NSString *msg = [NSString stringWithFormat:@"%@: %@\n%@",
+                     exception.name ?: @"NSException",
+                     exception.reason ?: @"(no reason)",
+                     [[exception.callStackSymbols subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)8, exception.callStackSymbols.count))] componentsJoinedByString:@"\n"]];
+    RLWriteCrashReportText("NSException", 0, nullptr, msg.UTF8String);
+}
+
+static void RLInstallCrashHandlers(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSURL *url = RLCrashLogURL();
+        const char *fsPath = url.fileSystemRepresentation;
+        if (fsPath) {
+            std::strncpy(gRLCrashLogPath, fsPath, sizeof(gRLCrashLogPath) - 1);
+            gRLCrashLogPath[sizeof(gRLCrashLogPath) - 1] = '\0';
+        }
+        NSSetUncaughtExceptionHandler(&RLUncaughtExceptionHandler);
+        struct sigaction sa;
+        std::memset(&sa, 0, sizeof(sa));
+        sa.sa_sigaction = RLSignalHandler;
+        sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+        const int sigs[] = { SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGTRAP, SIGFPE };
+        for (int s : sigs) {
+            sigaction(s, &sa, nullptr);
+        }
+    });
+}
+
 @interface RLPrebootUpdaterController : UIViewController <UITextFieldDelegate>
 @property(nonatomic, strong) ZonaAppleDataSync *dataSync;
 @property(nonatomic, strong) UILabel *titleLabel;
@@ -1019,6 +1129,8 @@ static BOOL gDelegateReplaced = NO;
 @property(nonatomic, strong) UIProgressView *progressView;
 @property(nonatomic, strong) UILabel *percentLabel;
 @property(nonatomic, strong) UILabel *statusLabel;
+@property(nonatomic, strong) UITextView *crashLogView;
+@property(nonatomic, strong) UIButton *copyCrashButton;
 @property(nonatomic, strong) UIButton *retryButton;
 @property(nonatomic, strong) UIButton *launchButton;
 @property(nonatomic, assign) BOOL startedInitialCheck;
@@ -1095,6 +1207,26 @@ static BOOL gDelegateReplaced = NO;
     self.statusLabel.textAlignment = NSTextAlignmentCenter;
     self.statusLabel.numberOfLines = 3;
 
+    self.crashLogView = [UITextView new];
+    self.crashLogView.backgroundColor = [UIColor colorWithRed:0.14 green:0.05 blue:0.06 alpha:1.0];
+    self.crashLogView.textColor = [UIColor colorWithRed:1.0 green:0.82 blue:0.82 alpha:1.0];
+    self.crashLogView.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
+    self.crashLogView.editable = NO;
+    self.crashLogView.selectable = YES;
+    self.crashLogView.layer.cornerRadius = 8;
+    self.crashLogView.layer.borderWidth = 1;
+    self.crashLogView.layer.borderColor = [UIColor colorWithRed:0.95 green:0.30 blue:0.30 alpha:0.6].CGColor;
+    self.crashLogView.hidden = YES;
+
+    self.copyCrashButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.copyCrashButton setTitle:@"Copy Crash" forState:UIControlStateNormal];
+    [self.copyCrashButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    self.copyCrashButton.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+    self.copyCrashButton.backgroundColor = [UIColor colorWithRed:0.75 green:0.22 blue:0.22 alpha:1.0];
+    self.copyCrashButton.layer.cornerRadius = 10;
+    self.copyCrashButton.hidden = YES;
+    [self.copyCrashButton addTarget:self action:@selector(copyCrashLog) forControlEvents:UIControlEventTouchUpInside];
+
     self.retryButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.retryButton setTitle:@"Download / Retry" forState:UIControlStateNormal];
     [self.retryButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
@@ -1113,17 +1245,18 @@ static BOOL gDelegateReplaced = NO;
     self.launchButton.hidden = YES;
     [self.launchButton addTarget:self action:@selector(launchGameNow) forControlEvents:UIControlEventTouchUpInside];
 
-    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[self.retryButton, self.launchButton]];
+    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[self.copyCrashButton, self.retryButton, self.launchButton]];
     buttons.axis = UILayoutConstraintAxisHorizontal;
-    buttons.spacing = 10;
+    buttons.spacing = 8;
     buttons.distribution = UIStackViewDistributionFillEqually;
 
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[
         self.titleLabel, self.subtitleLabel, self.apiField,
-        self.progressView, self.percentLabel, self.statusLabel, buttons
+        self.progressView, self.percentLabel, self.statusLabel,
+        self.crashLogView, buttons
     ]];
     stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 10;
+    stack.spacing = 8;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     [card addSubview:stack];
 
@@ -1131,21 +1264,44 @@ static BOOL gDelegateReplaced = NO;
     [NSLayoutConstraint activateConstraints:@[
         [card.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
         [card.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
-        [card.widthAnchor constraintLessThanOrEqualToConstant:440],
-        [card.widthAnchor constraintEqualToAnchor:safe.widthAnchor multiplier:0.86],
-        [stack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:20],
-        [stack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-20],
-        [stack.topAnchor constraintEqualToAnchor:card.topAnchor constant:18],
-        [stack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-18],
-        [self.apiField.heightAnchor constraintEqualToConstant:36],
-        [buttons.heightAnchor constraintEqualToConstant:40]
+        [card.widthAnchor constraintLessThanOrEqualToConstant:520],
+        [card.widthAnchor constraintEqualToAnchor:safe.widthAnchor multiplier:0.90],
+        [stack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:18],
+        [stack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-18],
+        [stack.topAnchor constraintEqualToAnchor:card.topAnchor constant:16],
+        [stack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-16],
+        [self.apiField.heightAnchor constraintEqualToConstant:34],
+        [self.crashLogView.heightAnchor constraintEqualToConstant:115],
+        [buttons.heightAnchor constraintEqualToConstant:38]
     ]];
+}
+
+- (void)copyCrashLog {
+    if (self.crashLogView.text.length > 0) {
+        UIPasteboard.generalPasteboard.string = self.crashLogView.text;
+        self.statusLabel.text = @"Crash log copied to clipboard! Paste it to debug.";
+    }
 }
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     if (self.startedInitialCheck) return;
     self.startedInitialCheck = YES;
+
+    NSURL *crashURL = RLCrashLogURL();
+    NSString *prevCrash = [NSString stringWithContentsOfURL:crashURL encoding:NSUTF8StringEncoding error:nil];
+    if (prevCrash.length > 0) {
+        self.crashLogView.text = prevCrash;
+        self.crashLogView.hidden = NO;
+        self.copyCrashButton.hidden = NO;
+        self.retryButton.hidden = NO;
+        self.launchButton.hidden = ![ZonaAppleDataSync isGameDataReady];
+        self.progressView.progress = [ZonaAppleDataSync isGameDataReady] ? 1.0f : 0.0f;
+        self.percentLabel.text = [ZonaAppleDataSync isGameDataReady] ? @"100%" : @"0%";
+        self.statusLabel.text = @"Previous boot crashed — screenshot/copy log below, or tap Launch Game to retry.";
+        return;
+    }
+
     [self runStartupCheck];
 }
 
@@ -1237,6 +1393,7 @@ static BOOL gDelegateReplaced = NO;
 
 - (void)launchGameNow {
     UIApplication.sharedApplication.idleTimerDisabled = NO;
+    [[NSFileManager defaultManager] removeItemAtURL:RLCrashLogURL() error:nil];
     if (self.onReadyToBootGame) {
         void (^cb)(void) = self.onReadyToBootGame;
         self.onReadyToBootGame = nil;
@@ -1291,6 +1448,9 @@ static BOOL gDelegateReplaced = NO;
     if (self.gameBooted) return;
     self.gameBooted = YES;
 
+    RLInstallCrashHandlers();
+    gRLBootStage = "activateRedirect";
+
     // Activate GTA/SA-MP filesystem redirection only now that UIKit & downloaded data are ready.
     [ZonaApplePathRedirect activateRedirect];
 
@@ -1298,43 +1458,55 @@ static BOOL gDelegateReplaced = NO;
     UIApplication *app = self.capturedApp ?: UIApplication.sharedApplication;
     NSDictionary *launchOptions = self.capturedLaunchOptions;
 
+    gRLBootStage = "restoreDelegate";
     if (delegate && gOrigSetDelegate) {
         gOrigSetDelegate(app, @selector(setDelegate:), delegate);
     }
 
+    gRLBootStage = "createGameWindow";
     UIWindow *gameWindow = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     self.gameWindow = gameWindow;
     if ([delegate respondsToSelector:@selector(setWindow:)]) {
         [(id)delegate setWindow:gameWindow];
     }
 
+    gRLBootStage = "loadStoryboard";
     NSString *sbName = NSBundle.mainBundle.infoDictionary[@"ZAOriginalMainStoryboard"];
     if ([sbName isKindOfClass:NSString.class] && sbName.length > 0) {
         UIStoryboard *sb = [UIStoryboard storyboardWithName:sbName bundle:NSBundle.mainBundle];
-        gameWindow.rootViewController = [sb instantiateInitialViewController];
+        UIViewController *initialVC = [sb instantiateInitialViewController];
+        gameWindow.rootViewController = initialVC;
+        [initialVC loadViewIfNeeded];
     }
 
-    if ([delegate respondsToSelector:@selector(application:willFinishLaunchingWithOptions:)]) {
-        [delegate application:app willFinishLaunchingWithOptions:launchOptions];
-    }
-    if ([delegate respondsToSelector:@selector(application:didFinishLaunchingWithOptions:)]) {
-        [delegate application:app didFinishLaunchingWithOptions:launchOptions];
-    }
-
-    UIWindow *activeWindow = gameWindow;
-    if ([delegate respondsToSelector:@selector(window)]) {
-        UIWindow *delegateWin = [(id)delegate window];
-        if (delegateWin) {
-            activeWindow = delegateWin;
-            self.gameWindow = delegateWin;
-        }
-    }
-
-    [activeWindow makeKeyAndVisible];
+    // Switch keyWindow to gameWindow and tear down the preboot window BEFORE calling
+    // GTA/RockstarMobile didFinishLaunching so RockstarMobile attaches to gameWindow,
+    // and IOSViewController's EAGLView/IBOutlets are already live.
+    gRLBootStage = "makeGameWindowKey";
+    [gameWindow makeKeyAndVisible];
     self.window.hidden = YES;
     self.window.rootViewController = nil;
     self.window = nil;
 
+    gRLBootStage = "willFinishLaunching";
+    if ([delegate respondsToSelector:@selector(application:willFinishLaunchingWithOptions:)]) {
+        [delegate application:app willFinishLaunchingWithOptions:launchOptions];
+    }
+    gRLBootStage = "didFinishLaunching";
+    if ([delegate respondsToSelector:@selector(application:didFinishLaunchingWithOptions:)]) {
+        [delegate application:app didFinishLaunchingWithOptions:launchOptions];
+    }
+
+    gRLBootStage = "syncDelegateWindow";
+    if ([delegate respondsToSelector:@selector(window)]) {
+        UIWindow *delegateWin = [(id)delegate window];
+        if (delegateWin && delegateWin != gameWindow) {
+            self.gameWindow = delegateWin;
+            [delegateWin makeKeyAndVisible];
+        }
+    }
+
+    gRLBootStage = "didBecomeActive";
     if ([delegate respondsToSelector:@selector(applicationDidBecomeActive:)]) {
         [delegate applicationDidBecomeActive:app];
     }
@@ -1342,7 +1514,9 @@ static BOOL gDelegateReplaced = NO;
     self.realDelegate = nil;
     self.capturedLaunchOptions = nil;
 
+    gRLBootStage = "installRuntimeUI";
     [[ZonaAppleRuntimeUI shared] installWhenReady];
+    gRLBootStage = "running";
 }
 
 @end

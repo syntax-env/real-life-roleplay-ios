@@ -1,6 +1,7 @@
 #import "ZonaApplePathRedirect.h"
 
 #import <Foundation/Foundation.h>
+#import <objc/runtime.h>
 #import <fcntl.h>
 #import <stdarg.h>
 #import <stdio.h>
@@ -14,6 +15,23 @@ namespace {
 // after UIKit/Foundation init (and right before GTA boots in Slim IPA mode).
 static volatile int gZARedirectReady = 0;
 static thread_local bool gZAInRedirect = false;
+
+// Small fixed-size ring buffer of recent file opens (async-signal-safe to read on crash).
+static constexpr int kZARecentSlots = 10;
+static constexpr int kZARecentLineLen = 140;
+static char gZARecentOpens[kZARecentSlots][kZARecentLineLen];
+static volatile int gZARecentIdx = 0;
+
+static void ZARecordOpen(const char *tag, const char *rawPath, bool redirected, bool ok) {
+    if (!rawPath || !*rawPath) return;
+    int slot = __sync_fetch_and_add(&gZARecentIdx, 1) % kZARecentSlots;
+    if (slot < 0) slot = -slot;
+    // Store tail of path if long so the filename is always visible.
+    size_t len = strlen(rawPath);
+    const char *tail = (len > 100) ? (rawPath + (len - 100)) : rawPath;
+    snprintf(gZARecentOpens[slot], kZARecentLineLen, "%s[%s/%s]: %s",
+             tag, redirected ? "RD" : "OG", ok ? "OK" : "FAIL", tail);
+}
 
 struct ZAGuard {
     bool active;
@@ -33,7 +51,10 @@ static bool ZAIsSystemPathFast(const char *path) {
             return true;
         }
         // Only absolute paths inside the .app bundle can be redirected.
-        if (strstr(path, ".app/") == nullptr && strstr(path, ".APP/") == nullptr) {
+        if (strstr(path, ".app/") == nullptr &&
+            strstr(path, ".app\\") == nullptr &&
+            strstr(path, ".APP/") == nullptr &&
+            strstr(path, ".APP\\") == nullptr) {
             return true;
         }
     }
@@ -68,7 +89,9 @@ static NSDictionary<NSString *, NSString *> *ZASampOverrides(void) {
     return @{
         // SA-MP overrides reproduced from the Android client's OS_FileOpen hook.
         @"data/script/mainv1.scm": @"SAMP/main.scm",
+        @"mainv1.scm": @"SAMP/main.scm",
         @"data/script/scriptv1.img": @"SAMP/script.img",
+        @"scriptv1.img": @"SAMP/script.img",
         @"data/gta.dat": @"SAMP/gta.dat",
         @"data/peds.ide": @"SAMP/peds.ide",
         @"data/timecyc.dat": @"SAMP/TIMECYC.DAT",
@@ -87,12 +110,21 @@ static NSDictionary<NSString *, NSString *> *ZASimpleAliases(void) {
         @"japanese.gxt": @"text/japanese.gxt",
         @"russian.gxt": @"text/russian.gxt",
         @"spanish.gxt": @"text/spanish.gxt",
+        @"american.alp": @"text/american.alp",
+        @"french.alp": @"text/french.alp",
+        @"german.alp": @"text/german.alp",
+        @"italian.alp": @"text/italian.alp",
+        @"japanese.alp": @"text/japanese.alp",
+        @"russian.alp": @"text/russian.alp",
+        @"spanish.alp": @"text/spanish.alp",
         @"spc_ga.osw": @"audio/sfx/spc_ga.osw",
         @"spc_na.osw": @"audio/sfx/spc_na.osw",
         @"script.osw": @"audio/sfx/script.osw",
         @"cargrp.dat": @"data/cargrp.dat",
         @"pedgrp.dat": @"data/pedgrp.dat",
         @"popcycle.dat": @"data/popcycle.dat",
+        @"shopuvs.dat": @"data/shopuvs.dat",
+        @"pedevent.txt": @"data/decision/pedevent.txt",
         @"360default1280x720.cfg": @"data/360default1280x720.cfg",
         @"360default960x720.cfg": @"data/360default960x720.cfg",
         @"touchdefaultphone3x2.cfg": @"data/touchdefaultphone3x2.cfg",
@@ -265,7 +297,9 @@ static FILE *ZAFopen(const char *path, const char *mode) {
     }
     @autoreleasepool {
         NSString *redirect = ZAResolveRedirect(path);
-        return fopen(redirect ? redirect.fileSystemRepresentation : path, mode);
+        FILE *fp = fopen(redirect ? redirect.fileSystemRepresentation : path, mode);
+        ZARecordOpen("fopen", path, redirect != nil, fp != nullptr);
+        return fp;
     }
 }
 
@@ -283,7 +317,9 @@ static int ZAOpen(const char *path, int flags, ...) {
     @autoreleasepool {
         NSString *redirect = ZAResolveRedirect(path);
         const char *target = redirect ? redirect.fileSystemRepresentation : path;
-        return (flags & O_CREAT) ? open(target, flags, mode) : open(target, flags);
+        int fd = (flags & O_CREAT) ? open(target, flags, mode) : open(target, flags);
+        ZARecordOpen("open", path, redirect != nil, fd >= 0);
+        return fd;
     }
 }
 
@@ -303,7 +339,9 @@ static int ZAStat(const char *path, struct stat *buf) {
     }
     @autoreleasepool {
         NSString *redirect = ZAResolveRedirect(path);
-        return stat(redirect ? redirect.fileSystemRepresentation : path, buf);
+        int rc = stat(redirect ? redirect.fileSystemRepresentation : path, buf);
+        ZARecordOpen("stat", path, redirect != nil, rc == 0);
+        return rc;
     }
 }
 
@@ -315,6 +353,55 @@ static int ZALstat(const char *path, struct stat *buf) {
         NSString *redirect = ZAResolveRedirect(path);
         return lstat(redirect ? redirect.fileSystemRepresentation : path, buf);
     }
+}
+
+typedef BOOL (*ZAFileExistsIMP)(id, SEL, NSString *);
+typedef BOOL (*ZAFileExistsDirIMP)(id, SEL, NSString *, BOOL *);
+static ZAFileExistsIMP gOrigFileExists = nullptr;
+static ZAFileExistsDirIMP gOrigFileExistsDir = nullptr;
+
+static BOOL ZAHookedFileExists(id self, SEL _cmd, NSString *path) {
+    if (gZARedirectReady && !gZAInRedirect && path.length > 0) {
+        const char *cpath = path.fileSystemRepresentation;
+        if (!ZAIsSystemPathFast(cpath)) {
+            NSString *redirect = ZAResolveRedirect(cpath);
+            if (redirect) {
+                ZAGuard guard;
+                return gOrigFileExists(self, _cmd, redirect);
+            }
+        }
+    }
+    return gOrigFileExists(self, _cmd, path);
+}
+
+static BOOL ZAHookedFileExistsDir(id self, SEL _cmd, NSString *path, BOOL *isDir) {
+    if (gZARedirectReady && !gZAInRedirect && path.length > 0) {
+        const char *cpath = path.fileSystemRepresentation;
+        if (!ZAIsSystemPathFast(cpath)) {
+            NSString *redirect = ZAResolveRedirect(cpath);
+            if (redirect) {
+                ZAGuard guard;
+                return gOrigFileExistsDir(self, _cmd, redirect, isDir);
+            }
+        }
+    }
+    return gOrigFileExistsDir(self, _cmd, path, isDir);
+}
+
+static void ZAInstallNSFileManagerSwizzles(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        Method m1 = class_getInstanceMethod(NSFileManager.class, @selector(fileExistsAtPath:));
+        if (m1) {
+            gOrigFileExists = (ZAFileExistsIMP)method_getImplementation(m1);
+            method_setImplementation(m1, (IMP)ZAHookedFileExists);
+        }
+        Method m2 = class_getInstanceMethod(NSFileManager.class, @selector(fileExistsAtPath:isDirectory:));
+        if (m2) {
+            gOrigFileExistsDir = (ZAFileExistsDirIMP)method_getImplementation(m2);
+            method_setImplementation(m2, (IMP)ZAHookedFileExistsDir);
+        }
+    });
 }
 
 #define ZA_INTERPOSE(_replacement, _replacee) \
@@ -331,11 +418,31 @@ ZA_INTERPOSE(ZALstat, lstat);
 
 } // namespace
 
+extern "C" void ZACopyRecentFileLog(char *buf, size_t size) {
+    if (!buf || size == 0) return;
+    size_t pos = 0;
+    int total = gZARecentIdx;
+    int start = (total > kZARecentSlots) ? (total - kZARecentSlots) : 0;
+    for (int i = start; i < total && pos + 2 < size; ++i) {
+        int slot = i % kZARecentSlots;
+        if (slot < 0) slot = -slot;
+        const char *line = gZARecentOpens[slot];
+        if (!line[0]) continue;
+        size_t n = strlen(line);
+        if (pos + n + 2 >= size) n = size - pos - 2;
+        memcpy(buf + pos, line, n);
+        pos += n;
+        buf[pos++] = '\n';
+    }
+    buf[pos] = '\0';
+}
+
 @implementation ZonaApplePathRedirect
 
 + (void)activateRedirect {
     // Prime cached directory while redirect is still disabled, then enable atomically.
     (void)[self gameDataDirectory];
+    ZAInstallNSFileManagerSwizzles();
     __sync_synchronize();
     gZARedirectReady = 1;
 }
