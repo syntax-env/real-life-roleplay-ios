@@ -1476,7 +1476,9 @@ static void RLInstallCrashHandlers(void) {
     if (self.onReadyToBootGame) {
         void (^cb)(void) = self.onReadyToBootGame;
         self.onReadyToBootGame = nil;
-        cb();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            cb();
+        });
     }
 }
 
@@ -1560,14 +1562,18 @@ static void RLInstallCrashHandlers(void) {
         [initialVC loadViewIfNeeded];
     }
 
-    // Switch keyWindow to gameWindow and tear down the preboot window BEFORE calling
-    // GTA/RockstarMobile didFinishLaunching so RockstarMobile attaches to gameWindow,
-    // and IOSViewController's EAGLView/IBOutlets are already live.
+    // Switch keyWindow to gameWindow and hide the preboot window BEFORE calling
+    // GTA's didFinishLaunching so IOSViewController's EAGLView/IBOutlets are live.
+    // Defer releasing oldWindow to the next runloop tick so UIKit's UpdateCycle
+    // never touches a deallocated window mid-pass.
     gRLBootStage = "makeGameWindowKey";
-    [gameWindow makeKeyAndVisible];
-    self.window.hidden = YES;
-    self.window.rootViewController = nil;
+    UIWindow *oldWindow = self.window;
     self.window = nil;
+    [gameWindow makeKeyAndVisible];
+    oldWindow.hidden = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        oldWindow.rootViewController = nil;
+    });
 
     gRLBootStage = "willFinishLaunching";
     if ([delegate respondsToSelector:@selector(application:willFinishLaunchingWithOptions:)]) {
@@ -1592,7 +1598,9 @@ static void RLInstallCrashHandlers(void) {
         [delegate applicationDidBecomeActive:app];
     }
 
-    self.realDelegate = nil;
+    // IMPORTANT: Do NOT nil out self.realDelegate! UIApplication.delegate is weak/assign,
+    // so RLPrebootGate MUST retain IOSAppDelegate for the lifetime of the app (just as
+    // UIApplicationMain does), otherwise UIKitCore UpdateCycle crashes with SIGSEGV!
     self.capturedLaunchOptions = nil;
 
     gRLBootStage = "installRuntimeUI";
