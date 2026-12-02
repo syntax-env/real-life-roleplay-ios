@@ -47,6 +47,8 @@ constexpr uintptr_t kPlayerInfoArrayRVA         = 0x00741A68;
 constexpr uintptr_t kGameStateRVA               = 0x00928ADC; // 0..10 (8=MainMenu, 9=CGame::Initialise, 10=InGame)
 constexpr uintptr_t kRockstarLegalDoneFnRVA     = 0x0043AB30; // sets atomic<uint8_t> at +0x6771B8 = 1
 constexpr uintptr_t kRockstarInitialDoneFnRVA   = 0x0043AB44; // sets atomic<uint8_t> at +0x6771B9 = 1
+constexpr uintptr_t kMobileMenuRVA              = 0x00790DE8; // gMobileMenu
+constexpr uintptr_t kMobileMenuUnloadFnRVA      = 0x001DD534; // MobileMenu::Unload(this)
 constexpr uintptr_t kMobileMenuStartGameFlagRVA = 0x00790E55; // gMobileMenu (0x790DE8) + 0x6D
 constexpr uintptr_t kScriptCommandTableRVA      = 0x0049AB08; // 27 x {fn, adj} CRunningScript::ProcessCommands* table
 constexpr uintptr_t kScriptBucket0FnRVA         = 0x000DD1B4; // ProcessCommands0To99 anchor
@@ -748,6 +750,42 @@ bool GTAIOSMappedEngine::triggerSkipMainMenuToWorld() const {
         return true;
     }
     return state == 10;
+}
+
+bool GTAIOSMappedEngine::dismissMobileMenuScreens() const {
+    const uintptr_t base = imageBase();
+    if (!base) return false;
+    uint8_t* menu = reinterpret_cast<uint8_t*>(base + kMobileMenuRVA);
+    uint32_t count = *reinterpret_cast<uint32_t*>(menu + 0x24);
+    void* pending = *reinterpret_cast<void**>(menu + 0x30);
+    if (count == 0 && pending == nullptr) return false;
+
+    // Exact native screen-stack teardown from gtasa 0x1001db91c..0x1001db974:
+    // unloads menu textures, clears pending screen, and pops/deletes all menu screens
+    // (removing "Start Game" / "TAP MAP TO VIEW" so the live 3D world renders unpaused).
+    using UnloadFn = void (*)(void*);
+    reinterpret_cast<UnloadFn>(base + kMobileMenuUnloadFnRVA)(menu);
+    menu[0x8D] = 0;
+    *reinterpret_cast<void**>(menu + 0x30) = nullptr;
+
+    while (true) {
+        uint32_t cur = *reinterpret_cast<uint32_t*>(menu + 0x24);
+        if (cur == 0) break;
+        void** stack = *reinterpret_cast<void***>(menu + 0x28);
+        cur -= 1;
+        *reinterpret_cast<uint32_t*>(menu + 0x24) = cur;
+        if (!stack) break;
+        void* screen = stack[cur];
+        if (screen) {
+            auto* vtable = *reinterpret_cast<void* const* const*>(screen);
+            if (vtable && vtable[1]) {
+                using DtorFn = void (*)(void*);
+                reinterpret_cast<DtorFn>(vtable[1])(screen);
+            }
+        }
+    }
+    menu[0x74] = 0; // m_bActive / pause flag (0x790E5C)
+    return true;
 }
 
 int GTAIOSMappedEngine::runScriptCommand(uint16_t opcode, const char* fmt, ...) const {

@@ -73,6 +73,7 @@ public:
     bool isWorldRunning() const;
     bool unblockRockstarBootFlags() const;
     bool triggerSkipMainMenuToWorld() const;
+    bool dismissMobileMenuScreens() const;
     int runScriptCommand(uint16_t opcode, const char* fmt, ...) const;
 
     // Camera, HUD, World, Player, Vehicle & Map RP helpers.

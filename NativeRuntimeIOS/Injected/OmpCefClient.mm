@@ -833,7 +833,10 @@ struct OmpSessionState {
             }
             continue;
         }
-        if (from.sin_addr.s_addr != expectedAddr.sin_addr.s_addr) continue;
+        // Match by server CEF UDP port rather than strict source IPv4 so multi-homed
+        // Windows Mobile Hotspot / dual-NIC hosts (e.g. request to 192.168.100.210:7779,
+        // reply sourced from 192.168.137.1:7779 on 0.0.0.0:7779) are accepted cleanly.
+        if (from.sin_port != expectedAddr.sin_port) continue;
 
         @autoreleasepool {
             std::lock_guard<std::mutex> lock(_s.mutex);

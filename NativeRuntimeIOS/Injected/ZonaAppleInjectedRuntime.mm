@@ -749,10 +749,12 @@ static NSString *RLStripSampColors(NSString *text) {
 #pragma clang diagnostic pop
             }
             if (!strongSelf.loadingSceneApplied && !strongSelf.serverCameraTookOver) {
+                engine.dismissMobileMenuScreens();
                 strongSelf.loadingSceneApplied = YES;
                 engine.applySampLoadingScene();
                 [strongSelf appendChatText:@"SA-MP 0.3.DL-R1 Started" rgba:0xA9C4E4FFu];
             } else if (!strongSelf.serverCameraTookOver) {
+                engine.dismissMobileMenuScreens();
                 engine.suppressSinglePlayerTraffic();
             }
         }
