@@ -67,7 +67,7 @@ static NSString *ZANormalizeZipEntryPath(NSString *rawPath) {
 
     // Strip optional top-level wrapper directories so archives zipped from GameData/ or files/
     // extract cleanly straight into Documents/GameData/.
-    NSArray<NSString *> *wrappers = @[@"GameData/", @"gamedata/", @"files/", @"RealLifeRoleplay.app/"];
+    NSArray<NSString *> *wrappers = @[@"GameData/", @"gamedata/", @"files/", @"data-Iphone/", @"data-iphone/", @"RealLifeRoleplay.app/"];
     for (NSString *prefix in wrappers) {
         if ([p hasPrefix:prefix]) {
             p = [p substringFromIndex:prefix.length];
