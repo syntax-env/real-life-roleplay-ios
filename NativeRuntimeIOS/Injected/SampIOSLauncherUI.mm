@@ -51,10 +51,14 @@ NSString *RLLauncherDefaultAPIBase(void) {
 }
 
 NSString *RLLauncherDefaultServerHost(void) {
+    NSString *remote = [NSUserDefaults.standardUserDefaults stringForKey:@"RLRemoteServerHost"];
+    if (remote.length > 0) return remote;
     return RLConfigStr(@"server_host", @"192.168.100.210");
 }
 
 NSInteger RLLauncherDefaultServerPort(void) {
+    NSInteger remote = [NSUserDefaults.standardUserDefaults integerForKey:@"RLRemoteServerPort"];
+    if (remote >= 1 && remote <= 65535) return remote;
     return RLConfigInt(@"server_port", 7777);
 }
 
@@ -845,8 +849,8 @@ void RLQuerySampServerInfo(NSString *host,
     [column addSubview:self.homeWarningLabel];
 
     // Far-right vertical utility strip (Facebook / Discord / Website at top, Tools at bottom)
-    UIView *fbBtn = [self utilityButtonWithSymbol:@"person.2.fill" label:@"Community" action:@selector(openToolsModal)];
-    UIView *dcBtn = [self utilityButtonWithSymbol:@"bubble.left.and.bubble.right.fill" label:@"Discord" action:@selector(openToolsModal)];
+    UIView *fbBtn = [self utilityButtonWithSymbol:@"person.2.fill" label:@"Community" action:@selector(openDiscordLink)];
+    UIView *dcBtn = [self utilityButtonWithSymbol:@"bubble.left.and.bubble.right.fill" label:@"Discord" action:@selector(openDiscordLink)];
     UIView *webBtn = [self utilityButtonWithSymbol:@"globe" label:@"Server" action:@selector(refreshServerQuery)];
     UIStackView *topRightStrip = [[UIStackView alloc] initWithArrangedSubviews:@[fbBtn, dcBtn, webBtn]];
     topRightStrip.axis = UILayoutConstraintAxisVertical;
@@ -1204,6 +1208,15 @@ void RLQuerySampServerInfo(NSString *host,
             cb(RLLauncherResolvedServerHost(), RLLauncherResolvedServerPort(), nick, RLLauncherSavedPassword());
         }
     }];
+}
+
+- (void)openDiscordLink {
+    NSString *raw = [NSUserDefaults.standardUserDefaults stringForKey:@"RLRemoteDiscordURL"];
+    if (!raw.length) raw = @"https://discord.gg/QUWwWhc7RQ";
+    NSURL *u = [NSURL URLWithString:raw];
+    if (u) {
+        [UIApplication.sharedApplication openURL:u options:@{} completionHandler:nil];
+    }
 }
 
 - (void)openToolsModal {

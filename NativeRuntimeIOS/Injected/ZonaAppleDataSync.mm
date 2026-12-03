@@ -145,18 +145,33 @@ static NSString *ZANormalizeZipEntryPath(NSString *rawPath) {
                && ZABoolField(config, @"app_status", YES)
                && ZABoolField(config, @"app_server_status", YES);
 
+    // Strictly use iOS-specific keys (never fall back to Android data_url, which has Android DXT/ETC
+    // textures and is incompatible with GTA:SA iOS 2.2.21).
     NSString *dataUrl = ZAStrField(config, @"ios_data_url");
-    if (!dataUrl.length) dataUrl = ZAStrField(config, @"data_url");
     NSString *dataVer = ZAStrField(config, @"ios_data_version");
-    if (!dataVer.length) dataVer = ZAStrField(config, @"data_version");
     if (!dataVer.length) dataVer = @"1";
     unsigned long long dataSize = ZAU64Field(config, @"ios_data_size");
-    if (dataSize == 0) dataSize = ZAU64Field(config, @"data_size");
 
     NSString *modUrl = ZAStrField(config, @"ios_mod_url");
     NSString *modVer = ZAStrField(config, @"ios_mod_version");
     if (modUrl.length && !modVer.length) modVer = @"1";
     unsigned long long modSize = ZAU64Field(config, @"ios_mod_size");
+
+    // Persist optional remote metadata (Discord invite + remote server endpoint) from app.json
+    NSString *discord = ZAStrField(config, @"discord");
+    if (discord.length) {
+        [NSUserDefaults.standardUserDefaults setObject:discord forKey:@"RLRemoteDiscordURL"];
+    }
+    NSString *remoteHost = ZAStrField(config, @"ios_server_host");
+    if (!remoteHost.length) remoteHost = ZAStrField(config, @"server_host");
+    if (remoteHost.length) {
+        [NSUserDefaults.standardUserDefaults setObject:remoteHost forKey:@"RLRemoteServerHost"];
+    }
+    unsigned long long remotePort = ZAU64Field(config, @"ios_server_port");
+    if (remotePort == 0) remotePort = ZAU64Field(config, @"server_port");
+    if (remotePort >= 1 && remotePort <= 65535) {
+        [NSUserDefaults.standardUserDefaults setInteger:(NSInteger)remotePort forKey:@"RLRemoteServerPort"];
+    }
 
     return @{
         @"online": @(online),
@@ -383,7 +398,7 @@ static NSString *ZANormalizeZipEntryPath(NSString *rawPath) {
         NSMutableArray<NSDictionary *> *pkgs = [NSMutableArray array];
         if (needsBase) {
             if (!dataUrl.length) {
-                [self finishSyncOK:NO message:@"GitHub app.json is missing ios_data_url (or data_url)."];
+                [self finishSyncOK:NO message:@"Add ios_data_url to GitHub app.json (or build with slim_ipa=false)."];
                 return;
             }
             [pkgs addObject:@{
