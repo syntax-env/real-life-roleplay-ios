@@ -24,9 +24,9 @@ on:
         default: "7777"
         type: string
       api_base_url:
-        description: "API / game data server URL"
+        description: "GitHub app.json URL (or HTTP manifest API base URL)"
         required: false
-        default: "http://192.168.100.210:3332"
+        default: "https://raw.githubusercontent.com/syntax-env/hehehaha/refs/heads/main/app.json"
         type: string
       slim_ipa:
         description: "Build slim IPA (auto-downloads game data from API on launch)"
@@ -118,7 +118,7 @@ jobs:
           VERSION_CODE: "20"
           SERVER_HOST: ${{ inputs.server_host || '192.168.100.210' }}
           SERVER_PORT: ${{ inputs.server_port || '7777' }}
-          API_BASE_URL: ${{ inputs.api_base_url || 'http://192.168.100.210:3332' }}
+          API_BASE_URL: ${{ inputs.api_base_url || 'https://raw.githubusercontent.com/syntax-env/hehehaha/refs/heads/main/app.json' }}
           SLIM_IPA: ${{ inputs.slim_ipa && '1' || '0' }}
           ENABLE_STATIC_HOOKS: ${{ inputs.enable_static_hooks != false && '1' || '0' }}
         run: |

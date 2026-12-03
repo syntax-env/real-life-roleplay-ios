@@ -47,7 +47,7 @@ static NSInteger RLConfigInt(NSString *key, NSInteger fallback) {
 NSString *RLLauncherDefaultAPIBase(void) {
     NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:RLPrefAPIURLKey];
     if (saved.length > 0) return saved;
-    return RLConfigStr(@"api_base_url", @"http://192.168.100.210:3332");
+    return RLConfigStr(@"api_base_url", @"https://raw.githubusercontent.com/syntax-env/hehehaha/refs/heads/main/app.json");
 }
 
 NSString *RLLauncherDefaultServerHost(void) {
@@ -1108,8 +1108,8 @@ void RLQuerySampServerInfo(NSString *host,
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 [strongSelf transitionToHomePhase];
             });
-        } else if ([ZonaAppleDataSync isGameDataReady]) {
-            // Allow playing offline/local if files are already on disk
+        } else if (![message containsString:@"Maintenance"] && [ZonaAppleDataSync isGameDataReady]) {
+            // Allow playing offline/local if files are already on disk (unless remote maintenance gate is active)
             [strongSelf setUpdaterProgress:1.0 status:message];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 [strongSelf transitionToHomePhase];
