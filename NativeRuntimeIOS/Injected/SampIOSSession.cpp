@@ -484,6 +484,7 @@ struct SampIOSSession::Impl {
     bool localSpawnPending = false;
     uint8_t localCurrentWeapon = 0;
     int pendingLocalModel = -1;
+    int pendingLocalModelAttempts = 0;
     int spawnsAvailable = 0;
     std::chrono::steady_clock::time_point lastLocalSync{};
 
@@ -1266,12 +1267,23 @@ struct SampIOSSession::Impl {
         RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
                              (params->numberOfBitsOfData / 8) + 1, false);
         int32_t playerId = -1, model = -1;
-        if (!bs.Read(playerId) || !bs.Read(model) || model < 0 || model > 311) return;
+        // Support both 16-bit playerId (48/80-bit) and standard 32-bit playerId (64/96-bit).
+        if (params->numberOfBitsOfData == 48 || params->numberOfBitsOfData == 80) {
+            uint16_t pid16 = 0;
+            if (!bs.Read(pid16)) return;
+            playerId = static_cast<int32_t>(pid16);
+        } else {
+            uint32_t pid32 = 0;
+            if (!bs.Read(pid32)) return;
+            playerId = static_cast<int32_t>(pid32);
+        }
+        if (!bs.Read(model) || model < 0 || model >= 20000) return;
 #if defined(__APPLE__)
         uint16_t localId = kInvalidPlayerId;
         { std::lock_guard<std::mutex> lock(mutex); localId = current.localPlayerId; }
         if (playerId == static_cast<int32_t>(localId)) {
             pendingLocalModel = model;
+            pendingLocalModelAttempts = 0;
             return;
         }
         auto it = remotePeds.find(static_cast<uint16_t>(playerId));
@@ -2465,11 +2477,21 @@ struct SampIOSSession::Impl {
         if (pendingLocalModel < 0) return;
         const int model = pendingLocalModel;
         bool changed = false;
+        bool worldReady = false;
         runOnMainSync([&] {
             auto& engine = GTAIOSMappedEngine::shared();
-            if (void* ped = engine.findPlayerPed(-1)) changed = engine.changePedModel(ped, model, 8);
+            worldReady = engine.isWorldRunning();
+            if (worldReady) {
+                if (void* ped = engine.findPlayerPed(-1)) changed = engine.changePedModel(ped, model, 8);
+            }
         });
-        if (changed && pendingLocalModel == model) pendingLocalModel = -1;
+        if (changed && pendingLocalModel == model) {
+            pendingLocalModel = -1;
+            pendingLocalModelAttempts = 0;
+        } else if (worldReady && ++pendingLocalModelAttempts >= 5 && pendingLocalModel == model) {
+            pendingLocalModel = -1;
+            pendingLocalModelAttempts = 0;
+        }
 #endif
     }
 
@@ -2528,8 +2550,12 @@ struct SampIOSSession::Impl {
             if (!engine.isWorldRunning()) return;
             void* ped = engine.findPlayerPed(-1);
             if (!ped) return;
-            if (info.skin >= 0 && info.skin < 20000 && engine.prepareModel(info.skin, 8)) {
-                engine.setPedModelIndex(ped, static_cast<unsigned>(info.skin));
+            const int targetSkin = (pendingLocalModel >= 0) ? pendingLocalModel : info.skin;
+            if (targetSkin >= 0 && targetSkin < 20000) {
+                if (engine.changePedModel(ped, targetSkin, 8) && pendingLocalModel == targetSkin) {
+                    pendingLocalModel = -1;
+                    pendingLocalModelAttempts = 0;
+                }
             }
             engine.loadSceneAt(info.x, info.y, info.z);
             GTAVec3 position{info.x, info.y, info.z + 0.5f};
@@ -2996,6 +3022,7 @@ struct SampIOSSession::Impl {
                             { std::lock_guard<std::mutex> lock(mutex); localId = current.localPlayerId; }
                             if (rawPid == 0xFFFF || rawPid == localId) {
                                 pendingLocalModel = skinId;
+                                pendingLocalModelAttempts = 0;
                             } else {
                                 auto it = remotePeds.find(rawPid);
                                 if (it != remotePeds.end()) {
@@ -3124,6 +3151,7 @@ bool SampIOSSession::start(const std::string& host, unsigned short port, const s
     impl_->currentLocalVehicleId = 0;
     impl_->localCurrentWeapon = 0;
     impl_->pendingLocalModel = -1;
+    impl_->pendingLocalModelAttempts = 0;
     impl_->worker = std::thread([this, host, port, nickname, password] {
         impl_->run(host, port, nickname.empty() ? "RealLifePlayer" : nickname, password);
     });

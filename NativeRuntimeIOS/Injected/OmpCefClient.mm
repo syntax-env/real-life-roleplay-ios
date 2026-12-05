@@ -1260,16 +1260,15 @@ static int createBoundNonBlockingUdpSocket(int *outErrno) {
     } else if (name == "ReloadBrowser") {
         [[RealLifeCefOverlay shared] reloadBrowser:bid];
     } else if (name == "ToggleHudComponent") {
+        // Ignore DISPLAY_HUD off on iOS (matches Android OmpApp.java):
+        // opcode 0x0826 0 hides GTA:SA Mobile's touch joystick & buttons.
         int32_t comp = argInt(0, 0);
         bool show = argBool(1, true);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            auto& engine = zonaapple::GTAIOSMappedEngine::shared();
-            if (comp == 0) {
-                engine.setDisplayHud(show);
-            } else if (comp == 8) {
-                engine.setDisplayRadar(show);
-            }
-        });
+        if (comp == 8) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                zonaapple::GTAIOSMappedEngine::shared().setDisplayRadar(show);
+            });
+        }
     } else if (!isServerCommand(name)) {
         // User JS event (window.cef.on(name, ...))
         NSString *nsEvent = [NSString stringWithUTF8String:name.c_str()] ?: @"";

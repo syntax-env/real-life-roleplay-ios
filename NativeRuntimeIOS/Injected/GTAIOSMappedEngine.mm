@@ -370,6 +370,13 @@ bool GTAIOSMappedEngine::setPedModelIndex(void* ped, unsigned model) const {
 bool GTAIOSMappedEngine::changePedModel(void* ped, int model, int flags) const {
     if (!ped || model < 0 || model >= 20000) return false;
     if (!prepareModel(model, flags)) return false;
+    // For the local player ped (CJ), raw CPed::SetModelIndex does not destroy the
+    // existing RW clump/clothes, leaving CJ visually unchanged. Use GTA's native
+    // SET_PLAYER_MODEL (0x09C7) which cleanly swaps the local player's mesh.
+    if (ped == findPlayerPed(-1) && isWorldRunning()) {
+        runScriptCommand(0x09C7, "ii", 0, model);
+        return true;
+    }
     return setPedModelIndex(ped, static_cast<unsigned>(model));
 }
 
@@ -1135,7 +1142,17 @@ bool GTAIOSMappedEngine::setDisplayRadar(bool show) const {
 
 bool GTAIOSMappedEngine::setPlayerControllable(bool controllable) const {
     if (!isWorldRunning()) return false;
+    if (controllable) {
+        // Clear widescreen borders (mainv1.scm intro) & ensure HUD is enabled so
+        // GTA:SA Mobile's CTouchInterface (virtual joystick & buttons) is visible.
+        runScriptCommand(0x02A3, "i", 0); // SET_WIDESCREEN_BORDERS 0
+        runScriptCommand(0x0826, "i", 1); // DISPLAY_HUD 1
+    }
     runScriptCommand(0x01B4, "ii", 0, controllable ? 1 : 0);
+    int32_t actor = getLocalPlayerActorHandle();
+    if (actor) {
+        runScriptCommand(0x04D7, "ii", actor, controllable ? 0 : 1); // LOCK_CHAR_POSITION
+    }
     return true;
 }
 
