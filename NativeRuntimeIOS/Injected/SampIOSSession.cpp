@@ -2489,6 +2489,7 @@ struct SampIOSSession::Impl {
             pendingLocalModel = -1;
             pendingLocalModelAttempts = 0;
         } else if (worldReady && ++pendingLocalModelAttempts >= 5 && pendingLocalModel == model) {
+            emitChat(0xFFAA44FF, "Skin " + std::to_string(model) + " could not be loaded (missing model in data).");
             pendingLocalModel = -1;
             pendingLocalModelAttempts = 0;
         }

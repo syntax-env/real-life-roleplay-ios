@@ -80,6 +80,10 @@ constexpr uintptr_t kStreamingModelStateRVA     = 0x0086762C; // +0x10 m_nLoadSt
 constexpr size_t    kStreamingModelStride       = 0x14;
 constexpr uintptr_t kStreamingFilesBaseRVA      = 0x008E8064; // CStreaming::ms_files[8], stride 0x30 (+0x2C = stream handle)
 constexpr size_t    kStreamingFileStride        = 0x30;
+constexpr uintptr_t kMobileSettingsRVA          = 0x00790F38; // MobileSettings::ms_MobileSettings[], stride 0x28
+constexpr uintptr_t kSettingMenuItemVTableRVA   = 0x004A0868; // SettingMenuItem vtable (0x4A0858 + 0x10)
+constexpr uintptr_t kOperatorNewRVA             = 0x0043DD84; // operator new(size_t)
+constexpr uintptr_t kMobileMenuAddItemRVA       = 0x001E1150; // BaseSettingsScreen::AddMenuItem(void*)
 
 // Entity / CPlaceable / CVehicle fields confirmed from ARM64 read/write paths.
 constexpr size_t kSimplePosXOffset    = 0x08;
@@ -871,6 +875,40 @@ static void* RLHookAddTimeModel(int modelId) {
     }
     return allocateHeapModelInfo(modelId, 0x50, kTimeModelInfoVTableRVA, false, true);
 }
+
+using DisplayScreenCtorFn = void* (*)(void*);
+static DisplayScreenCtorFn gOrigDisplaySettingsScreenCtor = nullptr;
+
+static void* RLHookDisplaySettingsScreenCtor(void* screen) {
+    void* result = gOrigDisplaySettingsScreenCtor ? gOrigDisplaySettingsScreenCtor(screen) : screen;
+    const uintptr_t base = gLimitHookGtasaBase;
+    if (!result || !base) return result;
+
+    using OpNewFn = void* (*)(size_t);
+    using AddMenuItemFn = void (*)(void*, void*);
+    auto opNew = reinterpret_cast<OpNewFn>(base + kOperatorNewRVA);
+    auto addItem = reinterpret_cast<AddMenuItemFn>(base + kMobileMenuAddItemRVA);
+    const uintptr_t itemVtable = base + kSettingMenuItemVTableRVA;
+
+    // Unhide the graphics settings Rockstar kept in MobileSettings::ms_MobileSettings
+    // but hid from the iOS Display menu:
+    //   0 = Visual Effects (MOB_VS), 1 = Resolution (MOB_RES), 2 = Draw Distance (MOB_DD),
+    //   5 = Shadows (MOB_SH), 7 = Car Reflections (CAR_REF), 30 = Frame Limiter (FEM_FRM).
+    static constexpr int32_t kExtraDisplaySettings[] = { 0, 1, 2, 5, 7, 30 };
+    for (int32_t settingId : kExtraDisplaySettings) {
+        const char* label = *reinterpret_cast<const char* const*>(
+            base + kMobileSettingsRVA + static_cast<uintptr_t>(settingId) * 0x28u);
+        if (!label) continue;
+        void* item = opNew(0x28);
+        if (!item) continue;
+        std::memset(item, 0, 0x28);
+        *reinterpret_cast<uintptr_t*>(reinterpret_cast<uint8_t*>(item) + 0x00) = itemVtable;
+        *reinterpret_cast<const char**>(reinterpret_cast<uint8_t*>(item) + 0x08) = label;
+        *reinterpret_cast<int32_t*>(reinterpret_cast<uint8_t*>(item) + 0x10) = settingId;
+        addItem(result, item);
+    }
+    return result;
+}
 } // namespace
 
 bool GTAIOSMappedEngine::installModelLimitAdjusterHooks() const {
@@ -890,6 +928,9 @@ bool GTAIOSMappedEngine::installModelLimitAdjusterHooks() const {
     hooks.install("CModelInfo::AddTimeModel",
                   reinterpret_cast<void*>(&RLHookAddTimeModel),
                   reinterpret_cast<void**>(&gOrigAddTimeModel));
+    hooks.install("DisplaySettingsScreen::ctor",
+                  reinterpret_cast<void*>(&RLHookDisplaySettingsScreenCtor),
+                  reinterpret_cast<void**>(&gOrigDisplaySettingsScreenCtor));
     return pedOk;
 }
 
