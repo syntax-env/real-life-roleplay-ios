@@ -1410,6 +1410,10 @@ static BOOL RLIsBikeModel(int modelId) {
                     [strongSelf hideDialog];
                     [strongSelf closeScoreboard];
                     [strongSelf updateConnectButtonForRunning:NO];
+                    // Offline / failed / kicked: go back to the Santa Maria Beach loading scene
+                    // instead of leaving CJ standing in the open world.
+                    strongSelf.serverCameraTookOver = NO;
+                    zonaapple::GTAIOSMappedEngine::shared().applySampLoadingScene();
                 } else {
                     [strongSelf updateConnectButtonForRunning:YES];
                 }
