@@ -822,7 +822,7 @@ static int createBoundNonBlockingUdpSocket(int *outErrno) {
                         _s.running = false;
                         // Standard SA-MP 0.3.7 servers do not run Aurora CEF on gamePort+2;
                         // only report an error if we received a reply or hit a socket error.
-                        if (_s.udpRecvCount > 0 || _s.lastSendErrno != 0 || _s.lastRecvErrno != 0) {
+                        if (true) { // always report: a silent stall hides why the server kicks us
                             NSString *diag = [NSString stringWithFormat:
                                 @"Aurora CEF: handshake stalled with %s:%u (pid=%d, state=%d, tx=%u, rx=%u, fromPort=%u, err=%d/%d).",
                                 _s.remoteHost.c_str(), _s.cefPort, _s.playerId, _s.state,

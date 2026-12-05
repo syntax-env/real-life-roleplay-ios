@@ -545,8 +545,15 @@ struct SampIOSSession::Impl {
             current.phase = phase;
             current.message = std::move(message);
             if (client) {
-                current.transportConnected = client->IsConnected();
-                current.ping = client->GetLastPing();
+                const bool connectedNow = client->IsConnected();
+                current.transportConnected = connectedNow;
+                // Querying ping on a torn-down remote system crashes (SIGSEGV) after disconnect.
+                const bool terminal = phase == SampPhase::Disconnected ||
+                                      phase == SampPhase::ConnectionFailed ||
+                                      phase == SampPhase::ServerFull ||
+                                      phase == SampPhase::Banned ||
+                                      phase == SampPhase::InvalidPassword;
+                current.ping = (connectedNow && !terminal) ? client->GetLastPing() : -1;
             }
             current.remotePlayers = static_cast<int>(remotePeds.size());
             current.vehicles = static_cast<int>(remoteVehicles.size());
