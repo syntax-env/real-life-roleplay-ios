@@ -216,6 +216,20 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
             "      api.__dispatch(ev, args);\n"
             "    }\n"
             "  };\n"
+            "  // Match Android WebView 1:1 viewport so CEF pages never shrink to iOS's 980px default.\n"
+            "  function ensureViewport() {\n"
+            "    var head = document.head || document.documentElement;\n"
+            "    if (!head) return;\n"
+            "    var vp = document.querySelector('meta[name=\"viewport\"]');\n"
+            "    if (!vp) {\n"
+            "      vp = document.createElement('meta');\n"
+            "      vp.name = 'viewport';\n"
+            "      vp.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';\n"
+            "      head.appendChild(vp);\n"
+            "    }\n"
+            "  }\n"
+            "  if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', ensureViewport); }\n"
+            "  else { ensureViewport(); }\n"
             "})();", (long)browserId, (long)browserId, (long)browserId];
 }
 
@@ -269,6 +283,9 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
         wv.scrollView.backgroundColor = UIColor.clearColor;
         wv.scrollView.bounces = NO;
         wv.scrollView.scrollEnabled = NO;
+        wv.scrollView.minimumZoomScale = 1.0;
+        wv.scrollView.maximumZoomScale = 1.0;
+        wv.scrollView.zoomScale = 1.0;
         if (@available(iOS 11.0, *)) {
             wv.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
         }

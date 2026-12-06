@@ -23,6 +23,7 @@
 #import "OmpCefClient.h"
 #import "SampIOSLauncherUI.h"
 #include "SampIOSSession.h"
+#include "SampVoiceIOS.h"
 #include "GTAIOSBridge.h"
 #include "GTAIOSMappedEngine.h"
 
@@ -207,8 +208,9 @@ static BOOL RLIsBikeModel(int modelId) {
 @property(nonatomic, strong) UILabel *fpsLabel;
 @property(nonatomic, assign) BOOL virtualKeysExpanded;
 
-// Top-right Newthings HUD capsule (Chat, Scoreboard, Passenger/Spawn, Menu)
+// Top-right Newthings HUD capsule (Voice Mic, Chat, Scoreboard, Passenger/Spawn, Menu)
 @property(nonatomic, strong) UIView *topRightCapsule;
+@property(nonatomic, strong) UIButton *micButton;
 
 // Bottom-right dynamic Vehicle Speedometer (auto-shown in vehicle)
 @property(nonatomic, strong) UIView *speedoCard;
@@ -370,6 +372,24 @@ static BOOL RLIsBikeModel(int modelId) {
                 [weakSelf appendChatText:msg rgba:0x66CCFFFFu];
             });
         }];
+        zonaapple::SampVoiceIOS::shared().setSendControlCallback(
+            [weakSelf](uint16_t packetType, const void* data, uint16_t len) -> bool {
+                ZonaAppleRuntimeUI *strongSelf = weakSelf;
+                if (!strongSelf || !strongSelf->_session || !strongSelf->_session->running()) return false;
+                std::vector<uint8_t> buf(1 + 4 + len);
+                buf[0] = zonaapple::SampVoiceIOS::kRaknetPacketId;
+                std::memcpy(buf.data() + 1, &packetType, 2);
+                std::memcpy(buf.data() + 3, &len, 2);
+                if (data && len > 0) std::memcpy(buf.data() + 5, data, len);
+                return strongSelf->_session->sendRawPacket(buf.data(), buf.size());
+            });
+        zonaapple::SampVoiceIOS::shared().setStatusCallback(
+            [weakSelf](const std::string& msg) {
+                NSString *ns = [NSString stringWithUTF8String:msg.c_str()] ?: @"";
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [weakSelf appendChatText:ns rgba:0x66EE88FFu];
+                });
+            });
 
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardWillChange:) name:UIKeyboardWillShowNotification object:nil];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardWillHide:) name:UIKeyboardWillHideNotification object:nil];
@@ -614,12 +634,13 @@ static BOOL RLIsBikeModel(int modelId) {
     self.topRightCapsule.layer.zPosition = 10000;
     [window addSubview:self.topRightCapsule];
 
+    self.micButton = [self hudIconButton:@"" fallbackSymbol:@"mic.slash.fill" action:@selector(toggleVoiceMic)];
     UIButton *chatIconBtn = [self hudIconButton:@"hud_smartphone.png" fallbackSymbol:@"message.fill" action:@selector(openChatInput)];
     UIButton *tabIconBtn  = [self hudIconButton:@"hud_backpack.png" fallbackSymbol:@"list.bullet.rectangle" action:@selector(openScoreboard)];
     UIButton *carIconBtn  = [self hudIconButton:@"hud_dance.png" fallbackSymbol:@"car.fill" action:@selector(handlePassengerOrSpawnTap)];
     UIButton *menuIconBtn = [self hudIconButton:@"hud_menu.png" fallbackSymbol:@"line.3.horizontal" action:@selector(togglePanel)];
 
-    UIStackView *capsuleStack = [[UIStackView alloc] initWithArrangedSubviews:@[chatIconBtn, tabIconBtn, carIconBtn, menuIconBtn]];
+    UIStackView *capsuleStack = [[UIStackView alloc] initWithArrangedSubviews:@[self.micButton, chatIconBtn, tabIconBtn, carIconBtn, menuIconBtn]];
     capsuleStack.axis = UILayoutConstraintAxisHorizontal;
     capsuleStack.spacing = 4;
     capsuleStack.distribution = UIStackViewDistributionFillEqually;
@@ -873,7 +894,7 @@ static BOOL RLIsBikeModel(int modelId) {
         // Top-right compact Newthings HUD capsule
         [self.topRightCapsule.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
         [self.topRightCapsule.topAnchor constraintEqualToAnchor:safe.topAnchor constant:10],
-        [self.topRightCapsule.widthAnchor constraintEqualToConstant:148],
+        [self.topRightCapsule.widthAnchor constraintEqualToConstant:184],
         [self.topRightCapsule.heightAnchor constraintEqualToConstant:34],
         [capsuleStack.leadingAnchor constraintEqualToAnchor:self.topRightCapsule.leadingAnchor constant:6],
         [capsuleStack.trailingAnchor constraintEqualToAnchor:self.topRightCapsule.trailingAnchor constant:-6],
@@ -1480,6 +1501,22 @@ static void RLSetOpenALMasterGain(float gain) {
 }
 
 #pragma mark - Quick Menu & Connection Flow
+
+- (void)toggleVoiceMic {
+    auto& voice = zonaapple::SampVoiceIOS::shared();
+    if (!voice.isConnected()) {
+        [self appendChatText:@"SampVoice is not connected to this server yet." rgba:0xFFAA44FFu];
+        return;
+    }
+    const bool next = !voice.isTalking();
+    voice.setTalking(next);
+    const BOOL active = voice.isTalking() ? YES : NO;
+    if (@available(iOS 13.0, *)) {
+        UIImage *img = [UIImage systemImageNamed:(active ? @"mic.fill" : @"mic.slash.fill")];
+        [self.micButton setImage:img forState:UIControlStateNormal];
+    }
+    self.micButton.tintColor = active ? [UIColor colorWithRed:0.22 green:0.92 blue:0.48 alpha:1.0] : UIColor.whiteColor;
+}
 
 - (void)togglePanel {
     self.panel.hidden = !self.panel.hidden;

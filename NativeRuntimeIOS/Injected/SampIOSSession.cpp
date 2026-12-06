@@ -23,6 +23,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <pthread.h>
 #include "GTAIOSMappedEngine.h"
+#include "SampVoiceIOS.h"
 extern "C" void RLStartOmpCef(const char* host, uint16_t gamePort, int32_t playerId);
 extern "C" void RLStopOmpCef(void);
 extern "C" void RLShowGameText(const char* text, int durationMs);
@@ -116,6 +117,7 @@ constexpr uint8_t kPktVehicleSync = 200;
 constexpr uint8_t kPktPassengerSync = 211;
 constexpr uint8_t kPktSpectatorSync = 212;
 constexpr uint8_t kPktCef = 220;
+constexpr uint8_t kPktSampVoice = 222;
 constexpr uint8_t kPktZoneDome = 253;
 constexpr uint8_t kPktPedClothes = 254;
 constexpr int32_t kSampNetVersion037 = 4057;
@@ -3035,6 +3037,19 @@ struct SampIOSSession::Impl {
                     join.Write(kAuthBS, authLen);
                     join.Write(versionLen);
                     join.Write(clientVer, versionLen);
+#if defined(__APPLE__)
+                    // Append SampVoice v3.1 ConnectPacket trailer (signature 0xDeadBeef, version 11, micro=1)
+                    // so the server's SampVoice plugin recognizes this iOS client natively.
+                    {
+                        const uint32_t svSig = SampVoiceIOS::kSignature;
+                        const uint8_t svVer = SampVoiceIOS::kVersion;
+                        const uint8_t svMicro = 1;
+                        join.Write(svSig);
+                        join.Write(svVer);
+                        join.Write(svMicro);
+                    }
+                    SampVoiceIOS::shared().onRaknetConnect(activeHost, activePort);
+#endif
 
                     const bool sent = client.RPC(&rpcClientJoin, &join, HIGH_PRIORITY, RELIABLE, 0, false, UNASSIGNED_NETWORK_ID, nullptr);
                     {
@@ -3060,6 +3075,12 @@ struct SampIOSSession::Impl {
                     handleVehicleSync(packet);
                 } else if (id == kPktPassengerSync) {
                     handlePassengerSync(packet);
+                } else if (id == kPktSampVoice) {
+#if defined(__APPLE__)
+                    if (packet->length > 1) {
+                        SampVoiceIOS::shared().onControlPacket(packet->data + 1, packet->length - 1);
+                    }
+#endif
                 } else if (id == kPktCef || id == kPktZoneDome || id == kPktPedClothes) {
                     // Handle Packet 254 SUB_SET_CUSTOM_SKIN (7) directly for NEWTHINGS / custom skins
                     if (id == kPktPedClothes && packet->length >= 8 && packet->data[1] == 7) {
@@ -3141,6 +3162,7 @@ struct SampIOSSession::Impl {
         }
 #if defined(__APPLE__)
         RLStopOmpCef();
+        SampVoiceIOS::shared().onRaknetDisconnect();
 #endif
         client.Disconnect(100);
         unregisterGameplayRPCs(client);

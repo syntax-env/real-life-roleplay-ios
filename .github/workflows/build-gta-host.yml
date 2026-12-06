@@ -107,6 +107,31 @@ jobs:
           echo "GTA_APP_PATH=$GTA_APP_PATH" >> "$GITHUB_ENV"
           df -h
 
+      - name: Build libopus (arm64-apple-ios) for SampVoice
+        run: |
+          set -euxo pipefail
+          OPUS_WORK="$RUNNER_TEMP/opus-build"
+          OPUS_OUT="$RUNNER_TEMP/opus-ios"
+          mkdir -p "$OPUS_WORK" "$OPUS_OUT"
+          curl -fsSL "https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz" -o "$OPUS_WORK/opus.tar.gz"
+          tar -xzf "$OPUS_WORK/opus.tar.gz" -C "$OPUS_WORK"
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          cmake -S "$OPUS_WORK/opus-1.5.2" -B "$OPUS_WORK/build" \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT="$SDK_PATH" \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$OPUS_OUT" \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DOPUS_BUILD_PROGRAMS=OFF \
+            -DOPUS_BUILD_TESTING=OFF \
+            -DOPUS_BUILD_SHARED_LIBRARY=OFF
+          cmake --build "$OPUS_WORK/build" -j "$(sysctl -n hw.ncpu)"
+          cmake --install "$OPUS_WORK/build"
+          ls -lh "$OPUS_OUT/lib/libopus.a"
+          echo "OPUS_DIR=$OPUS_OUT" >> "$GITHUB_ENV"
+
       - name: Compile runtime and build GTA-host IPA
         env:
           SIGNING_IDENTITY: "-"
@@ -137,6 +162,7 @@ jobs:
           API_BASE_URL="$API_BASE_URL" \
           SLIM_IPA="$SLIM_IPA" \
           ENABLE_STATIC_HOOKS="$ENABLE_STATIC_HOOKS" \
+          OPUS_DIR="$OPUS_DIR" \
           ./Scripts/build_gta_host_ipa.sh
 
       - name: Verify output

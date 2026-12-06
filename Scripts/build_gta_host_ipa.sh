@@ -76,6 +76,7 @@ p, bundle, slim = sys.argv[1], sys.argv[2], sys.argv[3]
 d = plistlib.load(open(p, 'rb'))
 d['CFBundleURLTypes'] = [{'CFBundleTypeRole': 'Viewer', 'CFBundleURLName': bundle, 'CFBundleURLSchemes': ['reallifegame']}]
 d['NSLocalNetworkUsageDescription'] = 'Real Life Roleplay uses your local Wi-Fi network to connect to the SA-MP server and download game data.'
+d['NSMicrophoneUsageDescription'] = 'Real Life Roleplay uses your microphone for in-game SampVoice voice chat.'
 d['NSAppTransportSecurity'] = {'NSAllowsArbitraryLoads': True, 'NSAllowsLocalNetworking': True}
 if slim == '1':
     sb = d.pop('UIMainStoryboardFile', None)
@@ -118,6 +119,12 @@ COMMON_FLAGS=(
   -Wno-register -Wno-write-strings -Wno-deprecated-declarations
   -I"$INJ" -I"$INJ/Portability" -I"$RAK" -I"$RAK/SAMP"
 )
+EXTRA_LIBS=()
+if [[ -n "${OPUS_DIR:-}" && -f "$OPUS_DIR/lib/libopus.a" ]]; then
+  info "Enabling SampVoice Opus codec from $OPUS_DIR"
+  COMMON_FLAGS+=(-DRL_HAS_OPUS=1 -I"$OPUS_DIR/include")
+  EXTRA_LIBS+=("$OPUS_DIR/lib/libopus.a")
+fi
 RAK_SOURCES=(
   BitStream.cpp BitStream_NoTemplate.cpp CheckSum.cpp DataBlockEncryptor.cpp DataCompressor.cpp
   DS_ByteQueue.cpp DS_HuffmanEncodingTree.cpp FileOperations.cpp GetTime.cpp InternalPacketPool.cpp
@@ -150,6 +157,7 @@ for spec in \
   "$INJ/GTAIOSBridge.mm:GTAIOSBridge" \
   "$INJ/RealLifeCefOverlay.mm:RealLifeCefOverlay" \
   "$INJ/OmpCefClient.mm:OmpCefClient" \
+  "$INJ/SampVoiceIOS.mm:SampVoiceIOS" \
   "$INJ/ZonaApplePathRedirect.mm:ZonaApplePathRedirect" \
   "$INJ/ZonaAppleDataSync.mm:ZonaAppleDataSync" \
   "$INJ/SampIOSLauncherUI.mm:SampIOSLauncherUI" \
@@ -162,8 +170,8 @@ done
 info "Linking arm64 runtime dylib"
 "$CLANGXX" -arch arm64 -isysroot "$SDK" -miphoneos-version-min=13.0 -dynamiclib \
   -Wl,-install_name,@rpath/$DYLIB_NAME -Wl,-dead_strip \
-  "${OBJECTS[@]}" -lz \
-  -framework Foundation -framework UIKit -framework WebKit \
+  "${OBJECTS[@]}" "${EXTRA_LIBS[@]}" -lz \
+  -framework Foundation -framework UIKit -framework WebKit -framework AVFoundation \
   -framework CoreGraphics -framework CoreText -framework QuartzCore \
   -framework Security -framework SystemConfiguration \
   -o "$APP/Frameworks/$DYLIB_NAME"
