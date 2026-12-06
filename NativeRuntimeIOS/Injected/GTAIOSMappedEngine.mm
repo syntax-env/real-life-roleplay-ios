@@ -1114,6 +1114,7 @@ bool GTAIOSMappedEngine::suppressSinglePlayerTraffic() const {
     runScriptCommand(0x06D7, "i", 0);   // SWITCH_RANDOM_TRAINS 0
     runScriptCommand(0x0767, "i", 0);   // SWITCH_EMERGENCY_SERVICES 0
     runScriptCommand(0x0879, "i", 0);   // ENABLE_GANG_WARS 0 (stops ambient NPC shootouts)
+    runScriptCommand(0x09BA, "i", 0);   // DISPLAY_ZONE_NAMES 0 (removes "Los Santos International" etc.)
     runScriptCommand(0x041E, "i", 12);  // SET_RADIO_CHANNEL 12 (Radio Off)
     runScriptCommand(0x040D, "i", 1);   // CLEAR_MISSION_AUDIO 1
     return true;

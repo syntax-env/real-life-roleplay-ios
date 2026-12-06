@@ -1043,6 +1043,14 @@ static BOOL RLIsBikeModel(int modelId) {
     }
 }
 
+static void RLSetOpenALMasterGain(float gain) {
+    using AlListenerfFn = void (*)(int, float);
+    static AlListenerfFn sAlListenerf = reinterpret_cast<AlListenerfFn>(dlsym(RTLD_DEFAULT, "alListenerf"));
+    if (sAlListenerf) {
+        sAlListenerf(0x100A, gain); // AL_GAIN
+    }
+}
+
 - (void)startBoot3DWorldDriver {
     if (self.bootDriverTimer) return;
     __weak ZonaAppleRuntimeUI *weakSelf = self;
@@ -1052,6 +1060,10 @@ static BOOL RLIsBikeModel(int modelId) {
 
         auto& engine = zonaapple::GTAIOSMappedEngine::shared();
         const uint32_t gs = engine.gameState();
+        if (gs < 10) {
+            // Mute GTA:SA's OpenAL loading/menu music while the loading screen is up.
+            RLSetOpenALMasterGain(0.0f);
+        }
         if (gs == 3 || gs == 5 || gs == 8) {
             [strongSelf.bootLoadingOverlay setStatusText:@"Loading Los Santos world..."];
             engine.triggerSkipMainMenuToWorld();
@@ -1073,6 +1085,7 @@ static BOOL RLIsBikeModel(int modelId) {
                 if (!strongSelf.serverCameraTookOver) {
                     engine.applySampLoadingScene();
                 }
+                RLSetOpenALMasterGain(1.0f);
                 [strongSelf appendChatText:@"SA-MP 0.3.7 Started" rgba:0xA9C4E4FFu];
                 [strongSelf.bootLoadingOverlay dismissAnimated];
                 strongSelf.bootLoadingOverlay = nil;
