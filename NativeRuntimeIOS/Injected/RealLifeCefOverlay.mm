@@ -267,6 +267,9 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
         if (@available(iOS 11.0, *)) {
             [cfg setURLSchemeHandler:self.schemeHandler forURLScheme:@"rlcef"];
         }
+        if (@available(iOS 13.0, *)) {
+            cfg.defaultWebpagePreferences.preferredContentMode = WKContentModeMobile;
+        }
 
         WKUserContentController *ucc = [WKUserContentController new];
         [ucc addScriptMessageHandler:self name:@"rlCef"];
@@ -274,6 +277,18 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
                                                          injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                                       forMainFrameOnly:NO];
         [ucc addUserScript:bootstrap];
+        NSString *viewportJS =
+            @"(function(){"
+            @"var head=document.head||document.documentElement;if(!head)return;"
+            @"var vp=document.querySelector('meta[name=\"viewport\"]');"
+            @"if(!vp){vp=document.createElement('meta');vp.name='viewport';head.appendChild(vp);}"
+            @"vp.content='width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';"
+            @"document.documentElement.style.webkitTextSizeAdjust='100%';"
+            @"})();";
+        WKUserScript *vpScript = [[WKUserScript alloc] initWithSource:viewportJS
+                                                        injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
+                                                     forMainFrameOnly:YES];
+        [ucc addUserScript:vpScript];
         cfg.userContentController = ucc;
 
         WKWebView *wv = [[WKWebView alloc] initWithFrame:host.bounds configuration:cfg];
@@ -419,6 +434,12 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
     (void)navigation;
+    if (webView.superview) {
+        webView.frame = webView.superview.bounds;
+    }
+    webView.scrollView.minimumZoomScale = 1.0;
+    webView.scrollView.maximumZoomScale = 1.0;
+    webView.scrollView.zoomScale = 1.0;
     NSInteger browserId = webView.tag - 94000;
     [self.loadedBrowsers addObject:@(browserId)];
     NSMutableArray<NSString *> *q = self.pendingScripts[@(browserId)];
