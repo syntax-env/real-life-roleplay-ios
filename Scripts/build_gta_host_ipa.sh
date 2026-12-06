@@ -80,6 +80,34 @@ d['NSMicrophoneUsageDescription'] = 'Real Life Roleplay uses your microphone for
 d['NSAppTransportSecurity'] = {'NSAllowsArbitraryLoads': True, 'NSAllowsLocalNetworking': True}
 d['UIFileSharingEnabled'] = True
 d['LSSupportsOpeningDocumentsInPlace'] = True
+# Override GTA:SA's Assets.car AppIcon by removing CFBundleIconName and pointing
+# CFBundleIcons / CFBundleIcons~ipad at our bundled RLAppIcon*.png files.
+d.pop('CFBundleIconFile', None)
+d.pop('CFBundleIconFiles', None)
+d['CFBundleIcons'] = {
+    'CFBundlePrimaryIcon': {
+        'CFBundleIconFiles': [
+            'RLAppIcon20x20',
+            'RLAppIcon29x29',
+            'RLAppIcon40x40',
+            'RLAppIcon60x60',
+        ],
+        'UIPrerenderedIcon': True,
+    }
+}
+d['CFBundleIcons~ipad'] = {
+    'CFBundlePrimaryIcon': {
+        'CFBundleIconFiles': [
+            'RLAppIcon20x20',
+            'RLAppIcon29x29',
+            'RLAppIcon40x40',
+            'RLAppIcon60x60',
+            'RLAppIcon76x76',
+            'RLAppIcon83.5x83.5',
+        ],
+        'UIPrerenderedIcon': True,
+    }
+}
 if slim == '1':
     sb = d.pop('UIMainStoryboardFile', None)
     d.pop('UIMainStoryboardFile~ipad', None)
@@ -103,7 +131,12 @@ JSON
 
 info "Bundling Real Life Roleplay launcher assets, fonts, HUD icons & AppIcons"
 if [[ -d "$ROOT/Assets/AppIcons" ]]; then
-  cp -f "$ROOT/Assets/AppIcons"/AppIcon*.png "$APP/" 2>/dev/null || true
+  for f in "$ROOT/Assets/AppIcons"/AppIcon*.png; do
+    [[ -f "$f" ]] || continue
+    bn="$(basename "$f")"
+    cp -f "$f" "$APP/$bn"
+    cp -f "$f" "$APP/RL$bn"
+  done
 fi
 mkdir -p "$APP/RLAssets"
 for sub in Launcher HUD Fonts SAMP; do
