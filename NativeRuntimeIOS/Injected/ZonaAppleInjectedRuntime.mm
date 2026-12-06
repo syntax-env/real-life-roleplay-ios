@@ -684,18 +684,40 @@ static BOOL RLIsBikeModel(int modelId) {
     self.topRightCapsule.layer.zPosition = 10000;
     [window addSubview:self.topRightCapsule];
 
-    self.micButton = [self hudIconButton:@"" fallbackSymbol:@"mic.slash.fill" action:@selector(toggleVoiceMic)];
     UIButton *chatIconBtn = [self hudIconButton:@"hud_smartphone.png" fallbackSymbol:@"message.fill" action:@selector(openChatInput)];
     UIButton *tabIconBtn  = [self hudIconButton:@"hud_backpack.png" fallbackSymbol:@"list.bullet.rectangle" action:@selector(openScoreboard)];
     UIButton *carIconBtn  = [self hudIconButton:@"hud_dance.png" fallbackSymbol:@"car.fill" action:@selector(handlePassengerOrSpawnTap)];
     UIButton *menuIconBtn = [self hudIconButton:@"hud_menu.png" fallbackSymbol:@"line.3.horizontal" action:@selector(togglePanel)];
 
-    UIStackView *capsuleStack = [[UIStackView alloc] initWithArrangedSubviews:@[self.micButton, chatIconBtn, tabIconBtn, carIconBtn, menuIconBtn]];
+    UIStackView *capsuleStack = [[UIStackView alloc] initWithArrangedSubviews:@[chatIconBtn, tabIconBtn, carIconBtn, menuIconBtn]];
     capsuleStack.axis = UILayoutConstraintAxisHorizontal;
     capsuleStack.spacing = 4;
     capsuleStack.distribution = UIStackViewDistributionFillEqually;
     capsuleStack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.topRightCapsule addSubview:capsuleStack];
+
+    // --- 3b. Standalone Circular Voice Mic Button (right-mid HUD, matches Newthings/SA-MP style) ---
+    self.micButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    self.micButton.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.28];
+    self.micButton.layer.cornerRadius = 25.0;
+    self.micButton.layer.borderWidth = 2.6;
+    self.micButton.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.95].CGColor;
+    self.micButton.layer.shadowColor = UIColor.blackColor.CGColor;
+    self.micButton.layer.shadowOffset = CGSizeMake(0, 1);
+    self.micButton.layer.shadowRadius = 3.0;
+    self.micButton.layer.shadowOpacity = 0.55;
+    self.micButton.tintColor = UIColor.whiteColor;
+    if (@available(iOS 13.0, *)) {
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:22.0 weight:UIImageSymbolWeightBold];
+        [self.micButton setImage:[UIImage systemImageNamed:@"mic.fill" withConfiguration:cfg] forState:UIControlStateNormal];
+    } else {
+        [self.micButton setTitle:@"MIC" forState:UIControlStateNormal];
+    }
+    [self.micButton addTarget:self action:@selector(toggleVoiceMic) forControlEvents:UIControlEventTouchUpInside];
+    self.micButton.translatesAutoresizingMaskIntoConstraints = NO;
+    self.micButton.layer.zPosition = 10000;
+    self.micButton.hidden = YES;
+    [window addSubview:self.micButton];
 
     // --- 4. Dynamic Bottom-Right Vehicle Speedometer (Newthings-iOS Assets) ---
     self.speedoCard = [UIView new];
@@ -944,8 +966,14 @@ static BOOL RLIsBikeModel(int modelId) {
         // Top-right compact Newthings HUD capsule
         [self.topRightCapsule.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
         [self.topRightCapsule.topAnchor constraintEqualToAnchor:safe.topAnchor constant:10],
-        [self.topRightCapsule.widthAnchor constraintEqualToConstant:184],
+        [self.topRightCapsule.widthAnchor constraintEqualToConstant:152],
         [self.topRightCapsule.heightAnchor constraintEqualToConstant:34],
+
+        // Floating circular Voice Mic button (right-mid, above combat buttons)
+        [self.micButton.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-130],
+        [self.micButton.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor constant:-8],
+        [self.micButton.widthAnchor constraintEqualToConstant:50],
+        [self.micButton.heightAnchor constraintEqualToConstant:50],
         [self.killFeedLabel.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
         [self.killFeedLabel.topAnchor constraintEqualToAnchor:self.topRightCapsule.bottomAnchor constant:8],
         [self.killFeedLabel.widthAnchor constraintLessThanOrEqualToConstant:240],
@@ -1228,6 +1256,7 @@ static void RLSetOpenALMasterGain(float gain) {
             strongSelf.speakerListLabel.text = [NSString stringWithFormat:@" %@ ", [names componentsJoinedByString:@"\n "]];
             strongSelf.speakerListLabel.hidden = NO;
         }
+        strongSelf.micButton.hidden = !tel.spawned;
         if (tel.inVehicle && tel.spawned) {
             strongSelf.speedoCard.hidden = NO;
             int kmh = (int)std::lround(std::max(0.0f, tel.speedKmh));
@@ -1732,11 +1761,21 @@ static void RLSetOpenALMasterGain(float gain) {
     const bool next = !voice.isTalking();
     voice.setTalking(next);
     const BOOL active = voice.isTalking() ? YES : NO;
-    if (@available(iOS 13.0, *)) {
-        UIImage *img = [UIImage systemImageNamed:(active ? @"mic.fill" : @"mic.slash.fill")];
-        [self.micButton setImage:img forState:UIControlStateNormal];
+    if (active) {
+        self.micButton.backgroundColor = [UIColor colorWithRed:0.08 green:0.32 blue:0.18 alpha:0.72];
+        self.micButton.layer.borderColor = [UIColor colorWithRed:0.20 green:0.92 blue:0.48 alpha:1.0].CGColor;
+        self.micButton.layer.shadowColor = [UIColor colorWithRed:0.20 green:0.92 blue:0.48 alpha:1.0].CGColor;
+        self.micButton.layer.shadowRadius = 8.0;
+        self.micButton.layer.shadowOpacity = 0.85;
+        self.micButton.tintColor = [UIColor colorWithRed:0.35 green:1.0 blue:0.60 alpha:1.0];
+    } else {
+        self.micButton.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.28];
+        self.micButton.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.95].CGColor;
+        self.micButton.layer.shadowColor = UIColor.blackColor.CGColor;
+        self.micButton.layer.shadowRadius = 3.0;
+        self.micButton.layer.shadowOpacity = 0.55;
+        self.micButton.tintColor = UIColor.whiteColor;
     }
-    self.micButton.tintColor = active ? [UIColor colorWithRed:0.22 green:0.92 blue:0.48 alpha:1.0] : UIColor.whiteColor;
 }
 
 - (void)togglePanel {
