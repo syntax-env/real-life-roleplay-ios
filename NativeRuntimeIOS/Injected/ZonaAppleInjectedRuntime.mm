@@ -1106,6 +1106,7 @@ static BOOL RLIsBikeModel(int modelId) {
 #pragma mark - 3D Boot Driver & Live Vehicle HUD Telemetry
 
 - (void)onFpsDisplayLink:(CADisplayLink *)link {
+    [self update3DTextLabelsOverlay];
     if (self.fpsLastTimestamp == 0) {
         self.fpsLastTimestamp = link.timestamp;
         return;
@@ -1242,20 +1243,19 @@ static void RLSetOpenALMasterGain(float gain) {
             strongSelf.speedoCard.hidden = YES;
         }
     }];
-    if (!self.label3DTimer) {
-        self.label3DTimer = [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer * _Nonnull t) {
-            ZonaAppleRuntimeUI *strongSelf = weakSelf;
-            if (!strongSelf) { [t invalidate]; return; }
-            [strongSelf update3DTextLabelsOverlay];
-        }];
-    }
 }
 
 - (void)update3DTextLabelsOverlay {
     if (!self.label3DLayer) return;
     if (!_session || !_session->running() || !_session->telemetry().spawned) {
-        for (UILabel *lbl in self.label3DViews.allValues) [lbl removeFromSuperview];
-        [self.label3DViews removeAllObjects];
+        if (self.label3DViews.count > 0) {
+            for (UILabel *lbl in self.label3DViews.allValues) [lbl removeFromSuperview];
+            [self.label3DViews removeAllObjects];
+        }
+        if (self.nameTagViews.count > 0) {
+            for (UIView *v in self.nameTagViews.allValues) [v removeFromSuperview];
+            [self.nameTagViews removeAllObjects];
+        }
         return;
     }
     const auto labels = _session->text3DLabels();
@@ -1297,20 +1297,35 @@ static void RLSetOpenALMasterGain(float gain) {
     const float aspect = static_cast<float>(bounds.width / bounds.height);
     const float tanHalfH = 0.7002075f; // tan(35 deg) -> 70 deg horizontal FOV
     const float tanHalfV = tanHalfH / std::max(0.5f, aspect);
+    const CGFloat screenScale = UIScreen.mainScreen.scale;
 
-    NSMutableSet<NSNumber *> *visibleIds = [NSMutableSet setWithCapacity:labels.size()];
-    UIFont *font = [UIFont boldSystemFontOfSize:11.5];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+
+    NSMutableSet<NSNumber *> *activeIds = [NSMutableSet setWithCapacity:labels.size()];
+    static UIFont *sLabel3DFont = nil;
+    if (!sLabel3DFont) sLabel3DFont = [UIFont boldSystemFontOfSize:11.5];
 
     for (const auto& item : labels) {
+        NSNumber *key = @(item.id);
+        [activeIds addObject:key];
+        UILabel *lbl = self.label3DViews[key];
+
         const float dx = item.x - camPos.x;
         const float dy = item.y - camPos.y;
         const float dz = item.z - camPos.z;
         const float distSq = dx * dx + dy * dy + dz * dz;
         const float maxDist = (item.distance > 1.0f && item.distance < 500.0f) ? item.distance : 30.0f;
-        if (distSq > maxDist * maxDist || distSq < 0.04f) continue;
+        if (distSq > maxDist * maxDist || distSq < 0.04f) {
+            if (lbl && !lbl.hidden) lbl.hidden = YES;
+            continue;
+        }
 
         const float depth = dx * fx + dy * fy + dz * fz;
-        if (depth <= 0.15f) continue;
+        if (depth <= 0.15f) {
+            if (lbl && !lbl.hidden) lbl.hidden = YES;
+            continue;
+        }
 
         const float px = dx * rx + dy * ry + dz * rz;
         const float py = dx * ux + dy * uy + dz * uz;
@@ -1318,11 +1333,11 @@ static void RLSetOpenALMasterGain(float gain) {
         const float ndcY = py / (depth * tanHalfV);
         const CGFloat sx = (0.5 + 0.5 * ndcX) * bounds.width;
         const CGFloat sy = (0.5 - 0.5 * ndcY) * bounds.height;
-        if (sx < -140.0 || sx > bounds.width + 140.0 || sy < -80.0 || sy > bounds.height + 80.0) continue;
+        if (sx < -160.0 || sx > bounds.width + 160.0 || sy < -90.0 || sy > bounds.height + 90.0) {
+            if (lbl && !lbl.hidden) lbl.hidden = YES;
+            continue;
+        }
 
-        NSNumber *key = @(item.id);
-        [visibleIds addObject:key];
-        UILabel *lbl = self.label3DViews[key];
         if (!lbl) {
             lbl = [UILabel new];
             lbl.numberOfLines = 0;
@@ -1333,49 +1348,63 @@ static void RLSetOpenALMasterGain(float gain) {
             lbl.layer.shadowOffset = CGSizeMake(0.8, 0.8);
             lbl.layer.shadowRadius = 1.4;
             lbl.layer.shadowOpacity = 0.95;
+            lbl.layer.shouldRasterize = YES;
+            lbl.layer.rasterizationScale = screenScale;
             [self.label3DLayer addSubview:lbl];
             self.label3DViews[key] = lbl;
         }
         NSString *nsText = [NSString stringWithUTF8String:item.text.c_str()] ?: @"";
         if (![lbl.accessibilityValue isEqualToString:nsText]) {
             lbl.accessibilityValue = nsText;
-            lbl.attributedText = RLAttributedSampText(nsText, RLColorFromRGBA(item.color), font, YES);
+            lbl.attributedText = RLAttributedSampText(nsText, RLColorFromRGBA(item.color), sLabel3DFont, YES);
             CGSize fit = [lbl sizeThatFits:CGSizeMake(260.0, 200.0)];
             lbl.bounds = CGRectMake(0, 0, ceil(fit.width) + 6.0, ceil(fit.height) + 4.0);
         }
-        lbl.center = CGPointMake(sx, sy);
-        lbl.hidden = NO;
+        lbl.layer.position = CGPointMake(sx, sy);
+        if (lbl.hidden) lbl.hidden = NO;
     }
 
-    NSArray<NSNumber *> *existing = self.label3DViews.allKeys.copy;
-    for (NSNumber *k in existing) {
-        if (![visibleIds containsObject:k]) {
-            [self.label3DViews[k] removeFromSuperview];
-            [self.label3DViews removeObjectForKey:k];
+    if (self.label3DViews.count > activeIds.count) {
+        NSArray<NSNumber *> *existing = self.label3DViews.allKeys.copy;
+        for (NSNumber *k in existing) {
+            if (![activeIds containsObject:k]) {
+                [self.label3DViews[k] removeFromSuperview];
+                [self.label3DViews removeObjectForKey:k];
+            }
         }
     }
 
     // Remote Player Name Tags + HP/Armour Bars + Overhead Chat Bubbles
-    NSMutableSet<NSNumber *> *visibleTags = [NSMutableSet setWithCapacity:nameTags.size()];
+    NSMutableSet<NSNumber *> *activeTags = [NSMutableSet setWithCapacity:nameTags.size()];
     for (const auto& tag : nameTags) {
+        NSNumber *key = @(tag.playerId);
+        [activeTags addObject:key];
+        UIView *container = self.nameTagViews[key];
+
         const float dx = tag.x - camPos.x;
         const float dy = tag.y - camPos.y;
         const float dz = (tag.z + 1.15f) - camPos.z;
         const float distSq = dx * dx + dy * dy + dz * dz;
-        if (distSq > 70.0f * 70.0f || distSq < 0.04f) continue;
+        if (distSq > 70.0f * 70.0f || distSq < 0.04f) {
+            if (container && !container.hidden) container.hidden = YES;
+            continue;
+        }
 
         const float depth = dx * fx + dy * fy + dz * fz;
-        if (depth <= 0.15f) continue;
+        if (depth <= 0.15f) {
+            if (container && !container.hidden) container.hidden = YES;
+            continue;
+        }
 
         const float px = dx * rx + dy * ry + dz * rz;
         const float py = dx * ux + dy * uy + dz * uz;
         const CGFloat sx = (0.5 + 0.5 * (px / (depth * tanHalfH))) * bounds.width;
         const CGFloat sy = (0.5 - 0.5 * (py / (depth * tanHalfV))) * bounds.height;
-        if (sx < -120.0 || sx > bounds.width + 120.0 || sy < -80.0 || sy > bounds.height + 80.0) continue;
+        if (sx < -140.0 || sx > bounds.width + 140.0 || sy < -90.0 || sy > bounds.height + 90.0) {
+            if (container && !container.hidden) container.hidden = YES;
+            continue;
+        }
 
-        NSNumber *key = @(tag.playerId);
-        [visibleTags addObject:key];
-        UIView *container = self.nameTagViews[key];
         if (!container) {
             container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 150, 44)];
             container.userInteractionEnabled = NO;
@@ -1425,27 +1454,43 @@ static void RLSetOpenALMasterGain(float gain) {
         UIProgressView *arBar = (UIProgressView *)[container viewWithTag:4];
 
         if (!tag.chatBubble.empty() && distSq <= tag.chatBubbleDistance * tag.chatBubbleDistance) {
-            bubble.text = [NSString stringWithUTF8String:tag.chatBubble.c_str()] ?: @"";
-            bubble.textColor = RLColorFromRGBA(tag.chatBubbleColor);
-            bubble.hidden = NO;
-        } else {
+            NSString *bTxt = [NSString stringWithUTF8String:tag.chatBubble.c_str()] ?: @"";
+            if (![bubble.text isEqualToString:bTxt]) {
+                bubble.text = bTxt;
+                bubble.textColor = RLColorFromRGBA(tag.chatBubbleColor);
+            }
+            if (bubble.hidden) bubble.hidden = NO;
+        } else if (!bubble.hidden) {
             bubble.hidden = YES;
         }
-        nameLbl.text = [NSString stringWithFormat:@"%s (%u)", tag.name.c_str(), tag.playerId];
-        nameLbl.textColor = RLColorFromRGBA(tag.color);
-        hpBar.progress = std::max(0.0f, std::min(1.0f, tag.health / 100.0f));
-        arBar.hidden = (tag.armour <= 0.5f);
-        arBar.progress = std::max(0.0f, std::min(1.0f, tag.armour / 100.0f));
-        container.center = CGPointMake(sx, sy);
+        NSString *nTxt = [NSString stringWithFormat:@"%s (%u)", tag.name.c_str(), tag.playerId];
+        if (![nameLbl.text isEqualToString:nTxt]) {
+            nameLbl.text = nTxt;
+            nameLbl.textColor = RLColorFromRGBA(tag.color);
+        }
+        const float hpNorm = std::max(0.0f, std::min(1.0f, tag.health / 100.0f));
+        if (std::fabs(hpBar.progress - hpNorm) > 0.005f) hpBar.progress = hpNorm;
+        const BOOL hideAr = (tag.armour <= 0.5f);
+        if (arBar.hidden != hideAr) arBar.hidden = hideAr;
+        if (!hideAr) {
+            const float arNorm = std::max(0.0f, std::min(1.0f, tag.armour / 100.0f));
+            if (std::fabs(arBar.progress - arNorm) > 0.005f) arBar.progress = arNorm;
+        }
+        container.layer.position = CGPointMake(sx, sy);
+        if (container.hidden) container.hidden = NO;
     }
 
-    NSArray<NSNumber *> *existingTags = self.nameTagViews.allKeys.copy;
-    for (NSNumber *k in existingTags) {
-        if (![visibleTags containsObject:k]) {
-            [self.nameTagViews[k] removeFromSuperview];
-            [self.nameTagViews removeObjectForKey:k];
+    if (self.nameTagViews.count > activeTags.count) {
+        NSArray<NSNumber *> *existingTags = self.nameTagViews.allKeys.copy;
+        for (NSNumber *k in existingTags) {
+            if (![activeTags containsObject:k]) {
+                [self.nameTagViews[k] removeFromSuperview];
+                [self.nameTagViews removeObjectForKey:k];
+            }
         }
     }
+
+    [CATransaction commit];
 }
 
 - (void)markServerCameraActive {
