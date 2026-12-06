@@ -484,6 +484,46 @@ bool GTAIOSMappedEngine::setEntityTransform(void* entity, const GTAVec3& positio
     return !updateWorld || syncEntityRenderAndSectors(entity);
 }
 
+bool GTAIOSMappedEngine::setEntityTransformEuler(void* entity, const GTAVec3& position,
+                                                 float rxDeg, float ryDeg, float rzDeg,
+                                                 bool updateWorld) const {
+    const auto st = validate();
+    if (!st.entityCoreReady || !entity || !std::isfinite(position.x) || !std::isfinite(position.y) ||
+        !std::isfinite(position.z) || !std::isfinite(rxDeg) || !std::isfinite(ryDeg) || !std::isfinite(rzDeg)) {
+        return false;
+    }
+    constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
+    const float rx = rxDeg * kDegToRad;
+    const float ry = ryDeg * kDegToRad;
+    const float rz = rzDeg * kDegToRad;
+
+    void* matrix = readPointer(entity, kMatrixPtrOffset);
+    if (matrix) {
+        const float cx = std::cos(rx), sx = std::sin(rx);
+        const float cy = std::cos(ry), sy = std::sin(ry);
+        const float cz = std::cos(rz), sz = std::sin(rz);
+        // Exact GTA:SA CMatrix::SetRotate(rx, ry, rz)
+        writeFloat(matrix, 0x00, cz * cy - sz * sx * sy);
+        writeFloat(matrix, 0x04, cz * sx * sy + sz * cy);
+        writeFloat(matrix, 0x08, -cx * sy);
+        writeFloat(matrix, 0x10, -sz * cx);
+        writeFloat(matrix, 0x14, cz * cx);
+        writeFloat(matrix, 0x18, sx);
+        writeFloat(matrix, 0x20, cz * sy + sz * sx * cy);
+        writeFloat(matrix, 0x24, sz * sy - cz * sx * cy);
+        writeFloat(matrix, 0x28, cx * cy);
+        writeFloat(matrix, kMatrixPosXOffset, position.x);
+        writeFloat(matrix, kMatrixPosYOffset, position.y);
+        writeFloat(matrix, kMatrixPosZOffset, position.z);
+    } else {
+        writeFloat(entity, kSimplePosXOffset, position.x);
+        writeFloat(entity, kSimplePosYOffset, position.y);
+        writeFloat(entity, kSimplePosZOffset, position.z);
+        writeFloat(entity, kSimpleHeadingOffset, rz);
+    }
+    return !updateWorld || syncEntityRenderAndSectors(entity);
+}
+
 bool GTAIOSMappedEngine::setEntityPosition(void* entity, const GTAVec3& position, bool updateWorld) const {
     return setEntityTransform(entity, position, getEntityHeadingRadians(entity), updateWorld);
 }
@@ -728,9 +768,11 @@ bool GTAIOSMappedEngine::taskLeaveVehicle(int32_t vehHandle) const {
     return true;
 }
 
-void* GTAIOSMappedEngine::createWorldObject(int modelId, const GTAVec3& position, float headingRadians) const {
+void* GTAIOSMappedEngine::createWorldObject(int modelId, const GTAVec3& position,
+                                            float rxDeg, float ryDeg, float rzDeg) const {
     const auto st = validate();
-    if (!st.objectCoreReady || !isWorldRunning() || modelId <= 0 || modelId >= 20000 || !std::isfinite(headingRadians)) return nullptr;
+    if (!st.objectCoreReady || !isWorldRunning() || modelId <= 0 || modelId >= 20000 ||
+        !std::isfinite(rxDeg) || !std::isfinite(ryDeg) || !std::isfinite(rzDeg)) return nullptr;
     if (!prepareModel(modelId, 8)) return nullptr;
     if (!hasValidColModel(imageBase(), modelId)) return nullptr;
 
@@ -746,9 +788,10 @@ void* GTAIOSMappedEngine::createWorldObject(int modelId, const GTAVec3& position
         return nullptr;
     }
 
-    setEntityTransform(obj, position, headingRadians, false);
+    setEntityTransformEuler(obj, position, rxDeg, ryDeg, rzDeg, false);
     using PostFn = void (*)(void*);
     reinterpret_cast<PostFn>(imageBase() + kPostCreateWorldRVA)(obj);
+    syncEntityRenderAndSectors(obj);
     return obj;
 }
 
@@ -1391,10 +1434,16 @@ bool GTAIOSMappedEngine::applyLocalAnimation(const char* lib, const char* name, 
                                              bool loop, bool lockX, bool lockY, bool freeze, int timeMs) const {
     if (!isWorldRunning() || !lib || !name || !lib[0] || !name[0]) return false;
     if (strcasecmp(name, "null") == 0) return true;
+    if (strcasecmp(lib, "SEX") == 0 || strcasecmp(lib, "SAMP") == 0) return false;
     int32_t actor = getLocalPlayerActorHandle();
     if (!actor) return false;
-    runScriptCommand(0x04ED, "s", lib);
-    runScriptCommand(0x0812, "issfiiiii", actor, name, lib, (double)delta,
+    if (strcasecmp(lib, "PED") != 0 && runScriptCommand(0x04EE, "s", lib) == 0) {
+        runScriptCommand(0x04ED, "s", lib); // REQUEST_ANIMATION
+        runScriptCommand(0x038B, "");       // LOAD_ALL_MODELS_NOW (synchronous so first call works)
+        if (runScriptCommand(0x04EE, "s", lib) == 0) return false;
+    }
+    const float useDelta = (std::isfinite(delta) && delta > 0.01f) ? delta : 4.1f;
+    runScriptCommand(0x0812, "issfiiiii", actor, name, lib, (double)useDelta,
                      loop ? 1 : 0, lockX ? 1 : 0, lockY ? 1 : 0, freeze ? 1 : 0, timeMs);
     return true;
 }
@@ -1411,12 +1460,16 @@ bool GTAIOSMappedEngine::applyPedAnimation(void* ped, const char* lib, const cha
                                            bool loop, bool lockX, bool lockY, bool freeze, int timeMs) const {
     if (!isWorldRunning() || !ped || !lib || !name || !lib[0] || !name[0]) return false;
     if (strcasecmp(name, "null") == 0) return true;
+    if (strcasecmp(lib, "SEX") == 0 || strcasecmp(lib, "SAMP") == 0) return false;
     const int32_t actor = getPedHandle(ped);
     if (!actor) return false;
-    if (strcasecmp(lib, "PED") != 0) {
-        runScriptCommand(0x04ED, "s", lib);
+    if (strcasecmp(lib, "PED") != 0 && runScriptCommand(0x04EE, "s", lib) == 0) {
+        runScriptCommand(0x04ED, "s", lib); // REQUEST_ANIMATION
+        runScriptCommand(0x038B, "");       // LOAD_ALL_MODELS_NOW (synchronous)
+        if (runScriptCommand(0x04EE, "s", lib) == 0) return false;
     }
-    runScriptCommand(0x0812, "issfiiiii", actor, name, lib, (double)delta,
+    const float useDelta = (std::isfinite(delta) && delta > 0.01f) ? delta : 4.1f;
+    runScriptCommand(0x0812, "issfiiiii", actor, name, lib, (double)useDelta,
                      loop ? 1 : 0, lockX ? 1 : 0, lockY ? 1 : 0, freeze ? 1 : 0, timeMs);
     return true;
 }

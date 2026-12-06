@@ -51,6 +51,9 @@ public:
     bool setEntityHeadingRadians(void* entity, float headingRadians, bool updateWorld = true) const;
     bool setEntityTransform(void* entity, const GTAVec3& position, float headingRadians,
                             bool updateWorld = true) const;
+    bool setEntityTransformEuler(void* entity, const GTAVec3& position,
+                                 float rxDeg, float ryDeg, float rzDeg,
+                                 bool updateWorld = true) const;
 
     // Runtime multiplayer bridge: remote peds, vehicles (all 11 classes), and world objects.
     void* createRemoteCivilianPed(int model, int pedType, const GTAVec3& position,
@@ -80,7 +83,8 @@ public:
     bool taskEnterVehicleAsPassenger(int32_t vehHandle, int seat) const;
     bool taskLeaveVehicle(int32_t vehHandle) const;
 
-    void* createWorldObject(int modelId, const GTAVec3& position, float headingRadians) const;
+    void* createWorldObject(int modelId, const GTAVec3& position,
+                            float rxDeg, float ryDeg, float rzDeg) const;
     bool destroyWorldObject(void* object) const;
 
     // Boot state machine & full SA-MP RP script opcode bridge (GTA SA iOS 2.2.21).

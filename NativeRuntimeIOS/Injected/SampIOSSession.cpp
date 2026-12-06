@@ -301,6 +301,9 @@ struct SampIOSSession::Impl {
         float x = 0.0f;
         float y = 0.0f;
         float z = 0.0f;
+        float rxDeg = 0.0f;
+        float ryDeg = 0.0f;
+        float rzDeg = 0.0f;
         float headingRadians = 0.0f;
         float health = 100.0f;
         float armour = 0.0f;
@@ -326,6 +329,9 @@ struct SampIOSSession::Impl {
         float x = 0.0f;
         float y = 0.0f;
         float z = 0.0f;
+        float rxDeg = 0.0f;
+        float ryDeg = 0.0f;
+        float rzDeg = 0.0f;
         float headingRadians = 0.0f;
         int color1 = 0;
         int color2 = 0;
@@ -341,6 +347,9 @@ struct SampIOSSession::Impl {
         float x = 0.0f;
         float y = 0.0f;
         float z = 0.0f;
+        float rxDeg = 0.0f;
+        float ryDeg = 0.0f;
+        float rzDeg = 0.0f;
         float headingRadians = 0.0f;
         bool moving = false;
         float targetX = 0.0f;
@@ -366,6 +375,9 @@ struct SampIOSSession::Impl {
         float x = 0.0f;
         float y = 0.0f;
         float z = 0.0f;
+        float rxDeg = 0.0f;
+        float ryDeg = 0.0f;
+        float rzDeg = 0.0f;
         float headingRadians = 0.0f;
         void* ped = nullptr;
         bool pendingSpawn = true;
@@ -2076,14 +2088,16 @@ struct SampIOSSession::Impl {
         if (!bs.Read(objectId) || !bs.Read(rx) || !bs.Read(ry) || !bs.Read(rz)) return;
         auto it = worldObjects.find(objectId);
         if (it == worldObjects.end()) return;
+        it->second.rxDeg = rx;
+        it->second.ryDeg = ry;
+        it->second.rzDeg = rz;
         it->second.headingRadians = degreesToRadians(rz);
 #if defined(__APPLE__)
         if (it->second.object) {
             void* obj = it->second.object;
             const GTAVec3 pos{it->second.x, it->second.y, it->second.z};
-            const float heading = it->second.headingRadians;
-            runOnMainSync([obj, pos, heading] {
-                GTAIOSMappedEngine::shared().setEntityTransform(obj, pos, heading, false);
+            runOnMainSync([obj, pos, rx, ry, rz] {
+                GTAIOSMappedEngine::shared().setEntityTransformEuler(obj, pos, rx, ry, rz, true);
             });
         }
 #endif
@@ -2728,11 +2742,20 @@ struct SampIOSSession::Impl {
         if (modelId == 0 || modelId >= 20000) return;
 
         auto& st = worldObjects[objId];
+#if defined(__APPLE__)
+        if (st.object) {
+            void* oldObj = st.object;
+            st.object = nullptr;
+            runOnMainSync([oldObj] { GTAIOSMappedEngine::shared().destroyWorldObject(oldObj); });
+        }
+#endif
         st.objectId = objId;
         st.modelId = static_cast<int>(modelId);
         st.x = x; st.y = y; st.z = z;
+        st.rxDeg = rx; st.ryDeg = ry; st.rzDeg = rz;
         st.headingRadians = degreesToRadians(rz);
-        st.pendingSpawn = (st.object == nullptr);
+        st.moving = false;
+        st.pendingSpawn = true;
         st.spawnAttempts = 0;
     }
 
@@ -2810,23 +2833,23 @@ struct SampIOSSession::Impl {
         for (auto& pair : worldObjects) {
             auto& st = pair.second;
             if (!st.pendingSpawn || st.object) continue;
-            if (spawnedThisTick >= 2) break;
+            if (spawnedThisTick >= 16) break;
             void* created = nullptr;
             bool worldReady = false;
             const int model = st.modelId;
             const GTAVec3 pos{st.x, st.y, st.z};
-            const float heading = st.headingRadians;
+            const float rxDeg = st.rxDeg, ryDeg = st.ryDeg, rzDeg = st.rzDeg;
             runOnMainSync([&] {
                 auto& engine = GTAIOSMappedEngine::shared();
                 worldReady = engine.isWorldRunning();
-                if (worldReady) created = engine.createWorldObject(model, pos, heading);
+                if (worldReady) created = engine.createWorldObject(model, pos, rxDeg, ryDeg, rzDeg);
             });
             if (!worldReady) break;
             spawnedThisTick++;
             if (created) {
                 st.object = created;
                 st.pendingSpawn = false;
-            } else if (++st.spawnAttempts >= 40) {
+            } else if (++st.spawnAttempts >= 3) {
                 st.pendingSpawn = false;
             }
         }
