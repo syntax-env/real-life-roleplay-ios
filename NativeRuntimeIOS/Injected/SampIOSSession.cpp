@@ -1281,6 +1281,15 @@ struct SampIOSSession::Impl {
         }
         localSpawnInfo = info;
         hasLocalSpawnInfo = true;
+#if defined(__APPLE__)
+        bool spawned = false;
+        { std::lock_guard<std::mutex> lock(mutex); spawned = current.localSpawned; }
+        if (spawned) {
+            runOnMainSync([info] {
+                GTAIOSMappedEngine::shared().restartIfWastedAt(info.x, info.y, info.z, info.rotationDegrees);
+            });
+        }
+#endif
         if (!localSpectating) {
             sendRequestSpawn();
         }
@@ -1415,6 +1424,15 @@ struct SampIOSSession::Impl {
             !std::isfinite(info.z) || !std::isfinite(info.rotationDegrees)) return;
         localSpawnInfo = info;
         hasLocalSpawnInfo = true;
+#if defined(__APPLE__)
+        bool spawned = false;
+        { std::lock_guard<std::mutex> lock(mutex); spawned = current.localSpawned; }
+        if (spawned) {
+            runOnMainSync([info] {
+                GTAIOSMappedEngine::shared().restartIfWastedAt(info.x, info.y, info.z, info.rotationDegrees);
+            });
+        }
+#endif
     }
 
     void handleSetArmedWeapon(RPCParameters* params) {
@@ -2896,11 +2914,13 @@ struct SampIOSSession::Impl {
                     pendingLocalModelAttempts = 0;
                 }
             }
+            engine.restartIfWastedAt(info.x, info.y, info.z, info.rotationDegrees);
             engine.loadSceneAt(info.x, info.y, info.z);
             GTAVec3 position{info.x, info.y, info.z + 0.5f};
             applied = engine.setEntityTransform(ped, position, degreesToRadians(info.rotationDegrees), true);
             if (applied) {
                 RLNotifyServerCameraActive();
+                engine.clearLocalAnimations();
                 engine.resetPlayerWeapons();
                 for (int i = 0; i < 3; ++i) {
                     if (info.weapons[i] > 0 && info.weapons[i] <= 46 && info.ammo[i] > 0) {
@@ -2923,6 +2943,8 @@ struct SampIOSSession::Impl {
                                              false, UNASSIGNED_NETWORK_ID, nullptr);
         if (!sent) return;
         localSpawnPending = false;
+        localDeathSent = false;
+        localHealth = 100;
         {
             std::lock_guard<std::mutex> lock(mutex);
             current.localSpawned = true;
@@ -3030,6 +3052,13 @@ struct SampIOSSession::Impl {
             if (!ped) return;
             isDead = engine.isLocalPlayerDead();
             liveHp = engine.getLocalPlayerHealth();
+            if (isDead || liveHp <= 0) {
+                isDead = true;
+                liveHp = 0;
+                engine.getEntityPosition(ped, pos);
+                ok = true;
+                return;
+            }
             liveAr = engine.getLocalPlayerArmour();
             liveWeap = engine.getLocalPlayerWeapon();
             vehHandle = engine.getLocalPlayerVehicleHandle();
@@ -3055,16 +3084,35 @@ struct SampIOSSession::Impl {
         localArmour = static_cast<uint8_t>(std::max(0, std::min(255, liveAr)));
         localCurrentWeapon = static_cast<uint8_t>(liveWeap & 0x3F);
 
-        // Send RPC_Death (53) once when the player dies so the gamemode respawns them.
-        if (isDead && !localDeathSent) {
-            localDeathSent = true;
-            RakNet::BitStream bsDeath;
-            bsDeath.Write(static_cast<uint8_t>(255));       // reason: suicide/generic
-            bsDeath.Write(static_cast<uint16_t>(0xFFFF));   // killerId: INVALID_PLAYER_ID
-            client.RPC(&rpcDeath, &bsDeath, HIGH_PRIORITY, RELIABLE_ORDERED, 0,
-                       false, UNASSIGNED_NETWORK_ID, nullptr);
-        } else if (!isDead && liveHp > 0) {
+        // Handle local player death & post-Wasted respawn (matches Android CLocalPlayer::Process).
+        if (isDead) {
+            if (!localDeathSent) {
+                localDeathSent = true;
+                const float rx = hasLocalSpawnInfo ? localSpawnInfo.x : pos.x;
+                const float ry = hasLocalSpawnInfo ? localSpawnInfo.y : pos.y;
+                const float rz = hasLocalSpawnInfo ? localSpawnInfo.z : pos.z;
+                const float rrot = hasLocalSpawnInfo ? localSpawnInfo.rotationDegrees : 0.0f;
+                runOnMainSync([rx, ry, rz, rrot] {
+                    auto& engine = GTAIOSMappedEngine::shared();
+                    engine.restartIfWastedAt(rx, ry, rz, rrot);
+                    engine.setPlayerControllable(true);
+                });
+                RakNet::BitStream bsDeath;
+                bsDeath.Write(static_cast<uint8_t>(255));       // reason: suicide/generic
+                bsDeath.Write(static_cast<uint16_t>(0xFFFF));   // killerId: INVALID_PLAYER_ID
+                client.RPC(&rpcDeath, &bsDeath, HIGH_PRIORITY, RELIABLE_ORDERED, 0,
+                           false, UNASSIGNED_NETWORK_ID, nullptr);
+            }
+            // Do not send OnFoot/InCar sync while ped is in GTA's Wasted/Restart sequence.
+            return;
+        } else if (localDeathSent && liveHp > 0) {
+            // GTA finished restarting the ped after Wasted; re-apply SA-MP spawn & send RPC_Spawn.
             localDeathSent = false;
+            if (hasLocalSpawnInfo) {
+                localSpawnPending = true;
+                pumpLocalSpawn();
+                return;
+            }
         }
 
         // Compute smooth velocity from position delta

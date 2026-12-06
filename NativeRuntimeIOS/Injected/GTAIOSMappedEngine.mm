@@ -1131,6 +1131,7 @@ bool GTAIOSMappedEngine::applySampLoadingScene() const {
     setWorldWeather(1);
     setWorldTime(12, 0);
     // Exact SA-MP Santa Maria Beach Pier loading camera
+    restartIfWastedAt(1093.0f, -2036.0f, 90.0f, 0.0f);
     loadSceneAt(1093.0f, -2036.0f, 90.0f);
     setCameraPos(1093.0f, -2036.0f, 90.0f);
     setCameraLookAt(384.0f, -1557.0f, 20.0f, 2);
@@ -1247,6 +1248,17 @@ bool GTAIOSMappedEngine::setPlayerHealth(float health) const {
     if (!actor) return false;
     int32_t hp = static_cast<int32_t>(std::max(0.0f, std::min(1000.0f, health)));
     runScriptCommand(0x0223, "ii", actor, hp);
+    return true;
+}
+
+bool GTAIOSMappedEngine::restartIfWastedAt(float x, float y, float z, float angleDeg) const {
+    if (!isWorldRunning() || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || !std::isfinite(angleDeg)) {
+        return false;
+    }
+    // Exact SA-MP CPlayerPed::RestartIfWastedAt (0x016C "ffffi"): registers a valid
+    // hospital restart point so GTA:SA's CGameLogic::Update never crashes on an empty
+    // restart list when SAMP/main.scm is active and the local player dies.
+    runScriptCommand(0x016C, "ffffi", (double)x, (double)y, (double)z, (double)angleDeg, 0);
     return true;
 }
 

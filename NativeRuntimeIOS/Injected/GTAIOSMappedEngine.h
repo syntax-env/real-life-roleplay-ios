@@ -107,6 +107,7 @@ public:
     bool setPlayerControllable(bool controllable) const;
     bool setPlayerInterior(int interiorId) const;
     bool setPlayerHealth(float health) const;
+    bool restartIfWastedAt(float x, float y, float z, float angleDeg) const;
     bool setPlayerArmour(float armour) const;
     bool setPlayerMoney(int32_t money) const;
     bool givePlayerWeapon(int weaponId, int ammo) const;
