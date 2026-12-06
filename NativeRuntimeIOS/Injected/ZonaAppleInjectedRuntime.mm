@@ -1109,6 +1109,11 @@ static BOOL RLIsBikeModel(int modelId) {
             return;
         }
         const auto tel = strongSelf->_session->telemetry();
+        static int sTrafficSuppressTick = 0;
+        if (++sTrafficSuppressTick >= 10) { // every ~2s while connected, keep NPC traffic/gangs/radio off
+            sTrafficSuppressTick = 0;
+            zonaapple::GTAIOSMappedEngine::shared().suppressSinglePlayerTraffic();
+        }
         if (tel.inVehicle && tel.spawned) {
             strongSelf.speedoCard.hidden = NO;
             int kmh = (int)std::lround(std::max(0.0f, tel.speedKmh));
@@ -1135,7 +1140,7 @@ static BOOL RLIsBikeModel(int modelId) {
 
 - (void)update3DTextLabelsOverlay {
     if (!self.label3DLayer) return;
-    if (!_session || !_session->running()) {
+    if (!_session || !_session->running() || !_session->telemetry().spawned) {
         for (UILabel *lbl in self.label3DViews.allValues) [lbl removeFromSuperview];
         [self.label3DViews removeAllObjects];
         return;

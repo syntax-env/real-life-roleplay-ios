@@ -301,11 +301,15 @@ static bool hasValidStreamArchiveEntry(uintptr_t base, int model) {
     const uint8_t* info = reinterpret_cast<const uint8_t*>(
         base + kStreamingModelInfoBaseRVA + static_cast<size_t>(model) * kStreamingModelStride);
     if (info[0x10] == 1) return true; // already LOADSTATE_LOADED
-    // CStreamingInfo::HasCdPosnAndSize(): m_nCdSize at +0x0C is non-zero for every
-    // model registered in an IMG archive (gta3.img, gta_int.img, samp.img, etc.).
     const uint32_t cdSize = *reinterpret_cast<const uint32_t*>(info + 0x0C);
     const uint8_t imgId   = info[0x07];
-    return cdSize != 0 && imgId < 8;
+    if (cdSize == 0 || imgId == 0 || imgId >= 8) return false;
+    // Verify the IMG archive is actually mounted (non-zero stream handle at +0x2C);
+    // otherwise CdStreamThread dereferences NULL in OS_FileSetPosition -> SIGSEGV!
+    const uint8_t* fileEntry = reinterpret_cast<const uint8_t*>(
+        base + kStreamingFilesBaseRVA + static_cast<size_t>(imgId) * kStreamingFileStride);
+    const uint32_t streamHandle = *reinterpret_cast<const uint32_t*>(fileEntry + 0x2C);
+    return streamHandle != 0;
 }
 
 bool GTAIOSMappedEngine::requestModel(int model, int flags) const {
@@ -1111,6 +1115,7 @@ bool GTAIOSMappedEngine::suppressSinglePlayerTraffic() const {
     runScriptCommand(0x0767, "i", 0);   // SWITCH_EMERGENCY_SERVICES 0
     runScriptCommand(0x0879, "i", 0);   // ENABLE_GANG_WARS 0 (stops ambient NPC shootouts)
     runScriptCommand(0x041E, "i", 12);  // SET_RADIO_CHANNEL 12 (Radio Off)
+    runScriptCommand(0x040D, "i", 1);   // CLEAR_MISSION_AUDIO 1
     return true;
 }
 
@@ -1394,9 +1399,9 @@ int32_t GTAIOSMappedEngine::createScriptPickup(int modelId, int type, float x, f
     if (!isWorldRunning() || modelId <= 0) return 0;
     int useModel = modelId;
     if (!prepareModel(useModel, 8)) {
-        // Fallback to vanilla GTA arrow pickup (1318) if custom SA-MP model (e.g. 19134) isn't registered.
+        // Fallback to vanilla GTA arrow pickup (1318) if custom SA-MP model (e.g. 19134) isn't mounted.
         useModel = 1318;
-        prepareModel(useModel, 8);
+        if (!prepareModel(useModel, 8)) return 0;
     }
     // SA-MP pickup type 23 (non-disappearing) is invalid for GTA 0x0213; map to visible type 1.
     const int gtaType = (type >= 1 && type <= 19) ? type : 1;
