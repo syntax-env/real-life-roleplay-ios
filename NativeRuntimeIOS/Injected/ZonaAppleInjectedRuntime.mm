@@ -1217,7 +1217,7 @@ static void RLSetOpenALMasterGain(float gain) {
             for (uint16_t sid : speakers) {
                 NSString *nm = [NSString stringWithFormat:@"🎙 Player %u", sid];
                 for (const auto& p : players) {
-                    if (p.playerId == sid && !p.name.empty()) {
+                    if (p.id == sid && !p.name.empty()) {
                         nm = [NSString stringWithFormat:@"🎙 %s (%u)", p.name.c_str(), sid];
                         break;
                     }
