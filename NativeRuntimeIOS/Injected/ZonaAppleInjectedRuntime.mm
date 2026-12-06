@@ -252,7 +252,10 @@ static BOOL RLIsBikeModel(int modelId) {
 @property(nonatomic, assign) NSInteger lastTappedRow;
 @property(nonatomic, assign) NSTimeInterval lastTapTimestamp;
 
-// SA-MP TextDraw Overlay + ESC cancel button
+// SA-MP 3D Text Labels + TextDraw Overlay + ESC cancel button
+@property(nonatomic, strong) RLPassthroughView *label3DLayer;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, UILabel *> *label3DViews;
+@property(nonatomic, strong) NSTimer *label3DTimer;
 @property(nonatomic, strong) RLPassthroughView *textDrawLayer;
 @property(nonatomic, strong) UIButton *textDrawCancelButton;
 
@@ -515,6 +518,14 @@ static BOOL RLIsBikeModel(int modelId) {
 - (void)buildUIInWindow:(UIWindow *)window {
     RLRegisterBundledFonts();
     UILayoutGuide *safe = window.safeAreaLayoutGuide;
+
+    // --- 0a. SA-MP 3D Text Label Layer (world-projected) ---
+    self.label3DLayer = [[RLPassthroughView alloc] initWithFrame:window.bounds];
+    self.label3DLayer.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.label3DLayer.userInteractionEnabled = NO;
+    self.label3DLayer.layer.zPosition = 9975;
+    self.label3DViews = [NSMutableDictionary new];
+    [window addSubview:self.label3DLayer];
 
     // --- 0. Clickable SA-MP TextDraw Layer ---
     self.textDrawLayer = [[RLPassthroughView alloc] initWithFrame:window.bounds];
@@ -1113,6 +1124,113 @@ static BOOL RLIsBikeModel(int modelId) {
             strongSelf.speedoCard.hidden = YES;
         }
     }];
+    if (!self.label3DTimer) {
+        self.label3DTimer = [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer * _Nonnull t) {
+            ZonaAppleRuntimeUI *strongSelf = weakSelf;
+            if (!strongSelf) { [t invalidate]; return; }
+            [strongSelf update3DTextLabelsOverlay];
+        }];
+    }
+}
+
+- (void)update3DTextLabelsOverlay {
+    if (!self.label3DLayer) return;
+    if (!_session || !_session->running()) {
+        for (UILabel *lbl in self.label3DViews.allValues) [lbl removeFromSuperview];
+        [self.label3DViews removeAllObjects];
+        return;
+    }
+    const auto labels = _session->text3DLabels();
+    if (labels.empty()) {
+        if (self.label3DViews.count > 0) {
+            for (UILabel *lbl in self.label3DViews.allValues) [lbl removeFromSuperview];
+            [self.label3DViews removeAllObjects];
+        }
+        return;
+    }
+
+    auto& engine = zonaapple::GTAIOSMappedEngine::shared();
+    zonaapple::GTAVec3 camPos{}, camLook{};
+    if (!engine.getActiveCamera(camPos, camLook)) return;
+
+    float fx = camLook.x - camPos.x;
+    float fy = camLook.y - camPos.y;
+    float fz = camLook.z - camPos.z;
+    const float flen = std::sqrt(fx * fx + fy * fy + fz * fz);
+    if (flen < 1e-4f) return;
+    fx /= flen; fy /= flen; fz /= flen;
+
+    // right = normalize(forward x worldUp(0,0,1)) = (fy, -fx, 0)
+    float rx = fy, ry = -fx, rz = 0.0f;
+    const float rlen = std::sqrt(rx * rx + ry * ry);
+    if (rlen < 1e-4f) { rx = 1.0f; ry = 0.0f; } else { rx /= rlen; ry /= rlen; }
+    // up = right x forward
+    const float ux = ry * fz - rz * fy;
+    const float uy = rz * fx - rx * fz;
+    const float uz = rx * fy - ry * fx;
+
+    const CGSize bounds = self.label3DLayer.bounds.size;
+    if (bounds.width < 10 || bounds.height < 10) return;
+    const float aspect = static_cast<float>(bounds.width / bounds.height);
+    const float tanHalfH = 0.7002075f; // tan(35 deg) -> 70 deg horizontal FOV
+    const float tanHalfV = tanHalfH / std::max(0.5f, aspect);
+
+    NSMutableSet<NSNumber *> *visibleIds = [NSMutableSet setWithCapacity:labels.size()];
+    UIFont *font = [UIFont boldSystemFontOfSize:11.5];
+
+    for (const auto& item : labels) {
+        const float dx = item.x - camPos.x;
+        const float dy = item.y - camPos.y;
+        const float dz = item.z - camPos.z;
+        const float distSq = dx * dx + dy * dy + dz * dz;
+        const float maxDist = (item.distance > 1.0f && item.distance < 500.0f) ? item.distance : 30.0f;
+        if (distSq > maxDist * maxDist || distSq < 0.04f) continue;
+
+        const float depth = dx * fx + dy * fy + dz * fz;
+        if (depth <= 0.15f) continue;
+
+        const float px = dx * rx + dy * ry + dz * rz;
+        const float py = dx * ux + dy * uy + dz * uz;
+        const float ndcX = px / (depth * tanHalfH);
+        const float ndcY = py / (depth * tanHalfV);
+        const CGFloat sx = (0.5 + 0.5 * ndcX) * bounds.width;
+        const CGFloat sy = (0.5 - 0.5 * ndcY) * bounds.height;
+        if (sx < -140.0 || sx > bounds.width + 140.0 || sy < -80.0 || sy > bounds.height + 80.0) continue;
+
+        NSNumber *key = @(item.id);
+        [visibleIds addObject:key];
+        UILabel *lbl = self.label3DViews[key];
+        if (!lbl) {
+            lbl = [UILabel new];
+            lbl.numberOfLines = 0;
+            lbl.textAlignment = NSTextAlignmentCenter;
+            lbl.userInteractionEnabled = NO;
+            lbl.backgroundColor = UIColor.clearColor;
+            lbl.layer.shadowColor = UIColor.blackColor.CGColor;
+            lbl.layer.shadowOffset = CGSizeMake(0.8, 0.8);
+            lbl.layer.shadowRadius = 1.4;
+            lbl.layer.shadowOpacity = 0.95;
+            [self.label3DLayer addSubview:lbl];
+            self.label3DViews[key] = lbl;
+        }
+        NSString *nsText = [NSString stringWithUTF8String:item.text.c_str()] ?: @"";
+        if (![lbl.accessibilityValue isEqualToString:nsText]) {
+            lbl.accessibilityValue = nsText;
+            lbl.attributedText = RLAttributedSampText(nsText, RLColorFromRGBA(item.color), font, YES);
+            CGSize fit = [lbl sizeThatFits:CGSizeMake(260.0, 200.0)];
+            lbl.bounds = CGRectMake(0, 0, ceil(fit.width) + 6.0, ceil(fit.height) + 4.0);
+        }
+        lbl.center = CGPointMake(sx, sy);
+        lbl.hidden = NO;
+    }
+
+    NSArray<NSNumber *> *existing = self.label3DViews.allKeys.copy;
+    for (NSNumber *k in existing) {
+        if (![visibleIds containsObject:k]) {
+            [self.label3DViews[k] removeFromSuperview];
+            [self.label3DViews removeObjectForKey:k];
+        }
+    }
 }
 
 - (void)markServerCameraActive {

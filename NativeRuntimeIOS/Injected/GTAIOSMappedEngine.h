@@ -100,6 +100,7 @@ public:
     bool interpolateCameraPos(float fx, float fy, float fz, float tx, float ty, float tz, int timeMs, int cutStyle) const;
     bool interpolateCameraLookAt(float fx, float fy, float fz, float tx, float ty, float tz, int timeMs, int cutStyle) const;
     bool setCameraBehindPlayer() const;
+    bool getActiveCamera(GTAVec3& posOut, GTAVec3& lookAtOut) const;
     bool cameraFade(int timeMs, int direction) const;
     bool setDisplayHud(bool show) const;
     bool setDisplayRadar(bool show) const;

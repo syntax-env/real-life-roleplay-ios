@@ -281,21 +281,33 @@ static NSString *ZAResolveRedirect(const char *raw) {
     @autoreleasepool {
         NSString *relative = ZANormalizedRelativePath(raw);
         if (!relative) return nil;
-        for (NSString *candidate in ZACandidatePaths(relative)) {
-            NSString *resolved = ZAResolveCaseInsensitive(ZonaApplePathRedirect.gameDataDirectory, candidate);
-            if (resolved) return resolved;
-        }
-        // Always prefer bundled SA-MP main.scm over stock singleplayer mainv1.scm
-        // so the vanilla airport intro cutscene cannot lock controls or hide touch HUD.
+
+        // MUST check SA-MP script overrides BEFORE ZACandidatePaths, otherwise
+        // gameDataDirectory/data/script/mainv1.scm (vanilla singleplayer 3.1MB script)
+        // matches first and runs the singleplayer intro cutscene (locking controls,
+        // hiding touch HUD, and playing intro audio + ambient NPC gunshots)!
         NSString *lower = relative.lowercaseString;
         if ([lower isEqualToString:@"data/script/mainv1.scm"] ||
             [lower isEqualToString:@"mainv1.scm"] ||
             [lower isEqualToString:@"data/script/main.scm"] ||
             [lower isEqualToString:@"main.scm"]) {
+            NSString *extSamp = ZAResolveCaseInsensitive(ZonaApplePathRedirect.gameDataDirectory, @"SAMP/main.scm");
+            if (extSamp) return extSamp;
             NSString *bundled = [NSBundle.mainBundle pathForResource:@"main" ofType:@"scm" inDirectory:@"RLAssets/SAMP"];
-            if (bundled && [[NSFileManager defaultManager] fileExistsAtPath:bundled]) {
-                return bundled;
-            }
+            if (bundled && [[NSFileManager defaultManager] fileExistsAtPath:bundled]) return bundled;
+        } else if ([lower isEqualToString:@"data/script/scriptv1.img"] ||
+                   [lower isEqualToString:@"scriptv1.img"] ||
+                   [lower isEqualToString:@"data/script/script.img"] ||
+                   [lower isEqualToString:@"script.img"]) {
+            NSString *extSamp = ZAResolveCaseInsensitive(ZonaApplePathRedirect.gameDataDirectory, @"SAMP/script.img");
+            if (extSamp) return extSamp;
+            NSString *bundled = [NSBundle.mainBundle pathForResource:@"script" ofType:@"img" inDirectory:@"RLAssets/SAMP"];
+            if (bundled && [[NSFileManager defaultManager] fileExistsAtPath:bundled]) return bundled;
+        }
+
+        for (NSString *candidate in ZACandidatePaths(relative)) {
+            NSString *resolved = ZAResolveCaseInsensitive(ZonaApplePathRedirect.gameDataDirectory, candidate);
+            if (resolved) return resolved;
         }
         return nil;
     }
@@ -314,12 +326,12 @@ static bool ZAShouldSilenceAudioStream(const char *path) {
 // this interposing dylib bypass interposition and invoke the real libSystem
 // implementations without needing dlsym(RTLD_NEXT, ...) during early dyld init.
 static FILE *ZAFopen(const char *path, const char *mode) {
-    if (!gZARedirectReady || gZAInRedirect || ZAIsSystemPathFast(path)) {
-        return fopen(path, mode);
-    }
-    if (ZAShouldSilenceAudioStream(path)) {
+    if (gZARedirectReady && !gZAInRedirect && ZAShouldSilenceAudioStream(path)) {
         errno = ENOENT;
         return nullptr;
+    }
+    if (!gZARedirectReady || gZAInRedirect || ZAIsSystemPathFast(path)) {
+        return fopen(path, mode);
     }
     @autoreleasepool {
         NSString *redirect = ZAResolveRedirect(path);
@@ -337,12 +349,12 @@ static int ZAOpen(const char *path, int flags, ...) {
         mode = (mode_t)va_arg(ap, int);
         va_end(ap);
     }
-    if (!gZARedirectReady || gZAInRedirect || ZAIsSystemPathFast(path)) {
-        return (flags & O_CREAT) ? open(path, flags, mode) : open(path, flags);
-    }
-    if (ZAShouldSilenceAudioStream(path)) {
+    if (gZARedirectReady && !gZAInRedirect && ZAShouldSilenceAudioStream(path)) {
         errno = ENOENT;
         return -1;
+    }
+    if (!gZARedirectReady || gZAInRedirect || ZAIsSystemPathFast(path)) {
+        return (flags & O_CREAT) ? open(path, flags, mode) : open(path, flags);
     }
     @autoreleasepool {
         NSString *redirect = ZAResolveRedirect(path);

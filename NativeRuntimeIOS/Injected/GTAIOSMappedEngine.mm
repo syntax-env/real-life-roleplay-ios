@@ -1176,6 +1176,22 @@ bool GTAIOSMappedEngine::setCameraBehindPlayer() const {
     return true;
 }
 
+bool GTAIOSMappedEngine::getActiveCamera(GTAVec3& posOut, GTAVec3& lookAtOut) const {
+    if (!isWorldRunning()) return false;
+    int32_t cx = 0, cy = 0, cz = 0;
+    int32_t lx = 0, ly = 0, lz = 0;
+    runScriptCommand(0x068D, "vvv", &cx, &cy, &cz); // GET_ACTIVE_CAMERA_COORDINATES
+    runScriptCommand(0x068E, "vvv", &lx, &ly, &lz); // GET_ACTIVE_CAMERA_POINT_AT
+    std::memcpy(&posOut.x, &cx, sizeof(float));
+    std::memcpy(&posOut.y, &cy, sizeof(float));
+    std::memcpy(&posOut.z, &cz, sizeof(float));
+    std::memcpy(&lookAtOut.x, &lx, sizeof(float));
+    std::memcpy(&lookAtOut.y, &ly, sizeof(float));
+    std::memcpy(&lookAtOut.z, &lz, sizeof(float));
+    return std::isfinite(posOut.x) && std::isfinite(posOut.y) && std::isfinite(posOut.z) &&
+           std::isfinite(lookAtOut.x) && std::isfinite(lookAtOut.y) && std::isfinite(lookAtOut.z);
+}
+
 bool GTAIOSMappedEngine::cameraFade(int timeMs, int direction) const {
     if (!isWorldRunning()) return false;
     runScriptCommand(0x016A, "ii", timeMs, direction);
@@ -1376,9 +1392,16 @@ bool GTAIOSMappedEngine::removeLocalPlayerFromVehicle(float x, float y, float z)
 
 int32_t GTAIOSMappedEngine::createScriptPickup(int modelId, int type, float x, float y, float z) const {
     if (!isWorldRunning() || modelId <= 0) return 0;
-    prepareModel(modelId, 8);
+    int useModel = modelId;
+    if (!prepareModel(useModel, 8)) {
+        // Fallback to vanilla GTA arrow pickup (1318) if custom SA-MP model (e.g. 19134) isn't registered.
+        useModel = 1318;
+        prepareModel(useModel, 8);
+    }
+    // SA-MP pickup type 23 (non-disappearing) is invalid for GTA 0x0213; map to visible type 1.
+    const int gtaType = (type >= 1 && type <= 19) ? type : 1;
     int32_t handle = 0;
-    runScriptCommand(0x0213, "iifffv", modelId, type, (double)x, (double)y, (double)z, &handle);
+    runScriptCommand(0x0213, "iifffv", useModel, gtaType, (double)x, (double)y, (double)z, &handle);
     return handle;
 }
 

@@ -68,10 +68,12 @@ constexpr int kRpcResetPlayerMoney = 20;
 constexpr int kRpcResetPlayerWeapons = 21;
 constexpr int kRpcGivePlayerWeapon = 22;
 constexpr int kRpcSetPlayerTime = 29;
+constexpr int kRpcCreate3DTextLabel = 36;
 constexpr int kRpcDisableCheckpoint = 37;
 constexpr int kRpcSetRaceCheckpoint = 38;
 constexpr int kRpcDisableRaceCheckpoint = 39;
 constexpr int kRpcSetPlayerMapIcon = 56;
+constexpr int kRpcDelete3DTextLabel = 58;
 constexpr int kRpcDestroyPickup = 63;
 constexpr int kRpcSetPlayerArmour = 66;
 constexpr int kRpcPutPlayerInVehicle = 70;
@@ -383,6 +385,7 @@ struct SampIOSSession::Impl {
     int32_t activeCheckpointHandle = 0;
     int32_t activeRaceCheckpointHandle = 0;
     std::unordered_map<int32_t, int32_t> scriptPickups; // sampPickupId -> gtaHandle
+    std::unordered_map<uint16_t, Samp3DTextLabel> text3DLabelsMap; // protected by mutex
     std::unordered_map<uint8_t, int32_t> scriptMapIcons; // iconSlot -> gtaHandle
 
     // Deferred world/camera state in case server RPCs arrive while GTA is still loading (gGameState < 10).
@@ -447,6 +450,8 @@ struct SampIOSSession::Impl {
     int rpcClearAnimations = kRpcClearAnimations;
     int rpcSetWorldTime = kRpcSetWorldTime;
     int rpcCreatePickup = kRpcCreatePickup;
+    int rpcCreate3DTextLabel = kRpcCreate3DTextLabel;
+    int rpcDelete3DTextLabel = kRpcDelete3DTextLabel;
     int rpcSetCheckpoint = kRpcSetCheckpoint;
     int rpcTogglePlayerSpectating = kRpcTogglePlayerSpectating;
     int rpcRemovePlayerMapIcon = kRpcRemovePlayerMapIcon;
@@ -625,6 +630,8 @@ struct SampIOSSession::Impl {
     static void onClearAnimations(RPCParameters* p) { if (auto* impl = active()) impl->handleClearAnimations(p); }
     static void onSetWorldTime(RPCParameters* p) { if (auto* impl = active()) impl->handleSetWorldTime(p); }
     static void onCreatePickup(RPCParameters* p) { if (auto* impl = active()) impl->handleCreatePickup(p); }
+    static void onCreate3DTextLabel(RPCParameters* p) { if (auto* impl = active()) impl->handleCreate3DTextLabel(p); }
+    static void onDelete3DTextLabel(RPCParameters* p) { if (auto* impl = active()) impl->handleDelete3DTextLabel(p); }
     static void onSetCheckpoint(RPCParameters* p) { if (auto* impl = active()) impl->handleSetCheckpoint(p); }
     static void onTogglePlayerSpectating(RPCParameters* p) { if (auto* impl = active()) impl->handleTogglePlayerSpectating(p); }
     static void onRemovePlayerMapIcon(RPCParameters* p) { if (auto* impl = active()) impl->handleRemovePlayerMapIcon(p); }
@@ -695,6 +702,8 @@ struct SampIOSSession::Impl {
         client.RegisterAsRemoteProcedureCall(&rpcClearAnimations, &Impl::onClearAnimations);
         client.RegisterAsRemoteProcedureCall(&rpcSetWorldTime, &Impl::onSetWorldTime);
         client.RegisterAsRemoteProcedureCall(&rpcCreatePickup, &Impl::onCreatePickup);
+        client.RegisterAsRemoteProcedureCall(&rpcCreate3DTextLabel, &Impl::onCreate3DTextLabel);
+        client.RegisterAsRemoteProcedureCall(&rpcDelete3DTextLabel, &Impl::onDelete3DTextLabel);
         client.RegisterAsRemoteProcedureCall(&rpcSetCheckpoint, &Impl::onSetCheckpoint);
         client.RegisterAsRemoteProcedureCall(&rpcTogglePlayerSpectating, &Impl::onTogglePlayerSpectating);
         client.RegisterAsRemoteProcedureCall(&rpcRemovePlayerMapIcon, &Impl::onRemovePlayerMapIcon);
@@ -766,6 +775,8 @@ struct SampIOSSession::Impl {
         client.UnregisterAsRemoteProcedureCall(&rpcClearAnimations);
         client.UnregisterAsRemoteProcedureCall(&rpcSetWorldTime);
         client.UnregisterAsRemoteProcedureCall(&rpcCreatePickup);
+        client.UnregisterAsRemoteProcedureCall(&rpcCreate3DTextLabel);
+        client.UnregisterAsRemoteProcedureCall(&rpcDelete3DTextLabel);
         client.UnregisterAsRemoteProcedureCall(&rpcSetCheckpoint);
         client.UnregisterAsRemoteProcedureCall(&rpcTogglePlayerSpectating);
         client.UnregisterAsRemoteProcedureCall(&rpcRemovePlayerMapIcon);
@@ -1415,13 +1426,6 @@ struct SampIOSSession::Impl {
             hasPendingControllable = true;
             pendingControllable = (controllable != 0);
         }
-        bool spawnedNow = false;
-        { std::lock_guard<std::mutex> lock(mutex); spawnedNow = current.localSpawned; }
-        if (spawnedNow) {
-            emitChat(controllable ? 0x66EE88FF : 0xFFAA44FF,
-                     controllable ? "[Ctrl] Server unfroze player (TogglePlayerControllable=1)."
-                                  : "[Ctrl] Server froze player (TogglePlayerControllable=0).");
-        }
 #endif
     }
 
@@ -1900,6 +1904,39 @@ struct SampIOSSession::Impl {
         scriptPickups.erase(it);
     }
 
+    void handleCreate3DTextLabel(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        Samp3DTextLabel label{};
+        uint8_t testLOS = 0;
+        if (!bs.Read(label.id) || !bs.Read(label.color) ||
+            !bs.Read(label.x) || !bs.Read(label.y) || !bs.Read(label.z) ||
+            !bs.Read(label.distance) || !bs.Read(testLOS) ||
+            !bs.Read(label.attachedPlayerId) || !bs.Read(label.attachedVehicleId)) {
+            return;
+        }
+        char buf[2049] = {};
+        if (stringCompressor) {
+            stringCompressor->DecodeString(buf, sizeof(buf) - 1, &bs);
+        }
+        buf[sizeof(buf) - 1] = '\0';
+        label.text = buf;
+        if (label.text.empty()) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        text3DLabelsMap[label.id] = std::move(label);
+    }
+
+    void handleDelete3DTextLabel(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t labelId = 0;
+        if (!bs.Read(labelId)) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        text3DLabelsMap.erase(labelId);
+    }
+
     void handleSetPlayerMapIcon(RPCParameters* params) {
         if (!params || !params->input) return;
         RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
@@ -2122,6 +2159,10 @@ struct SampIOSSession::Impl {
         activeCheckpointHandle = 0;
         activeRaceCheckpointHandle = 0;
         scriptPickups.clear();
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            text3DLabelsMap.clear();
+        }
         scriptMapIcons.clear();
         remotePeds.clear();
         remoteVehicles.clear();
@@ -3165,6 +3206,16 @@ bool SampIOSSession::start(const std::string& host, unsigned short port, const s
         impl_->run(host, port, nickname.empty() ? "RealLifePlayer" : nickname, password);
     });
     return true;
+}
+
+std::vector<Samp3DTextLabel> SampIOSSession::text3DLabels() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    std::vector<Samp3DTextLabel> out;
+    out.reserve(impl_->text3DLabelsMap.size());
+    for (const auto& kv : impl_->text3DLabelsMap) {
+        out.push_back(kv.second);
+    }
+    return out;
 }
 
 bool SampIOSSession::requestScoreboardUpdate() {

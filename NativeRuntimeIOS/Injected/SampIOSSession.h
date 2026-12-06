@@ -103,6 +103,16 @@ struct SampTextDraw {
     std::string text;
 };
 
+struct Samp3DTextLabel {
+    uint16_t id = 0;
+    uint32_t color = 0xFFFFFFFF;
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    float distance = 30.0f;
+    uint16_t attachedPlayerId = 0xFFFF;
+    uint16_t attachedVehicleId = 0xFFFF;
+    std::string text;
+};
+
 class SampIOSSession {
 public:
     using StatusCallback = std::function<void(const SampStatus&)>;
@@ -132,6 +142,7 @@ public:
     SampStatus status() const;
     SampLocalTelemetry telemetry() const;
     std::vector<SampScoreboardPlayer> scoreboardPlayers() const;
+    std::vector<Samp3DTextLabel> text3DLabels() const;
 
     bool sendChatOrCommand(const std::string& text);
     bool sendDialogResponse(int16_t dialogId,
