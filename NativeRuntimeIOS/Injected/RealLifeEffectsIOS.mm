@@ -395,7 +395,7 @@ void RealLifeEffectsIOS::clearAll() {
 void RealLifeEffectsIOS::renderOverlay(UIView* hostLayer,
                                        const GTAVec3& camPos,
                                        const GTAVec3& camLook,
-                                       const std::vector<SampNameTagEntry>& remoteTags,
+                                       const std::vector<SampRemoteNameTag>& remoteTags,
                                        const GTAVec3& localPos,
                                        bool hasLocalPos) {
     if (!hostLayer) return;
