@@ -313,23 +313,10 @@ static NSString *ZAResolveRedirect(const char *raw) {
     }
 }
 
-static bool ZAShouldSilenceAudioStream(const char *path) {
-    if (!path) return false;
-    // Silence GTA:SA singleplayer ambient gunfire/sirens (ambience.osw),
-    // menu/loading music (beats.osw), and singleplayer cutscene audio (cutscene.osw).
-    return (strcasestr(path, "ambience.osw") != nullptr) ||
-           (strcasestr(path, "beats.osw") != nullptr) ||
-           (strcasestr(path, "cutscene.osw") != nullptr);
-}
-
 // Note: With Apple dyld __DATA,__interpose, calls made directly from inside
 // this interposing dylib bypass interposition and invoke the real libSystem
 // implementations without needing dlsym(RTLD_NEXT, ...) during early dyld init.
 static FILE *ZAFopen(const char *path, const char *mode) {
-    if (gZARedirectReady && !gZAInRedirect && ZAShouldSilenceAudioStream(path)) {
-        errno = ENOENT;
-        return nullptr;
-    }
     if (!gZARedirectReady || gZAInRedirect || ZAIsSystemPathFast(path)) {
         return fopen(path, mode);
     }
@@ -348,10 +335,6 @@ static int ZAOpen(const char *path, int flags, ...) {
         va_start(ap, flags);
         mode = (mode_t)va_arg(ap, int);
         va_end(ap);
-    }
-    if (gZARedirectReady && !gZAInRedirect && ZAShouldSilenceAudioStream(path)) {
-        errno = ENOENT;
-        return -1;
     }
     if (!gZARedirectReady || gZAInRedirect || ZAIsSystemPathFast(path)) {
         return (flags & O_CREAT) ? open(path, flags, mode) : open(path, flags);
