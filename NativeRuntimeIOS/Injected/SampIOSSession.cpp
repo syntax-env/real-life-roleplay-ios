@@ -1415,6 +1415,11 @@ struct SampIOSSession::Impl {
             hasPendingControllable = true;
             pendingControllable = (controllable != 0);
         }
+        bool spawnedNow = false;
+        { std::lock_guard<std::mutex> lock(mutex); spawnedNow = current.localSpawned; }
+        if (spawnedNow && controllable == 0) {
+            emitChat(0xFFAA44FF, "[Ctrl] Server froze player (TogglePlayerControllable=0).");
+        }
 #endif
     }
 

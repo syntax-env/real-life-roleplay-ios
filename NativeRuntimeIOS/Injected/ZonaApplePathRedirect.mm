@@ -284,6 +284,18 @@ static NSString *ZAResolveRedirect(const char *raw) {
             NSString *resolved = ZAResolveCaseInsensitive(ZonaApplePathRedirect.gameDataDirectory, candidate);
             if (resolved) return resolved;
         }
+        // Always prefer bundled SA-MP main.scm over stock singleplayer mainv1.scm
+        // so the vanilla airport intro cutscene cannot lock controls or hide touch HUD.
+        NSString *lower = relative.lowercaseString;
+        if ([lower isEqualToString:@"data/script/mainv1.scm"] ||
+            [lower isEqualToString:@"mainv1.scm"] ||
+            [lower isEqualToString:@"data/script/main.scm"] ||
+            [lower isEqualToString:@"main.scm"]) {
+            NSString *bundled = [NSBundle.mainBundle pathForResource:@"main" ofType:@"scm" inDirectory:@"RLAssets/SAMP"];
+            if (bundled && [[NSFileManager defaultManager] fileExistsAtPath:bundled]) {
+                return bundled;
+            }
+        }
         return nil;
     }
 }

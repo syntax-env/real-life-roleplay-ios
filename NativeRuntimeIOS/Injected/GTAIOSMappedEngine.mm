@@ -301,13 +301,11 @@ static bool hasValidStreamArchiveEntry(uintptr_t base, int model) {
     const uint8_t* info = reinterpret_cast<const uint8_t*>(
         base + kStreamingModelInfoBaseRVA + static_cast<size_t>(model) * kStreamingModelStride);
     if (info[0x10] == 1) return true; // already LOADSTATE_LOADED
+    // CStreamingInfo::HasCdPosnAndSize(): m_nCdSize at +0x0C is non-zero for every
+    // model registered in an IMG archive (gta3.img, gta_int.img, samp.img, etc.).
     const uint32_t cdSize = *reinterpret_cast<const uint32_t*>(info + 0x0C);
     const uint8_t imgId   = info[0x07];
-    if (cdSize == 0 || imgId == 0 || imgId >= 8) return false;
-    const uint8_t* fileEntry = reinterpret_cast<const uint8_t*>(
-        base + kStreamingFilesBaseRVA + static_cast<size_t>(imgId) * kStreamingFileStride);
-    const uint32_t streamHandle = *reinterpret_cast<const uint32_t*>(fileEntry + 0x2C);
-    return streamHandle != 0;
+    return cdSize != 0 && imgId < 8;
 }
 
 bool GTAIOSMappedEngine::requestModel(int model, int flags) const {
@@ -347,6 +345,15 @@ bool GTAIOSMappedEngine::prepareModel(int model, int flags) const {
         base + kStreamingModelStateRVA + static_cast<uintptr_t>(model) * kStreamingModelStride);
     if (loadState == 1) return true; // LOADSTATE_LOADED
     if (!hasValidStreamArchiveEntry(base, model)) return false;
+    // Prefer GTA's native synchronous script opcodes (REQUEST_MODEL + LOAD_ALL_MODELS_NOW)
+    // so the model finishes loading immediately instead of returning while async I/O is pending.
+    if (isWorldRunning()) {
+        runScriptCommand(0x0247, "i", model); // REQUEST_MODEL
+        runScriptCommand(0x038B, "");         // LOAD_ALL_MODELS_NOW (synchronous)
+        if (isModelLoaded(model) || runScriptCommand(0x0248, "i", model) != 0) {
+            return true;
+        }
+    }
     if (loadState == 0) {
         if (!requestModel(model, flags)) return false;
     }
@@ -1184,8 +1191,9 @@ bool GTAIOSMappedEngine::setDisplayRadar(bool show) const {
 bool GTAIOSMappedEngine::setPlayerControllable(bool controllable) const {
     if (!isWorldRunning()) return false;
     if (controllable) {
-        // Clear widescreen borders (mainv1.scm intro) & ensure HUD is enabled so
-        // GTA:SA Mobile's CTouchInterface (virtual joystick & buttons) is visible.
+        // Clear any leftover cutscene / widescreen borders (vanilla mainv1.scm intro)
+        // and ensure HUD is enabled so GTA:SA Mobile's touch joystick & buttons appear.
+        runScriptCommand(0x02EA, "");     // CLEAR_CUTSCENE
         runScriptCommand(0x02A3, "i", 0); // SET_WIDESCREEN_BORDERS 0
         runScriptCommand(0x0826, "i", 1); // DISPLAY_HUD 1
     }

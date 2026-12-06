@@ -103,7 +103,7 @@ if [[ -d "$ROOT/Assets/AppIcons" ]]; then
   cp -f "$ROOT/Assets/AppIcons"/AppIcon*.png "$APP/" 2>/dev/null || true
 fi
 mkdir -p "$APP/RLAssets"
-for sub in Launcher HUD Fonts; do
+for sub in Launcher HUD Fonts SAMP; do
   if [[ -d "$ROOT/Assets/$sub" ]]; then
     cp -a "$ROOT/Assets/$sub" "$APP/RLAssets/$sub"
   fi
