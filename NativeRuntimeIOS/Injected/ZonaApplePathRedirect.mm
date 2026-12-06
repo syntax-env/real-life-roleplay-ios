@@ -138,7 +138,7 @@ static NSDictionary<NSString *, NSString *> *ZASimpleAliases(void) {
 static NSSet<NSString *> *ZAAllowedRoots(void) {
     return [NSSet setWithArray:@[
         @"anim", @"audio", @"config", @"data", @"models", @"streams",
-        @"texdb", @"text", @"textures", @"samp", @"killstack", @"resource", @"outfit"
+        @"texdb", @"text", @"textures", @"samp", @"reallife", @"killstack", @"resource", @"outfit"
     ]];
 }
 
@@ -514,8 +514,30 @@ static void ZAEnsureReallifeEntriesInGtaDat(NSURL *root) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         ZAGuard guard;
-        NSURL *base = [[[NSFileManager defaultManager] URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
-        cachedDir = [[base URLByAppendingPathComponent:@"ZonaApple" isDirectory:YES] URLByAppendingPathComponent:@"GameData" isDirectory:YES];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        // Visible in iOS Files app: On My iPhone -> Real Life Roleplay -> gamedata/
+        NSURL *docs = [[fm URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
+        NSURL *gamedata = [docs URLByAppendingPathComponent:@"gamedata" isDirectory:YES];
+
+        // One-time seamless migration from legacy hidden Library/Application Support/ZonaApple/GameData
+        NSURL *appSup = [[fm URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
+        NSURL *legacy = [[appSup URLByAppendingPathComponent:@"ZonaApple" isDirectory:YES]
+                         URLByAppendingPathComponent:@"GameData" isDirectory:YES];
+        if (![fm fileExistsAtPath:gamedata.path] && [fm fileExistsAtPath:legacy.path]) {
+            NSError *mvErr = nil;
+            [fm moveItemAtURL:legacy toURL:gamedata error:&mvErr];
+        }
+
+        // Pre-create standard gamedata subfolders so users see them right away in the iOS Files app
+        NSArray<NSString *> *dirs = @[
+            @"", @"anim", @"audio", @"data", @"models", @"SAMP", @"texdb", @"texdb/reallife",
+            @"text", @"reallife/outfit", @"killstack", @"resource/sounds"
+        ];
+        for (NSString *sub in dirs) {
+            NSURL *u = sub.length ? [gamedata URLByAppendingPathComponent:sub isDirectory:YES] : gamedata;
+            [fm createDirectoryAtURL:u withIntermediateDirectories:YES attributes:nil error:nil];
+        }
+        cachedDir = gamedata;
     });
     return cachedDir;
 }

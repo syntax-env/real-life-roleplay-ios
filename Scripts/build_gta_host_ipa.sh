@@ -78,6 +78,8 @@ d['CFBundleURLTypes'] = [{'CFBundleTypeRole': 'Viewer', 'CFBundleURLName': bundl
 d['NSLocalNetworkUsageDescription'] = 'Real Life Roleplay uses your local Wi-Fi network to connect to the SA-MP server and download game data.'
 d['NSMicrophoneUsageDescription'] = 'Real Life Roleplay uses your microphone for in-game SampVoice voice chat.'
 d['NSAppTransportSecurity'] = {'NSAllowsArbitraryLoads': True, 'NSAllowsLocalNetworking': True}
+d['UIFileSharingEnabled'] = True
+d['LSSupportsOpeningDocumentsInPlace'] = True
 if slim == '1':
     sb = d.pop('UIMainStoryboardFile', None)
     d.pop('UIMainStoryboardFile~ipad', None)
