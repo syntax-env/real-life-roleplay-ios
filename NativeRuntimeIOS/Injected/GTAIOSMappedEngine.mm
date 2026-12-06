@@ -1134,7 +1134,6 @@ bool GTAIOSMappedEngine::applySampLoadingScene() const {
 
 bool GTAIOSMappedEngine::setCameraPos(float x, float y, float z) const {
     if (!isWorldRunning()) return false;
-    runScriptCommand(0x0925, ""); // restore_camera_to_user before setting fixed position
     runScriptCommand(0x015F, "ffffff", (double)x, (double)y, (double)z, 0.0, 0.0, 0.0);
     return true;
 }

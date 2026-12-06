@@ -1417,8 +1417,10 @@ struct SampIOSSession::Impl {
         }
         bool spawnedNow = false;
         { std::lock_guard<std::mutex> lock(mutex); spawnedNow = current.localSpawned; }
-        if (spawnedNow && controllable == 0) {
-            emitChat(0xFFAA44FF, "[Ctrl] Server froze player (TogglePlayerControllable=0).");
+        if (spawnedNow) {
+            emitChat(controllable ? 0x66EE88FF : 0xFFAA44FF,
+                     controllable ? "[Ctrl] Server unfroze player (TogglePlayerControllable=1)."
+                                  : "[Ctrl] Server froze player (TogglePlayerControllable=0).");
         }
 #endif
     }
@@ -2575,6 +2577,7 @@ struct SampIOSSession::Impl {
                     }
                 }
                 engine.setPlayerHealth(100.0f);
+                engine.suppressSinglePlayerTraffic();
                 engine.setPlayerControllable(true);
                 engine.setDisplayHud(true);
                 engine.setDisplayRadar(true);
