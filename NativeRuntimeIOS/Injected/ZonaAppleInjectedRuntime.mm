@@ -25,6 +25,7 @@
 #import "SampIOSLauncherUI.h"
 #include "SampIOSSession.h"
 #include "SampVoiceIOS.h"
+#include "RealLifeEffectsIOS.h"
 #include "GTAIOSBridge.h"
 #include "GTAIOSMappedEngine.h"
 
@@ -1188,6 +1189,8 @@ static void RLSetOpenALMasterGain(float gain) {
             if (!strongSelf.loadingSceneApplied) {
                 engine.dismissMobileMenuScreens();
                 strongSelf.loadingSceneApplied = YES;
+                engine.loadCustomTextureDatabase("reallife");
+                engine.loadCustomTextureDatabase("samp");
                 if (!strongSelf.serverCameraTookOver) {
                     engine.applySampLoadingScene();
                 }
@@ -1289,6 +1292,23 @@ static void RLSetOpenALMasterGain(float gain) {
     }
     const auto labels = _session->text3DLabels();
     const auto nameTags = _session->remoteNameTags();
+
+    auto& engine = zonaapple::GTAIOSMappedEngine::shared();
+    zonaapple::GTAVec3 camPos{}, camLook{};
+    if (!engine.getActiveCamera(camPos, camLook)) return;
+
+    zonaapple::GTAVec3 localPos{};
+    bool hasLocalPos = false;
+    if (void* lp = engine.findPlayerPed(-1)) {
+        hasLocalPos = engine.getEntityPosition(lp, localPos);
+    }
+
+    // Render 60/120 FPS ZoneDomes + KillFx 3D Bursts + KillStack Banner/Overhead
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    zonaapple::RealLifeEffectsIOS::shared().renderOverlay(
+        self.label3DLayer, camPos, camLook, nameTags, localPos, hasLocalPos);
+
     if (labels.empty() && nameTags.empty()) {
         if (self.label3DViews.count > 0) {
             for (UILabel *lbl in self.label3DViews.allValues) [lbl removeFromSuperview];
@@ -1298,18 +1318,15 @@ static void RLSetOpenALMasterGain(float gain) {
             for (UIView *v in self.nameTagViews.allValues) [v removeFromSuperview];
             [self.nameTagViews removeAllObjects];
         }
+        [CATransaction commit];
         return;
     }
-
-    auto& engine = zonaapple::GTAIOSMappedEngine::shared();
-    zonaapple::GTAVec3 camPos{}, camLook{};
-    if (!engine.getActiveCamera(camPos, camLook)) return;
 
     float fx = camLook.x - camPos.x;
     float fy = camLook.y - camPos.y;
     float fz = camLook.z - camPos.z;
     const float flen = std::sqrt(fx * fx + fy * fy + fz * fz);
-    if (flen < 1e-4f) return;
+    if (flen < 1e-4f) { [CATransaction commit]; return; }
     fx /= flen; fy /= flen; fz /= flen;
 
     // right = normalize(forward x worldUp(0,0,1)) = (fy, -fx, 0)
@@ -1322,14 +1339,11 @@ static void RLSetOpenALMasterGain(float gain) {
     const float uz = rx * fy - ry * fx;
 
     const CGSize bounds = self.label3DLayer.bounds.size;
-    if (bounds.width < 10 || bounds.height < 10) return;
+    if (bounds.width < 10 || bounds.height < 10) { [CATransaction commit]; return; }
     const float aspect = static_cast<float>(bounds.width / bounds.height);
     const float tanHalfH = 0.7002075f; // tan(35 deg) -> 70 deg horizontal FOV
     const float tanHalfV = tanHalfH / std::max(0.5f, aspect);
     const CGFloat screenScale = UIScreen.mainScreen.scale;
-
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
 
     NSMutableSet<NSNumber *> *activeIds = [NSMutableSet setWithCapacity:labels.size()];
     static UIFont *sLabel3DFont = nil;

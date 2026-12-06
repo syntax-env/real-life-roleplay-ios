@@ -84,6 +84,10 @@ constexpr uintptr_t kMobileSettingsRVA          = 0x00790F38; // MobileSettings:
 constexpr uintptr_t kSettingMenuItemVTableRVA   = 0x004A0868; // SettingMenuItem vtable (0x4A0858 + 0x10)
 constexpr uintptr_t kOperatorNewRVA             = 0x0043DD84; // operator new(size_t)
 constexpr uintptr_t kMobileMenuAddItemRVA       = 0x001E1150; // BaseSettingsScreen::AddMenuItem(void*)
+// TextureDatabaseRuntime RVAs (verified in GTA SA iOS 2.2.21 at 0x15275c / 0x83528).
+constexpr uintptr_t kTexDbLoadRVA               = 0x002C034C; // TextureDatabaseRuntime::Load(const char*, bool, int)
+constexpr uintptr_t kTexDbGetRVA                = 0x002C0760; // TextureDatabaseRuntime::GetDatabase(const char*)
+constexpr uintptr_t kTexDbRegisterRVA           = 0x002BF208; // TextureDatabaseRuntime::Register(void*)
 
 // Entity / CPlaceable / CVehicle fields confirmed from ARM64 read/write paths.
 constexpr size_t kSimplePosXOffset    = 0x08;
@@ -1496,6 +1500,48 @@ bool GTAIOSMappedEngine::givePedWeapon(void* ped, int weaponId, int ammo) const 
     runScriptCommand(0x01B2, "iii", actor, weaponId, ammo > 0 ? ammo : 9999);
     setCurrentWeapon(ped, weaponId);
     return true;
+}
+
+bool GTAIOSMappedEngine::setLocalPlayerClothes(const char* texName, const char* modelName, int bodyPart) const {
+    if (!isWorldRunning() || bodyPart < 0 || bodyPart >= 18) return false;
+    const char* tex = (texName && texName[0]) ? texName : "";
+    const char* mdl = (modelName && modelName[0]) ? modelName : "";
+    // GIVE_PLAYER_CLOTHES (0x0784 "issi"): player 0, texture, model, bodyPart
+    runScriptCommand(0x0784, "issi", 0, tex, mdl, bodyPart);
+    return true;
+}
+
+bool GTAIOSMappedEngine::rebuildLocalPlayerModel() const {
+    if (!isWorldRunning()) return false;
+    // BUILD_PLAYER_MODEL (0x070D "i"): rebuilds CJ's RW clump with updated clothing
+    runScriptCommand(0x070D, "i", 0);
+    return true;
+}
+
+bool GTAIOSMappedEngine::loadCustomTextureDatabase(const char* name) const {
+    if (!name || !name[0]) return false;
+    const uintptr_t base = imageBase();
+    if (!base) return false;
+    using GetFn = void* (*)(const char*);
+    using LoadFn = void* (*)(const char*, bool, int);
+    using RegFn = void (*)(void*);
+    auto getDb = reinterpret_cast<GetFn>(base + kTexDbGetRVA);
+    auto loadDb = reinterpret_cast<LoadFn>(base + kTexDbLoadRVA);
+    auto regDb = reinterpret_cast<RegFn>(base + kTexDbRegisterRVA);
+    if (void* existing = getDb(name)) {
+        regDb(existing);
+        return true;
+    }
+    // Try iOS PVR (6), Default (0), UNC (4), DXT (2), ETC (3) formats
+    static const int kFormats[] = { 6, 0, 4, 2, 3 };
+    for (int fmt : kFormats) {
+        void* db = loadDb(name, false, fmt);
+        if (db) {
+            regDb(db);
+            return true;
+        }
+    }
+    return false;
 }
 
 bool GTAIOSMappedEngine::putLocalPlayerInVehicleHandle(int32_t vehHandle, int seatId) const {

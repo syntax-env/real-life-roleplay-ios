@@ -1,0 +1,655 @@
+#import "RealLifeEffectsIOS.h"
+#import "ZonaApplePathRedirect.h"
+
+#import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
+#import <AVFoundation/AVFoundation.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace zonaapple {
+namespace {
+
+constexpr float kPi = 3.14159265358979323846f;
+constexpr float kTwoPi = 6.28318530717958647692f;
+constexpr uint16_t kMaxZones = 64;
+constexpr size_t kMaxBursts = 16;
+
+const auto gEpoch = std::chrono::steady_clock::now();
+double nowSeconds() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - gEpoch).count();
+}
+
+template <typename T>
+bool readLE(const uint8_t* data, size_t len, size_t& off, T& out) {
+    if (off + sizeof(T) > len) return false;
+    std::memcpy(&out, data + off, sizeof(T));
+    off += sizeof(T);
+    return true;
+}
+
+UIColor* colorFromRGBA(uint32_t rgba, float alphaMul = 1.0f) {
+    CGFloat r = ((rgba >> 24) & 0xFFu) / 255.0;
+    CGFloat g = ((rgba >> 16) & 0xFFu) / 255.0;
+    CGFloat b = ((rgba >> 8) & 0xFFu) / 255.0;
+    CGFloat a = ((rgba & 0xFFu) / 255.0) * alphaMul;
+    return [UIColor colorWithRed:r green:g blue:b alpha:std::max<CGFloat>(0.0, std::min<CGFloat>(1.0, a))];
+}
+
+uint32_t defaultTierColor(uint8_t tier) {
+    switch (tier) {
+        case 1: return 0x6EC8FFFFu; // 1 kill: ice blue
+        case 2: return 0x46FF9CFFu; // 2 kills: emerald
+        case 3: return 0xFFD246FFu; // 3 kills: gold
+        case 4: return 0xFF7A2EFFu; // 4 kills: blaze orange
+        case 5: return 0xFF283CFFu; // 5+ ACE: crimson
+        default: return 0x6EC8FFFFu;
+    }
+}
+
+NSString* tierTitle(uint8_t tier) {
+    switch (tier) {
+        case 1: return @"KILL";
+        case 2: return @"DOUBLE KILL";
+        case 3: return @"TRIPLE KILL";
+        case 4: return @"QUAD KILL";
+        case 5: return @"ACE";
+        default: return @"KILL";
+    }
+}
+
+// ============================================================================
+// ZoneDome State (Packet 253)
+// ============================================================================
+struct ZoneState {
+    bool active = false;
+    uint8_t style = 0; // 0=dome, 1=cyl, 2=sphere, 3=dome_pulse, 4=cyl_pulse
+    uint8_t flags = 0x02;
+    float x = 0, y = 0, z = 0;
+    float radius = 10.0f;
+    float startRadius = 10.0f;
+    float targetRadius = 10.0f;
+    float height = 30.0f;
+    uint32_t colorRGBA = 0x1E90FF58u;
+    float shrinkDuration = 0.0f;
+    double shrinkStartSec = 0.0;
+    float pulseSpeed = 1.0f;
+};
+
+// ============================================================================
+// KillFx / KillStack State (Packet 252)
+// ============================================================================
+struct KillBannerState {
+    bool active = false;
+    bool isOverhead = false;
+    uint16_t targetPlayerId = 0xFFFF;
+    uint8_t tier = 1;
+    float scale = 1.0f;
+    float zOffset = 0.55f;
+    uint32_t colorRGBA = 0x6EC8FFFFu;
+    double startSec = 0.0;
+    double durationSec = 2.4;
+};
+
+struct KillWorldBurst {
+    bool active = false;
+    float x = 0, y = 0, z = 0;
+    uint32_t colorRGBA = 0x6EC8FFFFu;
+    double startSec = 0.0;
+    double durationSec = 1.15;
+};
+
+std::mutex gFxMutex;
+std::array<ZoneState, kMaxZones> gZones{};
+KillBannerState gBanner{};
+std::array<KillWorldBurst, kMaxBursts> gBursts{};
+size_t gNextBurstSlot = 0;
+
+// UIKit / CoreAnimation overlay views (main thread only)
+CAShapeLayer* gDomeFillLayer = nil;
+CAShapeLayer* gDomeStrokeLayer = nil;
+CAShapeLayer* gBurstLayer = nil;
+UIImageView* gKillImageView = nil;
+UILabel* gKillFallbackBadge = nil;
+AVAudioPlayer* gKillAudioPlayer = nil;
+uint8_t gLastBannerTier = 0;
+int gLastBannerFrame = -1;
+
+NSString* resolveAssetFile(NSString* relativePath) {
+    NSFileManager* fm = NSFileManager.defaultManager;
+    NSURL* dataRoot = ZonaApplePathRedirect.gameDataDirectory;
+    if (dataRoot) {
+        NSString* ext = [dataRoot URLByAppendingPathComponent:relativePath].path;
+        if ([fm fileExistsAtPath:ext]) return ext;
+    }
+    NSString* bundlePath = [[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"RLAssets"]
+                            stringByAppendingPathComponent:relativePath];
+    if ([fm fileExistsAtPath:bundlePath]) return bundlePath;
+    NSString* bundleDirect = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:relativePath];
+    if ([fm fileExistsAtPath:bundleDirect]) return bundleDirect;
+    return nil;
+}
+
+void playKillSoundMain(uint8_t tier, float volume) {
+    NSString* rel = [NSString stringWithFormat:@"resource/sounds/kill_%u.mp3", (unsigned)tier];
+    NSString* path = resolveAssetFile(rel);
+    if (!path) return;
+    NSError* err = nil;
+    NSURL* url = [NSURL fileURLWithPath:path];
+    AVAudioPlayer* player = [[AVAudioPlayer alloc] initWithContentsOfURL:url error:&err];
+    if (!player || err) return;
+    player.volume = std::max(0.0f, std::min(1.0f, volume));
+    [player prepareToPlay];
+    [player play];
+    gKillAudioPlayer = player;
+}
+
+struct CameraBasis {
+    GTAVec3 pos;
+    float fx, fy, fz;
+    float rx, ry, rz;
+    float ux, uy, uz;
+    float tanHalfH;
+    float tanHalfV;
+    CGFloat w, h;
+};
+
+bool projectWorldPoint(const CameraBasis& cam, float wx, float wy, float wz, CGPoint& outPt, float* outDepth = nullptr) {
+    const float dx = wx - cam.pos.x;
+    const float dy = wy - cam.pos.y;
+    const float dz = wz - cam.pos.z;
+    const float depth = dx * cam.fx + dy * cam.fy + dz * cam.fz;
+    if (depth <= 0.25f) return false;
+    const float px = dx * cam.rx + dy * cam.ry + dz * cam.rz;
+    const float py = dx * cam.ux + dy * cam.uy + dz * cam.uz;
+    const CGFloat sx = (0.5 + 0.5 * (px / (depth * cam.tanHalfH))) * cam.w;
+    const CGFloat sy = (0.5 - 0.5 * (py / (depth * cam.tanHalfV))) * cam.h;
+    if (!std::isfinite(sx) || !std::isfinite(sy)) return false;
+    if (sx < -600.0 || sx > cam.w + 600.0 || sy < -600.0 || sy > cam.h + 600.0) return false;
+    outPt = CGPointMake(sx, sy);
+    if (outDepth) *outDepth = depth;
+    return true;
+}
+
+void addWorldRingToPath(CGMutablePathRef path, const CameraBasis& cam,
+                        float cx, float cy, float cz, float radius, int segments) {
+    if (radius <= 0.05f || segments < 8) return;
+    bool prevValid = false;
+    CGPoint prevPt = CGPointZero;
+    for (int i = 0; i <= segments; ++i) {
+        const float a = (static_cast<float>(i) / static_cast<float>(segments)) * kTwoPi;
+        CGPoint pt;
+        if (projectWorldPoint(cam, cx + radius * std::cos(a), cy + radius * std::sin(a), cz, pt)) {
+            if (!prevValid) {
+                CGPathMoveToPoint(path, nullptr, pt.x, pt.y);
+            } else {
+                CGPathAddLineToPoint(path, nullptr, pt.x, pt.y);
+            }
+            prevPt = pt;
+            prevValid = true;
+        } else {
+            prevValid = false;
+        }
+    }
+    (void)prevPt;
+}
+
+} // namespace
+
+RealLifeEffectsIOS& RealLifeEffectsIOS::shared() {
+    static RealLifeEffectsIOS instance;
+    return instance;
+}
+
+void RealLifeEffectsIOS::onZoneDomePacket(const uint8_t* data, size_t length) {
+    if (!data || length < 2) return;
+    size_t off = 0;
+    uint8_t pktId = 0;
+    if (!readLE(data, length, off, pktId)) return;
+    if (pktId == 40) {
+        uint32_t ts = 0;
+        if (!readLE(data, length, off, ts) || !readLE(data, length, off, pktId)) return;
+    }
+    if (pktId != 253) return;
+    uint8_t sub = 0;
+    if (!readLE(data, length, off, sub)) return;
+
+    std::lock_guard<std::mutex> lock(gFxMutex);
+    switch (sub) {
+        case 1: { // SUB_UPSERT
+            uint16_t zoneId = 0;
+            uint8_t style = 0, flags = 0;
+            float x = 0, y = 0, z = 0, r = 0, h = 0;
+            uint32_t col = 0;
+            float targetR = 0, shrinkDur = 0, pulseSpeed = 1.0f;
+            if (!readLE(data, length, off, zoneId) || !readLE(data, length, off, style) ||
+                !readLE(data, length, off, flags) || !readLE(data, length, off, x) ||
+                !readLE(data, length, off, y) || !readLE(data, length, off, z) ||
+                !readLE(data, length, off, r) || !readLE(data, length, off, h) ||
+                !readLE(data, length, off, col) || !readLE(data, length, off, targetR) ||
+                !readLE(data, length, off, shrinkDur) || !readLE(data, length, off, pulseSpeed)) {
+                return;
+            }
+            if (zoneId >= kMaxZones) return;
+            auto& zn = gZones[zoneId];
+            zn.active = true;
+            zn.style = style;
+            zn.flags = flags;
+            zn.x = x; zn.y = y; zn.z = z;
+            zn.radius = r;
+            zn.startRadius = r;
+            zn.targetRadius = (targetR > 0.0f) ? targetR : r;
+            zn.height = (h > 0.5f) ? h : r;
+            zn.colorRGBA = col;
+            zn.shrinkDuration = (shrinkDur > 0.0f) ? shrinkDur : 0.0f;
+            zn.shrinkStartSec = nowSeconds();
+            zn.pulseSpeed = pulseSpeed;
+            break;
+        }
+        case 2: { // SUB_SHRINK
+            uint16_t zoneId = 0;
+            float targetR = 0, shrinkDur = 0;
+            if (!readLE(data, length, off, zoneId) || !readLE(data, length, off, targetR) ||
+                !readLE(data, length, off, shrinkDur)) return;
+            if (zoneId >= kMaxZones || !gZones[zoneId].active) return;
+            auto& zn = gZones[zoneId];
+            const double now = nowSeconds();
+            float curR = zn.radius;
+            if (zn.shrinkDuration > 0.001f) {
+                float t = std::max(0.0f, std::min(1.0f, static_cast<float>((now - zn.shrinkStartSec) / zn.shrinkDuration)));
+                curR = zn.startRadius + (zn.targetRadius - zn.startRadius) * t;
+            }
+            zn.radius = curR;
+            zn.startRadius = curR;
+            zn.targetRadius = targetR;
+            zn.shrinkDuration = std::max(0.0f, shrinkDur);
+            zn.shrinkStartSec = now;
+            break;
+        }
+        case 3: { // SUB_SET_COLOR
+            uint16_t zoneId = 0;
+            uint32_t col = 0;
+            if (!readLE(data, length, off, zoneId) || !readLE(data, length, off, col)) return;
+            if (zoneId < kMaxZones && gZones[zoneId].active) gZones[zoneId].colorRGBA = col;
+            break;
+        }
+        case 4: { // SUB_DESTROY
+            uint16_t zoneId = 0;
+            if (!readLE(data, length, off, zoneId)) return;
+            if (zoneId < kMaxZones) gZones[zoneId].active = false;
+            break;
+        }
+        case 5: { // SUB_CLEAR_ALL
+            for (auto& zn : gZones) zn.active = false;
+            break;
+        }
+        default: break;
+    }
+}
+
+void RealLifeEffectsIOS::onKillFxPacket(const uint8_t* data, size_t length) {
+    if (!data || length < 2 || data[0] != 252) return;
+    size_t off = 1;
+    uint8_t sub = 0;
+    if (!readLE(data, length, off, sub)) return;
+
+    switch (sub) {
+        case 1: { // SUB_TRIGGER
+            uint8_t tier = 1, flags = 0x07;
+            float x = 0, y = 0, z = 0, scale = 1.0f, vol = 1.0f;
+            uint32_t col = 0;
+            if (!readLE(data, length, off, tier) || !readLE(data, length, off, flags) ||
+                !readLE(data, length, off, x) || !readLE(data, length, off, y) ||
+                !readLE(data, length, off, z) || !readLE(data, length, off, col) ||
+                !readLE(data, length, off, scale) || !readLE(data, length, off, vol)) return;
+            const uint8_t clampedTier = std::max<uint8_t>(1, std::min<uint8_t>(5, tier));
+            const uint32_t resolvedCol = col ? col : defaultTierColor(clampedTier);
+            const float resolvedScale = (scale > 0.05f) ? std::max(0.3f, std::min(2.5f, scale)) : 1.0f;
+            const double now = nowSeconds();
+            {
+                std::lock_guard<std::mutex> lock(gFxMutex);
+                if (flags & 0x01) {
+                    gBanner.active = true;
+                    gBanner.isOverhead = false;
+                    gBanner.targetPlayerId = 0xFFFF;
+                    gBanner.tier = clampedTier;
+                    gBanner.scale = resolvedScale;
+                    gBanner.colorRGBA = resolvedCol;
+                    gBanner.startSec = now;
+                    gBanner.durationSec = 2.4;
+                }
+                if (flags & 0x04) {
+                    auto& b = gBursts[gNextBurstSlot++ % kMaxBursts];
+                    b.active = true;
+                    b.x = x; b.y = y; b.z = z;
+                    b.colorRGBA = resolvedCol;
+                    b.startSec = now;
+                    b.durationSec = 1.15;
+                }
+            }
+            if (flags & 0x02) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    playKillSoundMain(clampedTier, vol);
+                });
+            }
+            break;
+        }
+        case 2: { // SUB_STOP
+            std::lock_guard<std::mutex> lock(gFxMutex);
+            gBanner.active = false;
+            dispatch_async(dispatch_get_main_queue(), ^{ [gKillAudioPlayer stop]; gKillAudioPlayer = nil; });
+            break;
+        }
+        case 3: { // SUB_CLEAR_ALL
+            clearAll();
+            break;
+        }
+        case 4: { // SUB_OVERHEAD
+            uint16_t targetPid = 0xFFFF;
+            uint8_t tier = 5;
+            float scale = 1.0f, zOff = 0.55f;
+            if (!readLE(data, length, off, targetPid) || !readLE(data, length, off, tier) ||
+                !readLE(data, length, off, scale) || !readLE(data, length, off, zOff)) return;
+            const uint8_t clampedTier = std::max<uint8_t>(1, std::min<uint8_t>(5, tier));
+            std::lock_guard<std::mutex> lock(gFxMutex);
+            gBanner.active = true;
+            gBanner.isOverhead = true;
+            gBanner.targetPlayerId = targetPid;
+            gBanner.tier = clampedTier;
+            gBanner.scale = (scale > 0.05f) ? std::max(0.3f, std::min(2.5f, scale)) : 1.0f;
+            gBanner.zOffset = (zOff > -1.0f && zOff < 4.0f) ? zOff : 0.55f;
+            gBanner.colorRGBA = defaultTierColor(clampedTier);
+            gBanner.startSec = nowSeconds();
+            gBanner.durationSec = 2.6;
+            break;
+        }
+        default: break;
+    }
+}
+
+void RealLifeEffectsIOS::clearAll() {
+    {
+        std::lock_guard<std::mutex> lock(gFxMutex);
+        for (auto& zn : gZones) zn.active = false;
+        gBanner.active = false;
+        for (auto& b : gBursts) b.active = false;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [gKillAudioPlayer stop];
+        gKillAudioPlayer = nil;
+        gDomeFillLayer.path = nil;
+        gDomeStrokeLayer.path = nil;
+        gBurstLayer.path = nil;
+        gKillImageView.hidden = YES;
+        gKillFallbackBadge.hidden = YES;
+    });
+}
+
+void RealLifeEffectsIOS::renderOverlay(UIView* hostLayer,
+                                       const GTAVec3& camPos,
+                                       const GTAVec3& camLook,
+                                       const std::vector<SampNameTagEntry>& remoteTags,
+                                       const GTAVec3& localPos,
+                                       bool hasLocalPos) {
+    if (!hostLayer) return;
+    const CGSize bounds = hostLayer.bounds.size;
+    if (bounds.width < 10 || bounds.height < 10) return;
+
+    // Ensure layers/views exist
+    if (!gDomeFillLayer) {
+        gDomeFillLayer = [CAShapeLayer layer];
+        gDomeFillLayer.zPosition = -10;
+        [hostLayer.layer insertSublayer:gDomeFillLayer atIndex:0];
+
+        gDomeStrokeLayer = [CAShapeLayer layer];
+        gDomeStrokeLayer.fillColor = UIColor.clearColor.CGColor;
+        gDomeStrokeLayer.lineWidth = 1.6;
+        gDomeStrokeLayer.zPosition = -9;
+        [hostLayer.layer insertSublayer:gDomeStrokeLayer atIndex:1];
+
+        gBurstLayer = [CAShapeLayer layer];
+        gBurstLayer.fillColor = UIColor.clearColor.CGColor;
+        gBurstLayer.lineWidth = 2.2;
+        gBurstLayer.zPosition = -8;
+        [hostLayer.layer insertSublayer:gBurstLayer atIndex:2];
+    }
+    if (!gKillImageView) {
+        gKillImageView = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, 180, 180)];
+        gKillImageView.contentMode = UIViewContentModeScaleAspectFit;
+        gKillImageView.userInteractionEnabled = NO;
+        gKillImageView.hidden = YES;
+        gKillImageView.layer.zPosition = 50;
+        [hostLayer addSubview:gKillImageView];
+
+        gKillFallbackBadge = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 170, 34)];
+        gKillFallbackBadge.textAlignment = NSTextAlignmentCenter;
+        gKillFallbackBadge.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightBlack];
+        gKillFallbackBadge.layer.cornerRadius = 17.0;
+        gKillFallbackBadge.layer.masksToBounds = YES;
+        gKillFallbackBadge.layer.borderWidth = 1.8;
+        gKillFallbackBadge.userInteractionEnabled = NO;
+        gKillFallbackBadge.hidden = YES;
+        gKillFallbackBadge.layer.zPosition = 51;
+        [hostLayer addSubview:gKillFallbackBadge];
+    }
+
+    // Snapshot state
+    std::vector<ZoneState> activeZones;
+    KillBannerState banner{};
+    std::vector<KillWorldBurst> activeBursts;
+    const double now = nowSeconds();
+    {
+        std::lock_guard<std::mutex> lock(gFxMutex);
+        for (const auto& zn : gZones) {
+            if (zn.active) activeZones.push_back(zn);
+        }
+        if (gBanner.active) {
+            if (now - gBanner.startSec >= gBanner.durationSec) {
+                gBanner.active = false;
+            } else {
+                banner = gBanner;
+            }
+        }
+        for (auto& b : gBursts) {
+            if (!b.active) continue;
+            if (now - b.startSec >= b.durationSec) {
+                b.active = false;
+            } else {
+                activeBursts.push_back(b);
+            }
+        }
+    }
+
+    // Build camera basis
+    float fx = camLook.x - camPos.x, fy = camLook.y - camPos.y, fz = camLook.z - camPos.z;
+    const float flen = std::sqrt(fx * fx + fy * fy + fz * fz);
+    if (flen < 1e-4f) return;
+    fx /= flen; fy /= flen; fz /= flen;
+    float rx = fy, ry = -fx, rz = 0.0f;
+    const float rlen = std::sqrt(rx * rx + ry * ry);
+    if (rlen < 1e-4f) { rx = 1.0f; ry = 0.0f; } else { rx /= rlen; ry /= rlen; }
+    CameraBasis cam{};
+    cam.pos = camPos;
+    cam.fx = fx; cam.fy = fy; cam.fz = fz;
+    cam.rx = rx; cam.ry = ry; cam.rz = rz;
+    cam.ux = ry * fz - rz * fy;
+    cam.uy = rz * fx - rx * fz;
+    cam.uz = rx * fy - ry * fx;
+    cam.w = bounds.width;
+    cam.h = bounds.height;
+    cam.tanHalfH = 0.7002075f;
+    cam.tanHalfV = cam.tanHalfH / std::max(0.5f, static_cast<float>(bounds.width / bounds.height));
+
+    // --- 1. Render ZoneDomes ---
+    if (activeZones.empty()) {
+        gDomeFillLayer.path = nil;
+        gDomeStrokeLayer.path = nil;
+    } else {
+        CGMutablePathRef strokePath = CGPathCreateMutable();
+        CGMutablePathRef fillPath = CGPathCreateMutable();
+        uint32_t primaryCol = activeZones[0].colorRGBA;
+        float primaryPulse = 1.0f;
+        for (const auto& zn : activeZones) {
+            float curR = zn.radius;
+            if (zn.shrinkDuration > 0.001f) {
+                float t = std::max(0.0f, std::min(1.0f, static_cast<float>((now - zn.shrinkStartSec) / zn.shrinkDuration)));
+                curR = zn.startRadius + (zn.targetRadius - zn.startRadius) * t;
+            }
+            if (curR < 0.25f) continue;
+            const bool isPulse = (zn.style == 3 || zn.style == 4);
+            const float pulse = isPulse ? (0.72f + 0.28f * std::sin(static_cast<float>(now) * zn.pulseSpeed * 3.2f)) : 1.0f;
+            primaryCol = zn.colorRGBA;
+            primaryPulse = pulse;
+
+            const bool isCyl = (zn.style == 1 || zn.style == 4);
+            const float h = isCyl ? zn.height : curR;
+            // Base ring + 4 latitude rings
+            addWorldRingToPath(strokePath, cam, zn.x, zn.y, zn.z + 0.12f, curR, 48);
+            const int rings = 4;
+            for (int r = 1; r <= rings; ++r) {
+                const float frac = static_cast<float>(r) / static_cast<float>(rings + 1);
+                const float ringZ = isCyl ? (zn.z + h * frac) : (zn.z + curR * std::sin(frac * (kPi * 0.5f)));
+                const float ringR = isCyl ? curR : (curR * std::cos(frac * (kPi * 0.5f)));
+                addWorldRingToPath(strokePath, cam, zn.x, zn.y, ringZ, ringR, 36);
+            }
+            // 12 vertical ribs
+            for (int m = 0; m < 12; ++m) {
+                const float ang = (static_cast<float>(m) / 12.0f) * kTwoPi;
+                const float ca = std::cos(ang), sa = std::sin(ang);
+                bool prevOk = false;
+                for (int s = 0; s <= 10; ++s) {
+                    const float frac = static_cast<float>(s) / 10.0f;
+                    const float wz = isCyl ? (zn.z + h * frac) : (zn.z + curR * std::sin(frac * (kPi * 0.5f)));
+                    const float wr = isCyl ? curR : (curR * std::cos(frac * (kPi * 0.5f)));
+                    CGPoint pt;
+                    if (projectWorldPoint(cam, zn.x + wr * ca, zn.y + wr * sa, wz, pt)) {
+                        if (!prevOk) CGPathMoveToPoint(strokePath, nullptr, pt.x, pt.y);
+                        else CGPathAddLineToPoint(strokePath, nullptr, pt.x, pt.y);
+                        prevOk = true;
+                    } else {
+                        prevOk = false;
+                    }
+                }
+            }
+            // Soft translucent base-ring fill
+            addWorldRingToPath(fillPath, cam, zn.x, zn.y, zn.z + 0.15f, curR, 36);
+        }
+        gDomeStrokeLayer.strokeColor = colorFromRGBA(primaryCol, 0.85f * primaryPulse).CGColor;
+        gDomeStrokeLayer.path = strokePath;
+        gDomeFillLayer.fillColor = colorFromRGBA(primaryCol, 0.16f * primaryPulse).CGColor;
+        gDomeFillLayer.path = fillPath;
+        CGPathRelease(strokePath);
+        CGPathRelease(fillPath);
+    }
+
+    // --- 2. Render KillFx 3D World Bursts ---
+    if (activeBursts.empty()) {
+        gBurstLayer.path = nil;
+    } else {
+        CGMutablePathRef bPath = CGPathCreateMutable();
+        uint32_t bCol = activeBursts.back().colorRGBA;
+        float bAlpha = 1.0f;
+        for (const auto& b : activeBursts) {
+            const float t = static_cast<float>((now - b.startSec) / b.durationSec);
+            bCol = b.colorRGBA;
+            bAlpha = std::max(0.0f, 1.0f - t);
+            const float r1 = 0.35f + t * 2.4f;
+            const float r2 = 0.15f + t * 1.4f;
+            addWorldRingToPath(bPath, cam, b.x, b.y, b.z + 0.10f, r1, 28);
+            addWorldRingToPath(bPath, cam, b.x, b.y, b.z + 0.12f, r2, 24);
+            // 8 rising sparks
+            for (int k = 0; k < 8; ++k) {
+                const float ang = (static_cast<float>(k) / 8.0f) * kTwoPi + t * 1.4f;
+                const float sr = 0.35f + t * 0.9f;
+                const float sz = b.z + 0.25f + t * 2.2f;
+                CGPoint p0, p1;
+                if (projectWorldPoint(cam, b.x + sr * std::cos(ang), b.y + sr * std::sin(ang), sz, p0) &&
+                    projectWorldPoint(cam, b.x + sr * std::cos(ang), b.y + sr * std::sin(ang), sz + 0.32f, p1)) {
+                    CGPathMoveToPoint(bPath, nullptr, p0.x, p0.y);
+                    CGPathAddLineToPoint(bPath, nullptr, p1.x, p1.y);
+                }
+            }
+        }
+        gBurstLayer.strokeColor = colorFromRGBA(bCol, bAlpha).CGColor;
+        gBurstLayer.path = bPath;
+        CGPathRelease(bPath);
+    }
+
+    // --- 3. Render KillStack 2D Banner / Overhead Emblem ---
+    if (!banner.active) {
+        gKillImageView.hidden = YES;
+        gKillFallbackBadge.hidden = YES;
+        gLastBannerFrame = -1;
+        return;
+    }
+
+    const double elapsed = now - banner.startSec;
+    const float fade = (elapsed > banner.durationSec - 0.35)
+        ? std::max(0.0f, static_cast<float>((banner.durationSec - elapsed) / 0.35))
+        : 1.0f;
+    const int frameIdx = std::max(1, std::min(60, 1 + static_cast<int>(elapsed * 30.0)));
+
+    CGPoint centerPt = CGPointMake(bounds.width * 0.5, bounds.height - 96.0);
+    if (banner.isOverhead) {
+        GTAVec3 targetWorld{};
+        bool found = false;
+        if (banner.targetPlayerId == 0xFFFF && hasLocalPos) {
+            targetWorld = localPos;
+            found = true;
+        } else {
+            for (const auto& tag : remoteTags) {
+                if (tag.playerId == banner.targetPlayerId) {
+                    targetWorld = {tag.x, tag.y, tag.z};
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (!found || !projectWorldPoint(cam, targetWorld.x, targetWorld.y, targetWorld.z + 1.15f + banner.zOffset, centerPt)) {
+            gKillImageView.hidden = YES;
+            gKillFallbackBadge.hidden = YES;
+            return;
+        }
+    }
+
+    if (gLastBannerTier != banner.tier || gLastBannerFrame != frameIdx) {
+        gLastBannerTier = banner.tier;
+        gLastBannerFrame = frameIdx;
+        NSString* rel = [NSString stringWithFormat:@"killstack/%u/frame_%03d.png", (unsigned)banner.tier, frameIdx];
+        NSString* path = resolveAssetFile(rel);
+        UIImage* img = path ? [UIImage imageWithContentsOfFile:path] : nil;
+        if (img) {
+            gKillImageView.image = img;
+        } else if (frameIdx == 1) {
+            gKillImageView.image = nil;
+        }
+    }
+
+    if (gKillImageView.image) {
+        const CGFloat sz = (banner.isOverhead ? 92.0 : 156.0) * banner.scale;
+        gKillImageView.bounds = CGRectMake(0, 0, sz, sz);
+        gKillImageView.layer.position = centerPt;
+        gKillImageView.alpha = fade;
+        gKillImageView.hidden = NO;
+        gKillFallbackBadge.hidden = YES;
+    } else {
+        // Sleek vector KillStack badge fallback when killstack PNG frames are not yet installed
+        gKillFallbackBadge.text = [NSString stringWithFormat:@"★ %@ ★", tierTitle(banner.tier)];
+        gKillFallbackBadge.textColor = UIColor.whiteColor;
+        gKillFallbackBadge.backgroundColor = [UIColor colorWithRed:0.06 green:0.08 blue:0.14 alpha:0.86];
+        gKillFallbackBadge.layer.borderColor = colorFromRGBA(banner.colorRGBA, 1.0f).CGColor;
+        gKillFallbackBadge.layer.position = centerPt;
+        gKillFallbackBadge.alpha = fade;
+        gKillFallbackBadge.hidden = NO;
+        gKillImageView.hidden = YES;
+    }
+}
+
+} // namespace zonaapple

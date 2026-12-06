@@ -24,6 +24,7 @@
 #include <pthread.h>
 #include "GTAIOSMappedEngine.h"
 #include "SampVoiceIOS.h"
+#include "RealLifeEffectsIOS.h"
 extern "C" void RLStartOmpCef(const char* host, uint16_t gamePort, int32_t playerId);
 extern "C" void RLStopOmpCef(void);
 extern "C" void RLShowGameText(const char* text, int durationMs);
@@ -133,6 +134,7 @@ constexpr uint8_t kPktPassengerSync = 211;
 constexpr uint8_t kPktSpectatorSync = 212;
 constexpr uint8_t kPktCef = 220;
 constexpr uint8_t kPktSampVoice = 222;
+constexpr uint8_t kPktKillFx = 252;
 constexpr uint8_t kPktZoneDome = 253;
 constexpr uint8_t kPktPedClothes = 254;
 constexpr int32_t kSampNetVersion037 = 4057;
@@ -3019,6 +3021,85 @@ struct SampIOSSession::Impl {
 #endif
     }
 
+    void handlePedClothesPacket(const uint8_t* data, size_t length) {
+#if defined(__APPLE__)
+        if (!data || length < 4 || data[0] != kPktPedClothes) return;
+        const uint8_t subId = data[1];
+        uint16_t rawPid = 0;
+        std::memcpy(&rawPid, data + 2, 2);
+        size_t pos = 4;
+
+        uint16_t localId = kInvalidPlayerId;
+        { std::lock_guard<std::mutex> lock(mutex); localId = current.localPlayerId; }
+        const bool isLocal = (rawPid == 0xFFFFu || rawPid == localId);
+
+        auto readStr8 = [&](std::string& out) -> bool {
+            if (pos >= length) return false;
+            const uint8_t slen = data[pos++];
+            if (pos + slen > length) return false;
+            out.assign(reinterpret_cast<const char*>(data + pos), slen);
+            pos += slen;
+            return true;
+        };
+
+        switch (subId) {
+            case 1: { // SUB_SET_CJ_PART
+                if (pos + 1 > length) return;
+                const uint8_t bodyPart = data[pos++];
+                std::string tex, mdl;
+                if (!readStr8(tex) || !readStr8(mdl)) return;
+                const uint8_t rebuildNow = (pos < length) ? data[pos++] : 1;
+                if (isLocal) {
+                    runOnMainSync([tex, mdl, bodyPart, rebuildNow] {
+                        auto& engine = GTAIOSMappedEngine::shared();
+                        engine.setLocalPlayerClothes(tex.c_str(), mdl.c_str(), static_cast<int>(bodyPart));
+                        if (rebuildNow) engine.rebuildLocalPlayerModel();
+                    });
+                }
+                break;
+            }
+            case 2: { // SUB_REBUILD_CJ
+                if (isLocal) {
+                    runOnMainSync([] { GTAIOSMappedEngine::shared().rebuildLocalPlayerModel(); });
+                }
+                break;
+            }
+            case 5: { // SUB_RESET_ALL
+                if (isLocal) {
+                    runOnMainSync([] { GTAIOSMappedEngine::shared().rebuildLocalPlayerModel(); });
+                }
+                break;
+            }
+            case 7: { // SUB_SET_OUTFIT (matches Android OutfitProtocol / PedClothesProtocol)
+                if (pos + 6 > length) return;
+                const uint8_t genderMode = data[pos++]; // 0=off, 1=male, 2=female
+                const uint8_t skinTone = data[pos++];
+                (void)skinTone;
+                pos += 4; // hairColorRGBA
+                // Female custom base uses skin 298 (catalina.dff in reallife.img); male uses CJ (0)
+                if (genderMode == 2 || genderMode == 1) {
+                    const int targetBaseSkin = (genderMode == 2) ? 298 : 0;
+                    if (isLocal) {
+                        pendingLocalModel = targetBaseSkin;
+                        pendingLocalModelAttempts = 0;
+                    } else {
+                        auto it = remotePeds.find(rawPid);
+                        if (it != remotePeds.end()) {
+                            it->second.skin = targetBaseSkin;
+                            it->second.pendingModelChange = true;
+                        }
+                    }
+                }
+                break;
+            }
+            default:
+                break;
+        }
+#else
+        (void)data; (void)length;
+#endif
+    }
+
     void handlePlayerSync(Packet* packet) {
         if (!packet || !packet->data || packet->length < 4) return;
         RakNet::BitStream bs(packet->data, packet->length, false);
@@ -3648,28 +3729,22 @@ struct SampIOSSession::Impl {
                         SampVoiceIOS::shared().onControlPacket(packet->data + 1, packet->length - 1);
                     }
 #endif
-                } else if (id == kPktCef || id == kPktZoneDome || id == kPktPedClothes) {
-                    // Handle Packet 254 SUB_SET_CUSTOM_SKIN (7) directly for NEWTHINGS / custom skins
-                    if (id == kPktPedClothes && packet->length >= 8 && packet->data[1] == 7) {
-                        uint16_t rawPid = 0;
-                        int32_t skinId = 0;
-                        std::memcpy(&rawPid, packet->data + 2, 2);
-                        std::memcpy(&skinId, packet->data + 4, 4);
-                        if (skinId >= 0 && skinId < 20000) {
-                            uint16_t localId = kInvalidPlayerId;
-                            { std::lock_guard<std::mutex> lock(mutex); localId = current.localPlayerId; }
-                            if (rawPid == 0xFFFF || rawPid == localId) {
-                                pendingLocalModel = skinId;
-                                pendingLocalModelAttempts = 0;
-                            } else {
-                                auto it = remotePeds.find(rawPid);
-                                if (it != remotePeds.end()) {
-                                    it->second.skin = skinId;
-                                    it->second.pendingModelChange = true;
-                                }
-                            }
-                        }
-                    }
+                } else if (id == kPktKillFx) {
+#if defined(__APPLE__)
+                    RealLifeEffectsIOS::shared().onKillFxPacket(packet->data, packet->length);
+#endif
+                    emitCustomPacket(id, packet->data, packet->length);
+                } else if (id == kPktZoneDome) {
+#if defined(__APPLE__)
+                    RealLifeEffectsIOS::shared().onZoneDomePacket(packet->data, packet->length);
+#endif
+                    emitCustomPacket(id, packet->data, packet->length);
+                } else if (id == kPktPedClothes) {
+#if defined(__APPLE__)
+                    handlePedClothesPacket(packet->data, packet->length);
+#endif
+                    emitCustomPacket(id, packet->data, packet->length);
+                } else if (id == kPktCef) {
                     emitCustomPacket(id, packet->data, packet->length);
                 } else if (id == ID_CONNECTION_ATTEMPT_FAILED) {
                     publish(SampPhase::ConnectionFailed, "Could not connect to SA-MP server. Check IP, port, Wi-Fi & firewall.", &client);
@@ -3730,6 +3805,7 @@ struct SampIOSSession::Impl {
 #if defined(__APPLE__)
         RLStopOmpCef();
         SampVoiceIOS::shared().onRaknetDisconnect();
+        RealLifeEffectsIOS::shared().clearAll();
 #endif
         client.Disconnect(100);
         unregisterGameplayRPCs(client);

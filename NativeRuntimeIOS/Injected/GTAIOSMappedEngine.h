@@ -131,6 +131,9 @@ public:
                            bool loop, bool lockX, bool lockY, bool freeze, int timeMs) const;
     bool clearPedAnimations(void* ped) const;
     bool givePedWeapon(void* ped, int weaponId, int ammo = 9999) const;
+    bool setLocalPlayerClothes(const char* texName, const char* modelName, int bodyPart) const;
+    bool rebuildLocalPlayerModel() const;
+    bool loadCustomTextureDatabase(const char* name) const;
     bool putLocalPlayerInVehicleHandle(int32_t vehHandle, int seatId) const;
     bool removeLocalPlayerFromVehicle(float x, float y, float z) const;
     int32_t createScriptPickup(int modelId, int type, float x, float y, float z) const;

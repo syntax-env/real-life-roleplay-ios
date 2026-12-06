@@ -138,7 +138,7 @@ static NSDictionary<NSString *, NSString *> *ZASimpleAliases(void) {
 static NSSet<NSString *> *ZAAllowedRoots(void) {
     return [NSSet setWithArray:@[
         @"anim", @"audio", @"config", @"data", @"models", @"streams",
-        @"texdb", @"text", @"textures", @"samp"
+        @"texdb", @"text", @"textures", @"samp", @"killstack", @"resource", @"outfit"
     ]];
 }
 
@@ -249,13 +249,17 @@ static NSArray<NSString *> *ZACandidatePaths(NSString *relative) {
         @"texdb/samp.img": @[@"texdb/samp/samp.img"],
         @"texdb/samp/samp.img": @[@"texdb/samp.img"],
         @"texdb/sampcol.img": @[@"texdb/samp/SAMPCOL.img"],
-        @"texdb/samp/sampcol.img": @[@"texdb/SAMPCOL.img"]
+        @"texdb/samp/sampcol.img": @[@"texdb/SAMPCOL.img"],
+        @"texdb/reallife.img": @[@"texdb/reallife/reallife.img"],
+        @"texdb/reallife/reallife.img": @[@"texdb/reallife.img"],
+        @"samp/reallife.ide": @[@"SAMP/reallife.ide", @"SAMP/REALLIFE.IDE"],
+        @"samp/reallife.col": @[@"SAMP/reallife.col", @"SAMP/REALLIFE.COL"]
     };
     for (NSString *candidate in special[lower] ?: @[]) ZAAddCandidate(candidates, candidate);
 
     // Generic TEXDB flattening compatibility, e.g. texdb/gta3.pvr.dat <->
-    // texdb/gta3/gta3.pvr.dat and equivalent gta_int/menu/mobile/player/txd.
-    NSArray<NSString *> *texBases = @[@"gta3", @"gta_int", @"menu", @"mobile", @"player", @"playerhi", @"txd", @"samp", @"cutscene"];
+    // texdb/gta3/gta3.pvr.dat and equivalent gta_int/menu/mobile/player/txd/reallife.
+    NSArray<NSString *> *texBases = @[@"gta3", @"gta_int", @"menu", @"mobile", @"player", @"playerhi", @"txd", @"samp", @"reallife", @"cutscene"];
     for (NSString *base in texBases) {
         NSString *flatPrefix = [NSString stringWithFormat:@"texdb/%@.", base];
         NSString *nestedPrefix = [NSString stringWithFormat:@"texdb/%@/%@.", base, base];
@@ -464,9 +468,42 @@ extern "C" void ZACopyRecentFileLog(char *buf, size_t size) {
 
 @implementation ZonaApplePathRedirect
 
+static void ZAEnsureReallifeEntriesInGtaDat(NSURL *root) {
+    if (!root) return;
+    NSString *gtaDatPath = ZAResolveCaseInsensitive(root, @"SAMP/gta.dat");
+    if (!gtaDatPath) return;
+    NSString *content = [NSString stringWithContentsOfFile:gtaDatPath encoding:NSUTF8StringEncoding error:nil];
+    if (!content) return;
+    NSString *lower = content.lowercaseString;
+    NSMutableString *updated = [content mutableCopy];
+    BOOL changed = NO;
+
+    BOOL hasImg = ZAResolveCaseInsensitive(root, @"texdb/reallife.img") != nil ||
+                  ZAResolveCaseInsensitive(root, @"texdb/reallife/reallife.img") != nil;
+    BOOL hasIde = ZAResolveCaseInsensitive(root, @"SAMP/reallife.ide") != nil;
+    BOOL hasCol = ZAResolveCaseInsensitive(root, @"SAMP/reallife.col") != nil;
+
+    if (hasImg && ![lower containsString:@"reallife.img"]) {
+        [updated appendString:@"\nIMG TEXDB\\REALLIFE.IMG\n"];
+        changed = YES;
+    }
+    if (hasIde && ![lower containsString:@"reallife.ide"]) {
+        [updated appendString:@"\nIDE SAMP\\REALLIFE.IDE\n"];
+        changed = YES;
+    }
+    if (hasCol && ![lower containsString:@"reallife.col"]) {
+        [updated appendString:@"\nCOLFILE 0 SAMP\\REALLIFE.COL\n"];
+        changed = YES;
+    }
+    if (changed) {
+        [updated writeToFile:gtaDatPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+}
+
 + (void)activateRedirect {
     // Prime cached directory while redirect is still disabled, then enable atomically.
-    (void)[self gameDataDirectory];
+    NSURL *root = [self gameDataDirectory];
+    ZAEnsureReallifeEntriesInGtaDat(root);
     ZAInstallNSFileManagerSwizzles();
     __sync_synchronize();
     gZARedirectReady = 1;

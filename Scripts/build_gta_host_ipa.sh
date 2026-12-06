@@ -158,6 +158,7 @@ for spec in \
   "$INJ/RealLifeCefOverlay.mm:RealLifeCefOverlay" \
   "$INJ/OmpCefClient.mm:OmpCefClient" \
   "$INJ/SampVoiceIOS.mm:SampVoiceIOS" \
+  "$INJ/RealLifeEffectsIOS.mm:RealLifeEffectsIOS" \
   "$INJ/ZonaApplePathRedirect.mm:ZonaApplePathRedirect" \
   "$INJ/ZonaAppleDataSync.mm:ZonaAppleDataSync" \
   "$INJ/SampIOSLauncherUI.mm:SampIOSLauncherUI" \
