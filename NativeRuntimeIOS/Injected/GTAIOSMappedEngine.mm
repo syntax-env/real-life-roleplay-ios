@@ -1105,21 +1105,27 @@ int32_t GTAIOSMappedEngine::getLocalPlayerActorHandle() const {
 
 bool GTAIOSMappedEngine::suppressSinglePlayerTraffic() const {
     if (!isWorldRunning()) return false;
-    runScriptCommand(0x01EB, "f", 0.0); // SET_CAR_DENSITY_MULTIPLIER
-    runScriptCommand(0x03DE, "f", 0.0); // SET_PED_DENSITY_MULTIPLIER
-    runScriptCommand(0x06D7, "i", 0);   // SWITCH_RANDOM_TRAINS
+    runScriptCommand(0x01EB, "f", 0.0); // SET_CAR_DENSITY_MULTIPLIER 0
+    runScriptCommand(0x03DE, "f", 0.0); // SET_PED_DENSITY_MULTIPLIER 0
+    runScriptCommand(0x06D7, "i", 0);   // SWITCH_RANDOM_TRAINS 0
+    runScriptCommand(0x0767, "i", 0);   // SWITCH_EMERGENCY_SERVICES 0
+    runScriptCommand(0x0879, "i", 0);   // ENABLE_GANG_WARS 0 (stops ambient NPC shootouts)
+    runScriptCommand(0x041E, "i", 12);  // SET_RADIO_CHANNEL 12 (Radio Off)
     return true;
 }
 
 bool GTAIOSMappedEngine::applySampLoadingScene() const {
     if (!isWorldRunning()) return false;
+    runScriptCommand(0x02EA, ""); // CLEAR_CUTSCENE (stops any intro audio/cutscene)
     suppressSinglePlayerTraffic();
     setDisplayHud(false);
     setDisplayRadar(false);
     setPlayerControllable(false);
+    setPlayerInterior(0);
     setWorldWeather(1);
     setWorldTime(12, 0);
-    // Exact SA-MP Santa Maria Beach Pier loading camera (matches Picture 2!)
+    // Exact SA-MP Santa Maria Beach Pier loading camera
+    loadSceneAt(1093.0f, -2036.0f, 90.0f);
     setCameraPos(1093.0f, -2036.0f, 90.0f);
     setCameraLookAt(384.0f, -1557.0f, 20.0f, 2);
     cameraFade(0, 1);
@@ -1128,14 +1134,15 @@ bool GTAIOSMappedEngine::applySampLoadingScene() const {
 
 bool GTAIOSMappedEngine::setCameraPos(float x, float y, float z) const {
     if (!isWorldRunning()) return false;
-    runScriptCommand(0x0925, ""); // restore_camera_to_user
+    runScriptCommand(0x0925, ""); // restore_camera_to_user before setting fixed position
     runScriptCommand(0x015F, "ffffff", (double)x, (double)y, (double)z, 0.0, 0.0, 0.0);
     return true;
 }
 
 bool GTAIOSMappedEngine::setCameraLookAt(float x, float y, float z, int cutStyle) const {
     if (!isWorldRunning()) return false;
-    runScriptCommand(0x0925, ""); // restore_camera_to_user
+    // Do NOT call 0x0925 (restore_camera_to_user) here — it wipes out the fixed position
+    // just set by setCameraPos(0x015F) and snaps the camera back onto CJ!
     runScriptCommand(0x0160, "fffi", (double)x, (double)y, (double)z, cutStyle);
     return true;
 }

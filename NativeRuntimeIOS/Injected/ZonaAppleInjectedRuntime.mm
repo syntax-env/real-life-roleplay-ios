@@ -1439,6 +1439,8 @@ static BOOL RLIsBikeModel(int modelId) {
         [self closeScoreboard];
         [self closeChatInput];
         [self updateConnectButtonForRunning:NO];
+        self.serverCameraTookOver = NO;
+        zonaapple::GTAIOSMappedEngine::shared().applySampLoadingScene();
         self.statusLabel.text = @"Disconnected.";
         return;
     }
