@@ -305,6 +305,11 @@ struct SampIOSSession::Impl {
         float health = 100.0f;
         float armour = 0.0f;
         uint8_t weapon = 0;
+        uint8_t equippedWeapon = 0;
+        uint8_t animMode = 0; // 0=idle, 1=walk, 2=run, 3=sprint, 4=crouch, 5=jump, 6=melee, 7=custom
+        int64_t lastSyncMs = 0;
+        int64_t lastAnimChangeMs = 0;
+        int64_t customAnimUntilMs = 0;
         void* ped = nullptr;
         bool pendingSpawn = true;
         bool pendingModelChange = false;
@@ -1791,7 +1796,6 @@ struct SampIOSSession::Impl {
 
         uint16_t localId = kInvalidPlayerId;
         { std::lock_guard<std::mutex> lock(mutex); localId = current.localPlayerId; }
-        if (playerId != localId) return;
         // Standard SA-MP PreloadAnimations() sends 100+ ApplyAnimation(pid, lib, "null", ...)
         // calls during OnPlayerConnect. Never execute TASK_PLAY_ANIM for "null" (stalls main thread!).
         if (nameBuf[0] == '\0' ||
@@ -1803,10 +1807,25 @@ struct SampIOSSession::Impl {
         }
 #if defined(__APPLE__)
         std::string lib(libBuf), name(nameBuf);
-        runOnMainSync([lib, name, delta, loop, lockX, lockY, freeze, timeMs] {
-            GTAIOSMappedEngine::shared().applyLocalAnimation(
-                lib.c_str(), name.c_str(), delta, loop, lockX, lockY, freeze, static_cast<int>(timeMs));
-        });
+        if (playerId == localId) {
+            runOnMainSync([lib, name, delta, loop, lockX, lockY, freeze, timeMs] {
+                GTAIOSMappedEngine::shared().applyLocalAnimation(
+                    lib.c_str(), name.c_str(), delta, loop, lockX, lockY, freeze, static_cast<int>(timeMs));
+            });
+        } else {
+            auto it = remotePeds.find(playerId);
+            if (it != remotePeds.end() && it->second.ped) {
+                void* ped = it->second.ped;
+                const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count();
+                it->second.animMode = 7;
+                it->second.customAnimUntilMs = nowMs + (timeMs > 0 ? static_cast<int64_t>(timeMs) : 2500);
+                runOnMainSync([ped, lib, name, delta, loop, lockX, lockY, freeze, timeMs] {
+                    GTAIOSMappedEngine::shared().applyPedAnimation(
+                        ped, lib.c_str(), name.c_str(), delta, loop, lockX, lockY, freeze, static_cast<int>(timeMs));
+                });
+            }
+        }
 #endif
     }
 
@@ -1818,9 +1837,18 @@ struct SampIOSSession::Impl {
         if (!bs.Read(playerId)) return;
         uint16_t localId = kInvalidPlayerId;
         { std::lock_guard<std::mutex> lock(mutex); localId = current.localPlayerId; }
-        if (playerId != localId) return;
 #if defined(__APPLE__)
-        runOnMainSync([] { GTAIOSMappedEngine::shared().clearLocalAnimations(); });
+        if (playerId == localId) {
+            runOnMainSync([] { GTAIOSMappedEngine::shared().clearLocalAnimations(); });
+        } else {
+            auto it = remotePeds.find(playerId);
+            if (it != remotePeds.end() && it->second.ped) {
+                void* ped = it->second.ped;
+                it->second.animMode = 0;
+                it->second.customAnimUntilMs = 0;
+                runOnMainSync([ped] { GTAIOSMappedEngine::shared().clearPedAnimations(ped); });
+            }
+        }
 #endif
     }
 
@@ -2844,7 +2872,18 @@ struct SampIOSSession::Impl {
                     changed = true;
                 }
             }
-            if (!state.pendingSpawn || state.ped) continue;
+            if (!state.pendingSpawn || state.ped) {
+                if (state.ped && state.animMode >= 1 && state.animMode <= 6) {
+                    const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch()).count();
+                    if (nowMs - state.lastSyncMs > 380) {
+                        state.animMode = 0;
+                        void* ped = state.ped;
+                        runOnMainSync([ped] { GTAIOSMappedEngine::shared().clearPedAnimations(ped); });
+                    }
+                }
+                continue;
+            }
             void* created = nullptr;
             bool worldReady = false;
             const int model = state.skin;
@@ -2993,9 +3032,20 @@ struct SampIOSSession::Impl {
 
         auto it = remotePeds.find(playerId);
         if (it == remotePeds.end()) return;
+        const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        const float prevX = it->second.x;
+        const float prevY = it->second.y;
+        const int64_t prevSyncMs = it->second.lastSyncMs;
         it->second.x = x; it->second.y = y; it->second.z = z;
         it->second.headingRadians = quaternionYaw(qw, qx, qy, qz);
         it->second.weapon = weapon & 0x3F;
+        // Unpack SA-MP 4-bit compressed health/armour byte
+        const uint8_t hpNib = (healthArmour >> 4) & 0x0F;
+        const uint8_t arNib = healthArmour & 0x0F;
+        it->second.health = (hpNib == 0x0F) ? 100.0f : static_cast<float>(hpNib * 7);
+        it->second.armour = (arNib == 0x0F) ? 100.0f : static_cast<float>(arNib * 7);
+        it->second.lastSyncMs = nowMs;
         if (!it->second.ped) { it->second.pendingSpawn = true; return; }
 
 #if defined(__APPLE__)
@@ -3003,13 +3053,87 @@ struct SampIOSSession::Impl {
         const GTAVec3 pos{x, y, z};
         const float heading = it->second.headingRadians;
         const int currentWeapon = it->second.weapon;
-        runOnMainSync([ped, pos, heading, currentWeapon] {
+        const bool weaponChanged = (it->second.equippedWeapon != it->second.weapon);
+        if (weaponChanged) {
+            it->second.equippedWeapon = it->second.weapon;
+        }
+
+        // Compute horizontal speed from network velocity + position delta fallback
+        float horizSpeed = std::hypot(moveX, moveY);
+        if (prevSyncMs > 0 && nowMs > prevSyncMs && (nowMs - prevSyncMs) < 1000) {
+            const float dt = static_cast<float>(nowMs - prevSyncMs) * 0.001f;
+            const float posSpeed = (std::hypot(x - prevX, y - prevY) / dt) * (1.0f / 50.0f);
+            if (posSpeed > horizSpeed) horizSpeed = posSpeed;
+        }
+
+        const bool firePressed = ((keys & 4u) != 0) || ((keys & 16u) != 0);
+        const bool jumpPressed = ((keys & 32u) != 0) || (moveZ > 0.08f);
+        const bool sprintPressed = (keys & 8u) != 0;
+        const bool crouchPressed = (keys & 2u) != 0;
+        const bool walkPressed = (keys & 1024u) != 0;
+        const bool moving = (horizSpeed > 0.02f) || (lr != 0) || (ud != 0);
+
+        uint8_t targetMode = 0;
+        if (firePressed && currentWeapon <= 15) {
+            targetMode = 6; // melee / fist / pool cue swing
+        } else if (jumpPressed) {
+            targetMode = 5;
+        } else if (moving) {
+            if (walkPressed || horizSpeed < 0.055f) targetMode = 1;
+            else if (sprintPressed || horizSpeed > 0.14f) targetMode = 3;
+            else targetMode = 2;
+        } else if (crouchPressed) {
+            targetMode = 4;
+        }
+
+        // Respect active server-applied custom animation unless player starts moving/fighting.
+        bool applyLocomotionAnim = false;
+        if (it->second.animMode == 7 && nowMs < it->second.customAnimUntilMs && targetMode == 0) {
+            targetMode = 7;
+        } else if (targetMode != it->second.animMode) {
+            applyLocomotionAnim = true;
+            it->second.animMode = targetMode;
+            it->second.lastAnimChangeMs = nowMs;
+        } else if (targetMode == 6 && (nowMs - it->second.lastAnimChangeMs) >= 420) {
+            // Re-trigger melee swing while fire key is held
+            applyLocomotionAnim = true;
+            it->second.lastAnimChangeMs = nowMs;
+        }
+
+        runOnMainSync([ped, pos, heading, currentWeapon, weaponChanged, applyLocomotionAnim, targetMode] {
             auto& engine = GTAIOSMappedEngine::shared();
             engine.setEntityTransform(ped, pos, heading, true);
-            if (currentWeapon >= 0 && currentWeapon <= 46) engine.setCurrentWeapon(ped, currentWeapon);
+            if (weaponChanged && currentWeapon >= 0 && currentWeapon <= 46) {
+                engine.givePedWeapon(ped, currentWeapon, 9999);
+            }
+            if (applyLocomotionAnim) {
+                switch (targetMode) {
+                    case 1:
+                        engine.applyPedAnimation(ped, "PED", "walk_player", 4.1f, true, true, true, false, 0);
+                        break;
+                    case 2:
+                        engine.applyPedAnimation(ped, "PED", "run_player", 4.1f, true, true, true, false, 0);
+                        break;
+                    case 3:
+                        engine.applyPedAnimation(ped, "PED", "sprint_civi", 4.1f, true, true, true, false, 0);
+                        break;
+                    case 4:
+                        engine.applyPedAnimation(ped, "PED", "weapon_crouch", 4.1f, true, true, true, true, 0);
+                        break;
+                    case 5:
+                        engine.applyPedAnimation(ped, "PED", "jump_glide", 4.1f, false, true, true, false, 450);
+                        break;
+                    case 6:
+                        engine.applyPedAnimation(ped, "PED", "fighta_1", 4.1f, false, true, true, false, 420);
+                        break;
+                    default:
+                        engine.clearPedAnimations(ped);
+                        break;
+                }
+            }
         });
 #else
-        (void)healthArmour; (void)special;
+        (void)special;
 #endif
     }
 

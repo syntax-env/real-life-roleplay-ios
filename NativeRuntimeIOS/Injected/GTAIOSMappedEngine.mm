@@ -1281,10 +1281,29 @@ bool GTAIOSMappedEngine::setPlayerMoney(int32_t money) const {
     return true;
 }
 
+static int weaponModelIdForWeapon(int weaponId) {
+    switch (weaponId) {
+        case 1: return 331;  case 2: return 333;  case 3: return 334;  case 4: return 335;
+        case 5: return 336;  case 6: return 337;  case 7: return 338;  case 8: return 339;
+        case 9: return 341;  case 10: return 321; case 11: return 322; case 12: return 323;
+        case 13: return 324; case 14: return 325; case 15: return 326; case 16: return 342;
+        case 17: return 343; case 18: return 344; case 22: return 346; case 23: return 347;
+        case 24: return 348; case 25: return 349; case 26: return 350; case 27: return 351;
+        case 28: return 352; case 29: return 353; case 30: return 355; case 31: return 356;
+        case 32: return 372; case 33: return 357; case 34: return 358; case 35: return 359;
+        case 36: return 360; case 37: return 361; case 38: return 362; case 39: return 363;
+        case 40: return 364; case 41: return 365; case 42: return 366; case 43: return 367;
+        case 44: return 368; case 45: return 369; case 46: return 371;
+        default: return -1;
+    }
+}
+
 bool GTAIOSMappedEngine::givePlayerWeapon(int weaponId, int ammo) const {
     if (!isWorldRunning() || weaponId < 0 || weaponId > 46) return false;
     int32_t actor = getLocalPlayerActorHandle();
     if (!actor) return false;
+    const int modelId = weaponModelIdForWeapon(weaponId);
+    if (modelId > 0) prepareModel(modelId, 8);
     runScriptCommand(0x01B2, "iii", actor, weaponId, ammo);
     return true;
 }
@@ -1385,6 +1404,44 @@ bool GTAIOSMappedEngine::clearLocalAnimations() const {
     int32_t actor = getLocalPlayerActorHandle();
     if (!actor) return false;
     runScriptCommand(0x0792, "i", actor);
+    return true;
+}
+
+bool GTAIOSMappedEngine::applyPedAnimation(void* ped, const char* lib, const char* name, float delta,
+                                           bool loop, bool lockX, bool lockY, bool freeze, int timeMs) const {
+    if (!isWorldRunning() || !ped || !lib || !name || !lib[0] || !name[0]) return false;
+    if (strcasecmp(name, "null") == 0) return true;
+    const int32_t actor = getPedHandle(ped);
+    if (!actor) return false;
+    if (strcasecmp(lib, "PED") != 0) {
+        runScriptCommand(0x04ED, "s", lib);
+    }
+    runScriptCommand(0x0812, "issfiiiii", actor, name, lib, (double)delta,
+                     loop ? 1 : 0, lockX ? 1 : 0, lockY ? 1 : 0, freeze ? 1 : 0, timeMs);
+    return true;
+}
+
+bool GTAIOSMappedEngine::clearPedAnimations(void* ped) const {
+    if (!isWorldRunning() || !ped) return false;
+    const int32_t actor = getPedHandle(ped);
+    if (!actor) return false;
+    runScriptCommand(0x0792, "i", actor);
+    return true;
+}
+
+bool GTAIOSMappedEngine::givePedWeapon(void* ped, int weaponId, int ammo) const {
+    if (!isWorldRunning() || !ped || weaponId < 0 || weaponId > 46) return false;
+    const int32_t actor = getPedHandle(ped);
+    if (!actor) return false;
+    if (weaponId == 0) {
+        runScriptCommand(0x048F, "i", actor); // REMOVE_ALL_CHAR_WEAPONS
+        setCurrentWeapon(ped, 0);
+        return true;
+    }
+    const int modelId = weaponModelIdForWeapon(weaponId);
+    if (modelId > 0) prepareModel(modelId, 8);
+    runScriptCommand(0x01B2, "iii", actor, weaponId, ammo > 0 ? ammo : 9999);
+    setCurrentWeapon(ped, weaponId);
     return true;
 }
 

@@ -123,6 +123,10 @@ public:
     bool applyLocalAnimation(const char* lib, const char* name, float delta,
                              bool loop, bool lockX, bool lockY, bool freeze, int timeMs) const;
     bool clearLocalAnimations() const;
+    bool applyPedAnimation(void* ped, const char* lib, const char* name, float delta,
+                           bool loop, bool lockX, bool lockY, bool freeze, int timeMs) const;
+    bool clearPedAnimations(void* ped) const;
+    bool givePedWeapon(void* ped, int weaponId, int ammo = 9999) const;
     bool putLocalPlayerInVehicleHandle(int32_t vehHandle, int seatId) const;
     bool removeLocalPlayerFromVehicle(float x, float y, float z) const;
     int32_t createScriptPickup(int modelId, int type, float x, float y, float z) const;
