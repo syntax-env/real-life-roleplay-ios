@@ -2042,7 +2042,10 @@ static void RLSetOpenALMasterGain(float gain) {
         cell.selectedBackgroundView = selectedBg;
         cell.textLabel.numberOfLines = 1;
     }
-    NSString *raw = self.dialogListRows[(NSUInteger)indexPath.row];
+    NSString *raw = @"";
+    if (indexPath.row >= 0 && (NSUInteger)indexPath.row < self.dialogListRows.count) {
+        raw = self.dialogListRows[(NSUInteger)indexPath.row] ?: @"";
+    }
     NSString *display = [raw stringByReplacingOccurrencesOfString:@"\t" withString:@"   |   "];
     cell.textLabel.attributedText = RLAttributedSampText(
         display,
@@ -2055,6 +2058,7 @@ static void RLSetOpenALMasterGain(float gain) {
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     if (tableView == self.scoreboardTableView) return;
+    if (indexPath.row < 0 || (NSUInteger)indexPath.row >= self.dialogListRows.count) return;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if (indexPath.row == self.lastTappedRow && (now - self.lastTapTimestamp) < 0.45) {
         self.selectedDialogRow = indexPath.row;
