@@ -4,7 +4,16 @@
   "text_cave_rva": "0x00496890",
   "data_table_rva": "0x00929000",
   "notes": "W^X-safe static trampoline hooks for ESign (non-jailbroken iOS). Functions patched here are NOT checked by GTAIOSMappedEngine::validate() prologue signatures.",
-  "static_patches": [],
+  "static_patches": [
+    {
+      "name": "HideHudClockFormat",
+      "rva": "0x0047A4EA",
+      "kind": "bytes",
+      "expected_bytes": ["0x25", "0x30", "0x32", "0x64", "0x3A", "0x25", "0x30", "0x32", "0x64", "0x00"],
+      "replacement_bytes": ["0x00", "0x00", "0x00", "0x00", "0x00", "0x00", "0x00", "0x00", "0x00", "0x00"],
+      "enabled": true
+    }
+  ],
   "hooks": [
     {
       "name": "CEntity::RenderPostSync",

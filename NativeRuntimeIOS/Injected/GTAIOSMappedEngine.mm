@@ -581,25 +581,35 @@ bool GTAIOSMappedEngine::destroyRemoteCivilianPed(void* ped) const {
 void* GTAIOSMappedEngine::createVehicle(int modelId, const GTAVec3& position, float headingRadians,
                                         int color1, int color2, float health) const {
     const auto st = validate();
-    if (!st.vehicleCoreReady || !isWorldRunning() || modelId < 400 || modelId > 611 || !std::isfinite(headingRadians)) return nullptr;
+    if (!st.vehicleCoreReady || !isWorldRunning() || modelId < 400 || modelId >= 20000 || !std::isfinite(headingRadians)) return nullptr;
     if (!prepareModel(modelId, 8)) return nullptr;
     if (!hasValidColModel(imageBase(), modelId)) return nullptr;
 
-    // 0x00096124 switches on CVehicleModelInfo::m_nVehicleType and instantiates
-    // the exact vehicle subclass (Automobile, Bike, Boat, Heli, Plane, BMX, Quad, Trailer, etc.).
-    using FactoryFn = void* (*)(int, int);
-    void* veh = reinterpret_cast<FactoryFn>(imageBase() + kCreateVehicleByModelRVA)(modelId, 2 /* MISSION_VEHICLE */);
-    if (!veh) return nullptr;
+    // Prefer GTA:SA's native CREATE_CAR (0x00A5) — identical to Android SA-MP vehicle.cpp —
+    // so wheels, suspension, physics, and RenderWare clump/frame are fully initialized.
+    void* veh = nullptr;
+    int32_t vehHandle = 0;
+    runScriptCommand(0x00A5, "ifffv", modelId, (double)position.x, (double)position.y, (double)position.z, &vehHandle);
+    if (vehHandle) {
+        veh = getVehicleByHandle(vehHandle);
+    }
+
+    if (!veh) {
+        // Fallback to direct CVehicle factory (0x00096124) + CWorld::Add + RW frame sync.
+        using FactoryFn = void* (*)(int, int);
+        veh = reinterpret_cast<FactoryFn>(imageBase() + kCreateVehicleByModelRVA)(modelId, 2 /* MISSION_VEHICLE */);
+        if (!veh) return nullptr;
+        setEntityTransform(veh, position, headingRadians, false);
+        using PostFn = void (*)(void*);
+        reinterpret_cast<PostFn>(imageBase() + kPostCreateWorldRVA)(veh);
+    }
 
     if (color1 >= 0) bytes(veh)[kVehicleColor1Offset] = static_cast<uint8_t>(color1 & 0xFF);
     if (color2 >= 0) bytes(veh)[kVehicleColor2Offset] = static_cast<uint8_t>(color2 & 0xFF);
     if (std::isfinite(health) && health > 0.0f) {
         writeFloat(veh, kVehicleHealthOffset, health);
     }
-
-    setEntityTransform(veh, position, headingRadians, false);
-    using PostFn = void (*)(void*);
-    reinterpret_cast<PostFn>(imageBase() + kPostCreateWorldRVA)(veh);
+    setEntityTransform(veh, position, headingRadians, true);
     return veh;
 }
 

@@ -226,6 +226,10 @@ def apply_static_hooks(macho_path: str, config_path: str, output_path: str | Non
         elif kind == "ret":
             struct.pack_into("<I", data, rva, ARM64_RET)
             print(f"static-ret: {name} @ 0x{rva:x}")
+        elif kind == "bytes":
+            repl = bytes(parse_hex(b) for b in patch["replacement_bytes"])
+            data[rva:rva + len(repl)] = repl
+            print(f"static-bytes: {name} @ 0x{rva:x} ({len(repl)}B)")
         else:
             raise ValueError(f"unsupported static patch kind '{kind}'")
 

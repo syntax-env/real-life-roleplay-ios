@@ -2509,9 +2509,16 @@ struct SampIOSSession::Impl {
         float health = 1000.0f;
         if (!bs.Read(vehId) || !bs.Read(modelId) || !bs.Read(x) || !bs.Read(y) || !bs.Read(z) ||
             !bs.Read(angle) || !bs.Read(c1) || !bs.Read(c2) || !bs.Read(health)) return;
-        if (modelId < 400 || modelId > 611) return;
+        if (modelId < 400 || modelId >= 20000) return;
 
         auto& st = remoteVehicles[vehId];
+#if defined(__APPLE__)
+        if (st.vehicle) {
+            void* oldVeh = st.vehicle;
+            st.vehicle = nullptr;
+            runOnMainSync([oldVeh] { GTAIOSMappedEngine::shared().destroyVehicle(oldVeh); });
+        }
+#endif
         st.vehicleId = vehId;
         st.modelId = modelId;
         st.x = x; st.y = y; st.z = z;
@@ -2519,7 +2526,7 @@ struct SampIOSSession::Impl {
         st.color1 = c1;
         st.color2 = c2;
         st.health = health;
-        st.pendingSpawn = (st.vehicle == nullptr);
+        st.pendingSpawn = true;
         st.spawnAttempts = 0;
     }
 
@@ -2578,6 +2585,15 @@ struct SampIOSSession::Impl {
                 engine.setEntityTransform(veh, {x, y, z}, yaw, true);
                 if (hasHp) engine.setVehicleHealth(veh, hp);
             });
+        } else {
+            it->second.pendingSpawn = true;
+        }
+        auto pit = remotePeds.find(playerId);
+        if (pit != remotePeds.end()) {
+            pit->second.x = x;
+            pit->second.y = y;
+            pit->second.z = z;
+            pit->second.headingRadians = yaw;
         }
 #endif
     }
@@ -2804,7 +2820,7 @@ struct SampIOSSession::Impl {
         for (auto& pair : remoteVehicles) {
             auto& st = pair.second;
             if (!st.pendingSpawn || st.vehicle) continue;
-            if (spawnedThisTick >= 2) break;
+            if (spawnedThisTick >= 12) break;
             void* created = nullptr;
             bool worldReady = false;
             const int model = st.modelId;
