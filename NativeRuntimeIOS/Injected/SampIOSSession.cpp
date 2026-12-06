@@ -28,6 +28,8 @@ extern "C" void RLStartOmpCef(const char* host, uint16_t gamePort, int32_t playe
 extern "C" void RLStopOmpCef(void);
 extern "C" void RLShowGameText(const char* text, int durationMs);
 extern "C" void RLNotifyServerCameraActive(void);
+extern "C" void RLPlayAudioStream(const char* url, float x, float y, float z, float radius, bool usePos);
+extern "C" void RLStopAudioStream(void);
 #endif
 
 void gen_auth_key(char buf[260], char* auth_in);
@@ -112,8 +114,21 @@ constexpr int kRpcSetPlayerSpecialAction = 88;
 constexpr int kRpcSpectatePlayer = 126;
 constexpr int kRpcSpectateVehicle = 127;
 constexpr int kRpcConnectionRejected = 130;
+constexpr int kRpcPickedUpPickup = 131;
 constexpr int kRpcSetPlayerAmmo = 145;
+// Full parity RPCs: audio streams, moving/rotating objects, chat bubbles, kill feed, actors
+constexpr int kRpcPlayAudioStream = 41;
+constexpr int kRpcStopAudioStream = 42;
+constexpr int kRpcSetObjectRot = 46;
+constexpr int kRpcDeathMessage = 55;
+constexpr int kRpcSetPlayerChatBubble = 59;
+constexpr int kRpcMoveObject = 99;
+constexpr int kRpcStopObject = 122;
+constexpr int kRpcShowActor = 171;
+constexpr int kRpcHideActor = 172;
 constexpr uint8_t kPktVehicleSync = 200;
+constexpr uint8_t kPktAimSync = 203;
+constexpr uint8_t kPktBulletSync = 206;
 constexpr uint8_t kPktPassengerSync = 211;
 constexpr uint8_t kPktSpectatorSync = 212;
 constexpr uint8_t kPktCef = 220;
@@ -287,11 +302,17 @@ struct SampIOSSession::Impl {
         float y = 0.0f;
         float z = 0.0f;
         float headingRadians = 0.0f;
+        float health = 100.0f;
+        float armour = 0.0f;
         uint8_t weapon = 0;
         void* ped = nullptr;
         bool pendingSpawn = true;
         bool pendingModelChange = false;
         int spawnAttempts = 0;
+        std::string chatBubble;
+        uint32_t chatBubbleColor = 0xFFFFFFFF;
+        float chatBubbleDistance = 30.0f;
+        int64_t chatBubbleExpiryMs = 0;
     };
 
     struct RemoteVehicleState {
@@ -316,7 +337,32 @@ struct SampIOSSession::Impl {
         float y = 0.0f;
         float z = 0.0f;
         float headingRadians = 0.0f;
+        bool moving = false;
+        float targetX = 0.0f;
+        float targetY = 0.0f;
+        float targetZ = 0.0f;
+        float moveSpeed = 0.0f;
         void* object = nullptr;
+        bool pendingSpawn = true;
+        int spawnAttempts = 0;
+    };
+
+    struct ScriptPickupEntry {
+        int32_t handle = 0;
+        float x = 0.0f;
+        float y = 0.0f;
+        float z = 0.0f;
+        int64_t lastPickedMs = 0;
+    };
+
+    struct ServerActorState {
+        uint16_t actorId = 0;
+        int skin = 0;
+        float x = 0.0f;
+        float y = 0.0f;
+        float z = 0.0f;
+        float headingRadians = 0.0f;
+        void* ped = nullptr;
         bool pendingSpawn = true;
         int spawnAttempts = 0;
     };
@@ -386,8 +432,12 @@ struct SampIOSSession::Impl {
     bool textDrawSelectMode = false;
     int32_t activeCheckpointHandle = 0;
     int32_t activeRaceCheckpointHandle = 0;
-    std::unordered_map<int32_t, int32_t> scriptPickups; // sampPickupId -> gtaHandle
+    std::unordered_map<int32_t, ScriptPickupEntry> scriptPickups; // sampPickupId -> entry
+    std::unordered_map<uint16_t, ServerActorState> serverActors;  // actorId -> state
     std::unordered_map<uint16_t, Samp3DTextLabel> text3DLabelsMap; // protected by mutex
+    KillFeedCallback killFeedCallback;
+    std::chrono::steady_clock::time_point lastAimSync{};
+    std::chrono::steady_clock::time_point lastMoveTick{};
     std::unordered_map<uint8_t, int32_t> scriptMapIcons; // iconSlot -> gtaHandle
 
     // Deferred world/camera state in case server RPCs arrive while GTA is still loading (gGameState < 10).
@@ -454,6 +504,16 @@ struct SampIOSSession::Impl {
     int rpcCreatePickup = kRpcCreatePickup;
     int rpcCreate3DTextLabel = kRpcCreate3DTextLabel;
     int rpcDelete3DTextLabel = kRpcDelete3DTextLabel;
+    int rpcPickedUpPickup = kRpcPickedUpPickup;
+    int rpcPlayAudioStream = kRpcPlayAudioStream;
+    int rpcStopAudioStream = kRpcStopAudioStream;
+    int rpcSetObjectRot = kRpcSetObjectRot;
+    int rpcDeathMessage = kRpcDeathMessage;
+    int rpcSetPlayerChatBubble = kRpcSetPlayerChatBubble;
+    int rpcMoveObject = kRpcMoveObject;
+    int rpcStopObject = kRpcStopObject;
+    int rpcShowActor = kRpcShowActor;
+    int rpcHideActor = kRpcHideActor;
     int rpcSetCheckpoint = kRpcSetCheckpoint;
     int rpcTogglePlayerSpectating = kRpcTogglePlayerSpectating;
     int rpcRemovePlayerMapIcon = kRpcRemovePlayerMapIcon;
@@ -634,6 +694,15 @@ struct SampIOSSession::Impl {
     static void onCreatePickup(RPCParameters* p) { if (auto* impl = active()) impl->handleCreatePickup(p); }
     static void onCreate3DTextLabel(RPCParameters* p) { if (auto* impl = active()) impl->handleCreate3DTextLabel(p); }
     static void onDelete3DTextLabel(RPCParameters* p) { if (auto* impl = active()) impl->handleDelete3DTextLabel(p); }
+    static void onPlayAudioStream(RPCParameters* p) { if (auto* impl = active()) impl->handlePlayAudioStream(p); }
+    static void onStopAudioStream(RPCParameters* p) { if (auto* impl = active()) impl->handleStopAudioStream(p); }
+    static void onSetObjectRot(RPCParameters* p) { if (auto* impl = active()) impl->handleSetObjectRot(p); }
+    static void onDeathMessage(RPCParameters* p) { if (auto* impl = active()) impl->handleDeathMessage(p); }
+    static void onSetPlayerChatBubble(RPCParameters* p) { if (auto* impl = active()) impl->handleSetPlayerChatBubble(p); }
+    static void onMoveObject(RPCParameters* p) { if (auto* impl = active()) impl->handleMoveObject(p); }
+    static void onStopObject(RPCParameters* p) { if (auto* impl = active()) impl->handleStopObject(p); }
+    static void onShowActor(RPCParameters* p) { if (auto* impl = active()) impl->handleShowActor(p); }
+    static void onHideActor(RPCParameters* p) { if (auto* impl = active()) impl->handleHideActor(p); }
     static void onSetCheckpoint(RPCParameters* p) { if (auto* impl = active()) impl->handleSetCheckpoint(p); }
     static void onTogglePlayerSpectating(RPCParameters* p) { if (auto* impl = active()) impl->handleTogglePlayerSpectating(p); }
     static void onRemovePlayerMapIcon(RPCParameters* p) { if (auto* impl = active()) impl->handleRemovePlayerMapIcon(p); }
@@ -706,6 +775,15 @@ struct SampIOSSession::Impl {
         client.RegisterAsRemoteProcedureCall(&rpcCreatePickup, &Impl::onCreatePickup);
         client.RegisterAsRemoteProcedureCall(&rpcCreate3DTextLabel, &Impl::onCreate3DTextLabel);
         client.RegisterAsRemoteProcedureCall(&rpcDelete3DTextLabel, &Impl::onDelete3DTextLabel);
+        client.RegisterAsRemoteProcedureCall(&rpcPlayAudioStream, &Impl::onPlayAudioStream);
+        client.RegisterAsRemoteProcedureCall(&rpcStopAudioStream, &Impl::onStopAudioStream);
+        client.RegisterAsRemoteProcedureCall(&rpcSetObjectRot, &Impl::onSetObjectRot);
+        client.RegisterAsRemoteProcedureCall(&rpcDeathMessage, &Impl::onDeathMessage);
+        client.RegisterAsRemoteProcedureCall(&rpcSetPlayerChatBubble, &Impl::onSetPlayerChatBubble);
+        client.RegisterAsRemoteProcedureCall(&rpcMoveObject, &Impl::onMoveObject);
+        client.RegisterAsRemoteProcedureCall(&rpcStopObject, &Impl::onStopObject);
+        client.RegisterAsRemoteProcedureCall(&rpcShowActor, &Impl::onShowActor);
+        client.RegisterAsRemoteProcedureCall(&rpcHideActor, &Impl::onHideActor);
         client.RegisterAsRemoteProcedureCall(&rpcSetCheckpoint, &Impl::onSetCheckpoint);
         client.RegisterAsRemoteProcedureCall(&rpcTogglePlayerSpectating, &Impl::onTogglePlayerSpectating);
         client.RegisterAsRemoteProcedureCall(&rpcRemovePlayerMapIcon, &Impl::onRemovePlayerMapIcon);
@@ -779,6 +857,15 @@ struct SampIOSSession::Impl {
         client.UnregisterAsRemoteProcedureCall(&rpcCreatePickup);
         client.UnregisterAsRemoteProcedureCall(&rpcCreate3DTextLabel);
         client.UnregisterAsRemoteProcedureCall(&rpcDelete3DTextLabel);
+        client.UnregisterAsRemoteProcedureCall(&rpcPlayAudioStream);
+        client.UnregisterAsRemoteProcedureCall(&rpcStopAudioStream);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetObjectRot);
+        client.UnregisterAsRemoteProcedureCall(&rpcDeathMessage);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetPlayerChatBubble);
+        client.UnregisterAsRemoteProcedureCall(&rpcMoveObject);
+        client.UnregisterAsRemoteProcedureCall(&rpcStopObject);
+        client.UnregisterAsRemoteProcedureCall(&rpcShowActor);
+        client.UnregisterAsRemoteProcedureCall(&rpcHideActor);
         client.UnregisterAsRemoteProcedureCall(&rpcSetCheckpoint);
         client.UnregisterAsRemoteProcedureCall(&rpcTogglePlayerSpectating);
         client.UnregisterAsRemoteProcedureCall(&rpcRemovePlayerMapIcon);
@@ -1880,14 +1967,19 @@ struct SampIOSSession::Impl {
 #if defined(__APPLE__)
         int32_t oldHandle = 0;
         auto it = scriptPickups.find(pickupId);
-        if (it != scriptPickups.end()) oldHandle = it->second;
+        if (it != scriptPickups.end()) oldHandle = it->second.handle;
         int32_t newHandle = 0;
         runOnMainSync([&] {
             auto& engine = GTAIOSMappedEngine::shared();
             if (oldHandle) engine.destroyScriptPickup(oldHandle);
             newHandle = engine.createScriptPickup(modelId, type, x, y, z);
         });
-        if (newHandle) scriptPickups[pickupId] = newHandle;
+        ScriptPickupEntry entry{};
+        entry.handle = newHandle;
+        entry.x = x;
+        entry.y = y;
+        entry.z = z;
+        scriptPickups[pickupId] = entry;
 #endif
     }
 
@@ -1900,10 +1992,180 @@ struct SampIOSSession::Impl {
         auto it = scriptPickups.find(pickupId);
         if (it == scriptPickups.end()) return;
 #if defined(__APPLE__)
-        int32_t h = it->second;
-        runOnMainSync([h] { GTAIOSMappedEngine::shared().destroyScriptPickup(h); });
+        int32_t h = it->second.handle;
+        if (h) runOnMainSync([h] { GTAIOSMappedEngine::shared().destroyScriptPickup(h); });
 #endif
         scriptPickups.erase(it);
+    }
+
+    void handlePlayAudioStream(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint8_t urlLen = 0;
+        if (!bs.Read(urlLen) || urlLen == 0) return;
+        std::string url(urlLen, '\0');
+        if (!bs.Read(url.data(), urlLen)) return;
+        float x = 0, y = 0, z = 0, radius = 0;
+        uint8_t usePos = 0;
+        bs.Read(x); bs.Read(y); bs.Read(z); bs.Read(radius); bs.Read(usePos);
+#if defined(__APPLE__)
+        RLPlayAudioStream(url.c_str(), x, y, z, radius, usePos != 0);
+#endif
+    }
+
+    void handleStopAudioStream(RPCParameters* params) {
+        (void)params;
+#if defined(__APPLE__)
+        RLStopAudioStream();
+#endif
+    }
+
+    void handleSetObjectRot(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t objectId = 0;
+        float rx = 0, ry = 0, rz = 0;
+        if (!bs.Read(objectId) || !bs.Read(rx) || !bs.Read(ry) || !bs.Read(rz)) return;
+        auto it = worldObjects.find(objectId);
+        if (it == worldObjects.end()) return;
+        it->second.headingRadians = degreesToRadians(rz);
+#if defined(__APPLE__)
+        if (it->second.object) {
+            void* obj = it->second.object;
+            const GTAVec3 pos{it->second.x, it->second.y, it->second.z};
+            const float heading = it->second.headingRadians;
+            runOnMainSync([obj, pos, heading] {
+                GTAIOSMappedEngine::shared().setEntityTransform(obj, pos, heading, false);
+            });
+        }
+#endif
+    }
+
+    void handleMoveObject(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t objectId = 0;
+        float fromX = 0, fromY = 0, fromZ = 0, toX = 0, toY = 0, toZ = 0, speed = 0;
+        if (!bs.Read(objectId) || !bs.Read(fromX) || !bs.Read(fromY) || !bs.Read(fromZ) ||
+            !bs.Read(toX) || !bs.Read(toY) || !bs.Read(toZ) || !bs.Read(speed)) return;
+        auto it = worldObjects.find(objectId);
+        if (it == worldObjects.end()) return;
+        it->second.x = fromX;
+        it->second.y = fromY;
+        it->second.z = fromZ;
+        it->second.targetX = toX;
+        it->second.targetY = toY;
+        it->second.targetZ = toZ;
+        it->second.moveSpeed = std::max(0.05f, speed);
+        it->second.moving = true;
+    }
+
+    void handleStopObject(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t objectId = 0;
+        if (!bs.Read(objectId)) return;
+        auto it = worldObjects.find(objectId);
+        if (it != worldObjects.end()) it->second.moving = false;
+    }
+
+    void handleDeathMessage(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t killerId = kInvalidPlayerId, victimId = kInvalidPlayerId;
+        uint8_t reason = 0;
+        if (!bs.Read(killerId) || !bs.Read(victimId) || !bs.Read(reason)) return;
+        SampKillFeedEntry entry{};
+        entry.killerId = killerId;
+        entry.victimId = victimId;
+        entry.reason = reason;
+        KillFeedCallback cb;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (killerId != kInvalidPlayerId) {
+                auto kit = playerDirectory.find(killerId);
+                entry.killerName = (kit != playerDirectory.end()) ? kit->second.name : ("Player " + std::to_string(killerId));
+            }
+            if (victimId != kInvalidPlayerId) {
+                auto vit = playerDirectory.find(victimId);
+                entry.victimName = (vit != playerDirectory.end()) ? vit->second.name : ("Player " + std::to_string(victimId));
+            }
+            cb = killFeedCallback;
+        }
+        if (cb) cb(entry);
+    }
+
+    void handleSetPlayerChatBubble(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t playerId = 0;
+        uint32_t color = 0xFFFFFFFF;
+        float drawDist = 30.0f;
+        uint32_t durationMs = 5000;
+        uint8_t textLen = 0;
+        if (!bs.Read(playerId) || !bs.Read(color) || !bs.Read(drawDist) ||
+            !bs.Read(durationMs) || !bs.Read(textLen)) return;
+        std::string text(textLen, '\0');
+        if (textLen > 0 && !bs.Read(text.data(), textLen)) return;
+        const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        auto it = remotePeds.find(playerId);
+        if (it != remotePeds.end()) {
+            it->second.chatBubble = std::move(text);
+            it->second.chatBubbleColor = color;
+            it->second.chatBubbleDistance = drawDist;
+            it->second.chatBubbleExpiryMs = nowMs + static_cast<int64_t>(std::min<uint32_t>(durationMs, 60000u));
+        }
+    }
+
+    void handleShowActor(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t actorId = 0;
+        int32_t skin = 0;
+        float x = 0, y = 0, z = 0, angle = 0, health = 100.0f;
+        if (bs.GetNumberOfUnreadBits() >= 31 * 8) {
+            uint32_t customSkin = 0;
+            if (!bs.Read(actorId) || !bs.Read(skin) || !bs.Read(customSkin) ||
+                !bs.Read(x) || !bs.Read(y) || !bs.Read(z) || !bs.Read(angle)) return;
+        } else {
+            if (!bs.Read(actorId) || !bs.Read(skin) ||
+                !bs.Read(x) || !bs.Read(y) || !bs.Read(z) || !bs.Read(angle)) return;
+        }
+        bs.Read(health);
+        auto& st = serverActors[actorId];
+        st.actorId = actorId;
+        st.skin = (skin >= 0 && skin < 20000) ? skin : 0;
+        st.x = x; st.y = y; st.z = z;
+        st.headingRadians = degreesToRadians(angle);
+        if (!st.ped) {
+            st.pendingSpawn = true;
+            st.spawnAttempts = 0;
+        }
+    }
+
+    void handleHideActor(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t actorId = 0;
+        if (!bs.Read(actorId)) return;
+        auto it = serverActors.find(actorId);
+        if (it == serverActors.end()) return;
+#if defined(__APPLE__)
+        if (it->second.ped) {
+            void* ped = it->second.ped;
+            runOnMainSync([ped] { GTAIOSMappedEngine::shared().destroyRemoteCivilianPed(ped); });
+        }
+#endif
+        serverActors.erase(it);
     }
 
     void handleCreate3DTextLabel(RPCParameters* params) {
@@ -2135,16 +2397,18 @@ struct SampIOSSession::Impl {
 #if defined(__APPLE__)
         std::vector<void*> peds;
         for (auto& entry : remotePeds) if (entry.second.ped) peds.push_back(entry.second.ped);
+        for (auto& entry : serverActors) if (entry.second.ped) peds.push_back(entry.second.ped);
         std::vector<void*> vehs;
         for (auto& entry : remoteVehicles) if (entry.second.vehicle) vehs.push_back(entry.second.vehicle);
         std::vector<void*> objs;
         for (auto& entry : worldObjects) if (entry.second.object) objs.push_back(entry.second.object);
         std::vector<int32_t> pickups;
-        for (auto& entry : scriptPickups) if (entry.second) pickups.push_back(entry.second);
+        for (auto& entry : scriptPickups) if (entry.second.handle) pickups.push_back(entry.second.handle);
         std::vector<int32_t> icons;
         for (auto& entry : scriptMapIcons) if (entry.second) icons.push_back(entry.second);
         const int32_t cp = activeCheckpointHandle;
         const int32_t rcp = activeRaceCheckpointHandle;
+        RLStopAudioStream();
         if (!peds.empty() || !vehs.empty() || !objs.empty() || !pickups.empty() || !icons.empty() || cp || rcp) {
             runOnMainSync([&] {
                 auto& engine = GTAIOSMappedEngine::shared();
@@ -2161,6 +2425,7 @@ struct SampIOSSession::Impl {
         activeCheckpointHandle = 0;
         activeRaceCheckpointHandle = 0;
         scriptPickups.clear();
+        serverActors.clear();
         {
             std::lock_guard<std::mutex> lock(mutex);
             text3DLabelsMap.clear();
@@ -2587,6 +2852,29 @@ struct SampIOSSession::Impl {
                 state.pendingSpawn = false;
             }
         }
+        for (auto& pair : serverActors) {
+            auto& st = pair.second;
+            if (!st.pendingSpawn || st.ped) continue;
+            void* created = nullptr;
+            bool worldReady = false;
+            const int model = st.skin;
+            const GTAVec3 pos{st.x, st.y, st.z};
+            const float heading = st.headingRadians;
+            runOnMainSync([&] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                worldReady = engine.isWorldRunning();
+                if (worldReady) {
+                    created = engine.createRemoteCivilianPed(model, 4, pos, heading);
+                    if (!created && model != 0) created = engine.createRemoteCivilianPed(0, 4, pos, heading);
+                }
+            });
+            if (created) {
+                st.ped = created;
+                st.pendingSpawn = false;
+            } else if (worldReady && ++st.spawnAttempts >= 3) {
+                st.pendingSpawn = false;
+            }
+        }
         if (changed) updateGameplayStatus("On-foot bridge active: remote players spawned.");
 #endif
     }
@@ -2892,6 +3180,90 @@ struct SampIOSSession::Impl {
             liveTelemetry.serverName = serverHostName;
         }
         lastLocalSync = now;
+
+        // 1. Check pickup proximity (< 1.8m) -> notify server via RPC_PickedUpPickup (131)
+        if (spawned && !localSpectating && !scriptPickups.empty()) {
+            const int64_t nowMsVal = std::chrono::duration_cast<std::chrono::milliseconds>(
+                now.time_since_epoch()).count();
+            for (auto& kv : scriptPickups) {
+                auto& pk = kv.second;
+                if (nowMsVal - pk.lastPickedMs < 1500) continue;
+                const float dx = pos.x - pk.x, dy = pos.y - pk.y, dz = pos.z - pk.z;
+                if (dx * dx + dy * dy + dz * dz <= 3.24f) {
+                    pk.lastPickedMs = nowMsVal;
+                    RakNet::BitStream pbs;
+                    int32_t pid = kv.first;
+                    pbs.Write(pid);
+                    client.RPC(&rpcPickedUpPickup, &pbs, HIGH_PRIORITY, RELIABLE_ORDERED, 0,
+                               false, UNASSIGNED_NETWORK_ID, nullptr);
+                }
+            }
+        }
+
+        // 2. Interpolate moving world objects (MoveObject RPC 99)
+        if (lastMoveTick.time_since_epoch().count() > 0) {
+            const float dt = std::min(0.25f, std::chrono::duration<float>(now - lastMoveTick).count());
+            for (auto& kv : worldObjects) {
+                auto& obj = kv.second;
+                if (!obj.moving || !obj.object) continue;
+                const float dx = obj.targetX - obj.x;
+                const float dy = obj.targetY - obj.y;
+                const float dz = obj.targetZ - obj.z;
+                const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+                const float step = obj.moveSpeed * dt;
+                if (dist <= step || dist < 1e-3f) {
+                    obj.x = obj.targetX; obj.y = obj.targetY; obj.z = obj.targetZ;
+                    obj.moving = false;
+                } else {
+                    const float inv = step / dist;
+                    obj.x += dx * inv; obj.y += dy * inv; obj.z += dz * inv;
+                }
+                void* ptr = obj.object;
+                const GTAVec3 np{obj.x, obj.y, obj.z};
+                const float nh = obj.headingRadians;
+                runOnMainSync([ptr, np, nh] {
+                    GTAIOSMappedEngine::shared().setEntityTransform(ptr, np, nh, false);
+                });
+            }
+        }
+        lastMoveTick = now;
+
+        // 3. Send periodic ID_AIM_SYNC (203) every 400ms from active 3D camera
+        if (spawned && !localSpectating && now - lastAimSync >= std::chrono::milliseconds(400)) {
+            GTAVec3 camPos{}, camLook{};
+            bool gotCam = false;
+            runOnMainSync([&] {
+                gotCam = GTAIOSMappedEngine::shared().getActiveCamera(camPos, camLook);
+            });
+            if (gotCam) {
+                float fx = camLook.x - camPos.x, fy = camLook.y - camPos.y, fz = camLook.z - camPos.z;
+                const float flen = std::sqrt(fx * fx + fy * fy + fz * fz);
+                if (flen > 1e-4f) {
+                    fx /= flen; fy /= flen; fz /= flen;
+                    #pragma pack(push, 1)
+                    struct AimSyncRaw {
+                        uint8_t camMode;
+                        float f1x, f1y, f1z;
+                        float posX, posY, posZ;
+                        float aimZ;
+                        uint8_t camExtZoomWeaponState;
+                        uint8_t aspectRatio;
+                    } aim{};
+                    #pragma pack(pop)
+                    aim.camMode = 4; // MODE_FOLLOWPED
+                    aim.f1x = fx; aim.f1y = fy; aim.f1z = fz;
+                    aim.posX = camPos.x; aim.posY = camPos.y; aim.posZ = camPos.z;
+                    aim.aimZ = 0.0f;
+                    aim.camExtZoomWeaponState = 0x3F;
+                    aim.aspectRatio = 0x55;
+                    RakNet::BitStream abs;
+                    abs.Write(static_cast<uint8_t>(kPktAimSync));
+                    abs.Write(reinterpret_cast<const char*>(&aim), sizeof(aim));
+                    client.Send(&abs, HIGH_PRIORITY, UNRELIABLE_SEQUENCED, 1);
+                }
+            }
+            lastAimSync = now;
+        }
 #else
         (void)client; (void)now;
 #endif
@@ -3195,6 +3567,11 @@ void SampIOSSession::setTextDrawCallback(TextDrawCallback callback) {
     impl_->textDrawCallback = std::move(callback);
 }
 
+void SampIOSSession::setKillFeedCallback(KillFeedCallback callback) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->killFeedCallback = std::move(callback);
+}
+
 bool SampIOSSession::start(const std::string& host, unsigned short port, const std::string& nickname,
                            const std::string& password, StatusCallback callback) {
     if (impl_->isRunning) return false;
@@ -3235,7 +3612,57 @@ std::vector<Samp3DTextLabel> SampIOSSession::text3DLabels() const {
     std::vector<Samp3DTextLabel> out;
     out.reserve(impl_->text3DLabelsMap.size());
     for (const auto& kv : impl_->text3DLabelsMap) {
-        out.push_back(kv.second);
+        Samp3DTextLabel lbl = kv.second;
+        // Resolve live position for labels attached to a moving player or vehicle
+        if (lbl.attachedPlayerId != kInvalidPlayerId) {
+            auto pit = impl_->remotePeds.find(lbl.attachedPlayerId);
+            if (pit != impl_->remotePeds.end()) {
+                lbl.x = pit->second.x + lbl.x;
+                lbl.y = pit->second.y + lbl.y;
+                lbl.z = pit->second.z + lbl.z;
+            }
+        } else if (lbl.attachedVehicleId != kInvalidPlayerId) {
+            auto vit = impl_->remoteVehicles.find(lbl.attachedVehicleId);
+            if (vit != impl_->remoteVehicles.end()) {
+                lbl.x = vit->second.x + lbl.x;
+                lbl.y = vit->second.y + lbl.y;
+                lbl.z = vit->second.z + lbl.z;
+            }
+        }
+        out.push_back(std::move(lbl));
+    }
+    return out;
+}
+
+std::vector<SampRemoteNameTag> SampIOSSession::remoteNameTags() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    std::vector<SampRemoteNameTag> out;
+    out.reserve(impl_->remotePeds.size());
+    const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    for (const auto& kv : impl_->remotePeds) {
+        const auto& st = kv.second;
+        if (!st.ped) continue;
+        SampRemoteNameTag tag{};
+        tag.playerId = st.playerId;
+        tag.x = st.x;
+        tag.y = st.y;
+        tag.z = st.z;
+        tag.health = st.health;
+        tag.armour = st.armour;
+        auto dit = impl_->playerDirectory.find(st.playerId);
+        if (dit != impl_->playerDirectory.end()) {
+            tag.name = dit->second.name;
+            tag.color = dit->second.color;
+        } else {
+            tag.name = "Player " + std::to_string(st.playerId);
+        }
+        if (!st.chatBubble.empty() && nowMs < st.chatBubbleExpiryMs) {
+            tag.chatBubble = st.chatBubble;
+            tag.chatBubbleColor = st.chatBubbleColor;
+            tag.chatBubbleDistance = st.chatBubbleDistance;
+        }
+        out.push_back(std::move(tag));
     }
     return out;
 }

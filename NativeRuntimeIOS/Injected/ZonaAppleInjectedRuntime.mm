@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
+#import <AVFoundation/AVFoundation.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <mach-o/dyld.h>
@@ -254,10 +255,15 @@ static BOOL RLIsBikeModel(int modelId) {
 @property(nonatomic, assign) NSInteger lastTappedRow;
 @property(nonatomic, assign) NSTimeInterval lastTapTimestamp;
 
-// SA-MP 3D Text Labels + TextDraw Overlay + ESC cancel button
+// SA-MP 3D Text Labels, Name Tags, Chat Bubbles, Kill Feed & Speaker List
 @property(nonatomic, strong) RLPassthroughView *label3DLayer;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, UILabel *> *label3DViews;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, UIView *> *nameTagViews;
 @property(nonatomic, strong) NSTimer *label3DTimer;
+@property(nonatomic, strong) UILabel *killFeedLabel;
+@property(nonatomic, strong) NSMutableArray<NSString *> *killFeedLines;
+@property(nonatomic, strong) UILabel *speakerListLabel;
+@property(nonatomic, strong) AVPlayer *audioStreamPlayer;
 @property(nonatomic, strong) RLPassthroughView *textDrawLayer;
 @property(nonatomic, strong) UIButton *textDrawCancelButton;
 
@@ -390,6 +396,21 @@ static BOOL RLIsBikeModel(int modelId) {
                     [weakSelf appendChatText:ns rgba:0x66EE88FFu];
                 });
             });
+        _session->setKillFeedCallback([weakSelf](const zonaapple::SampKillFeedEntry& e) {
+            NSString *k = [NSString stringWithUTF8String:e.killerName.c_str()] ?: @"";
+            NSString *v = [NSString stringWithUTF8String:e.victimName.c_str()] ?: @"";
+            NSString *line = k.length ? [NSString stringWithFormat:@"%@ ▸ [%u] ▸ %@", k, e.reason, v]
+                                      : [NSString stringWithFormat:@"☠ %@ [%u]", v, e.reason];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                ZonaAppleRuntimeUI *strongSelf = weakSelf;
+                if (!strongSelf || !strongSelf.killFeedLabel) return;
+                if (!strongSelf.killFeedLines) strongSelf.killFeedLines = [NSMutableArray new];
+                [strongSelf.killFeedLines addObject:line];
+                while (strongSelf.killFeedLines.count > 5) [strongSelf.killFeedLines removeObjectAtIndex:0];
+                strongSelf.killFeedLabel.text = [strongSelf.killFeedLines componentsJoinedByString:@"\n"];
+                strongSelf.killFeedLabel.hidden = NO;
+            });
+        });
 
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardWillChange:) name:UIKeyboardWillShowNotification object:nil];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardWillHide:) name:UIKeyboardWillHideNotification object:nil];
@@ -545,7 +566,36 @@ static BOOL RLIsBikeModel(int modelId) {
     self.label3DLayer.userInteractionEnabled = NO;
     self.label3DLayer.layer.zPosition = 9975;
     self.label3DViews = [NSMutableDictionary new];
+    self.nameTagViews = [NSMutableDictionary new];
+    self.killFeedLines = [NSMutableArray new];
     [window addSubview:self.label3DLayer];
+
+    self.killFeedLabel = [UILabel new];
+    self.killFeedLabel.numberOfLines = 5;
+    self.killFeedLabel.textAlignment = NSTextAlignmentRight;
+    self.killFeedLabel.font = [UIFont boldSystemFontOfSize:11.0];
+    self.killFeedLabel.textColor = [UIColor colorWithWhite:0.96 alpha:0.95];
+    self.killFeedLabel.backgroundColor = [UIColor colorWithRed:0.04 green:0.06 blue:0.10 alpha:0.55];
+    self.killFeedLabel.layer.cornerRadius = 6;
+    self.killFeedLabel.clipsToBounds = YES;
+    self.killFeedLabel.hidden = YES;
+    self.killFeedLabel.userInteractionEnabled = NO;
+    self.killFeedLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.killFeedLabel.layer.zPosition = 9993;
+    [window addSubview:self.killFeedLabel];
+
+    self.speakerListLabel = [UILabel new];
+    self.speakerListLabel.numberOfLines = 4;
+    self.speakerListLabel.font = [UIFont boldSystemFontOfSize:11.0];
+    self.speakerListLabel.textColor = [UIColor colorWithRed:0.30 green:0.95 blue:0.58 alpha:1.0];
+    self.speakerListLabel.backgroundColor = [UIColor colorWithRed:0.04 green:0.08 blue:0.14 alpha:0.72];
+    self.speakerListLabel.layer.cornerRadius = 6;
+    self.speakerListLabel.clipsToBounds = YES;
+    self.speakerListLabel.hidden = YES;
+    self.speakerListLabel.userInteractionEnabled = NO;
+    self.speakerListLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.speakerListLabel.layer.zPosition = 9994;
+    [window addSubview:self.speakerListLabel];
 
     // --- 0. Clickable SA-MP TextDraw Layer ---
     self.textDrawLayer = [[RLPassthroughView alloc] initWithFrame:window.bounds];
@@ -896,6 +946,12 @@ static BOOL RLIsBikeModel(int modelId) {
         [self.topRightCapsule.topAnchor constraintEqualToAnchor:safe.topAnchor constant:10],
         [self.topRightCapsule.widthAnchor constraintEqualToConstant:184],
         [self.topRightCapsule.heightAnchor constraintEqualToConstant:34],
+        [self.killFeedLabel.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
+        [self.killFeedLabel.topAnchor constraintEqualToAnchor:self.topRightCapsule.bottomAnchor constant:8],
+        [self.killFeedLabel.widthAnchor constraintLessThanOrEqualToConstant:240],
+        [self.speakerListLabel.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
+        [self.speakerListLabel.topAnchor constraintEqualToAnchor:self.fpsLabel.bottomAnchor constant:8],
+        [self.speakerListLabel.widthAnchor constraintLessThanOrEqualToConstant:200],
         [capsuleStack.leadingAnchor constraintEqualToAnchor:self.topRightCapsule.leadingAnchor constant:6],
         [capsuleStack.trailingAnchor constraintEqualToAnchor:self.topRightCapsule.trailingAnchor constant:-6],
         [capsuleStack.topAnchor constraintEqualToAnchor:self.topRightCapsule.topAnchor],
@@ -1148,6 +1204,29 @@ static void RLSetOpenALMasterGain(float gain) {
             sTrafficSuppressTick = 0;
             zonaapple::GTAIOSMappedEngine::shared().suppressSinglePlayerTraffic();
         }
+        zonaapple::GTAVec3 lpPos{};
+        if (zonaapple::GTAIOSMappedEngine::shared().findPlayerCoors(-1, lpPos)) {
+            zonaapple::SampVoiceIOS::shared().updateListenerPosition(lpPos.x, lpPos.y, lpPos.z);
+        }
+        const auto speakers = zonaapple::SampVoiceIOS::shared().activeSpeakers();
+        if (speakers.empty()) {
+            strongSelf.speakerListLabel.hidden = YES;
+        } else {
+            NSMutableArray<NSString *> *names = [NSMutableArray arrayWithCapacity:speakers.size()];
+            const auto players = strongSelf->_session->scoreboardPlayers();
+            for (uint16_t sid : speakers) {
+                NSString *nm = [NSString stringWithFormat:@"🎙 Player %u", sid];
+                for (const auto& p : players) {
+                    if (p.playerId == sid && !p.name.empty()) {
+                        nm = [NSString stringWithFormat:@"🎙 %s (%u)", p.name.c_str(), sid];
+                        break;
+                    }
+                }
+                [names addObject:nm];
+            }
+            strongSelf.speakerListLabel.text = [NSString stringWithFormat:@" %@ ", [names componentsJoinedByString:@"\n "]];
+            strongSelf.speakerListLabel.hidden = NO;
+        }
         if (tel.inVehicle && tel.spawned) {
             strongSelf.speedoCard.hidden = NO;
             int kmh = (int)std::lround(std::max(0.0f, tel.speedKmh));
@@ -1180,10 +1259,15 @@ static void RLSetOpenALMasterGain(float gain) {
         return;
     }
     const auto labels = _session->text3DLabels();
-    if (labels.empty()) {
+    const auto nameTags = _session->remoteNameTags();
+    if (labels.empty() && nameTags.empty()) {
         if (self.label3DViews.count > 0) {
             for (UILabel *lbl in self.label3DViews.allValues) [lbl removeFromSuperview];
             [self.label3DViews removeAllObjects];
+        }
+        if (self.nameTagViews.count > 0) {
+            for (UIView *v in self.nameTagViews.allValues) [v removeFromSuperview];
+            [self.nameTagViews removeAllObjects];
         }
         return;
     }
@@ -1268,6 +1352,98 @@ static void RLSetOpenALMasterGain(float gain) {
         if (![visibleIds containsObject:k]) {
             [self.label3DViews[k] removeFromSuperview];
             [self.label3DViews removeObjectForKey:k];
+        }
+    }
+
+    // Remote Player Name Tags + HP/Armour Bars + Overhead Chat Bubbles
+    NSMutableSet<NSNumber *> *visibleTags = [NSMutableSet setWithCapacity:nameTags.size()];
+    for (const auto& tag : nameTags) {
+        const float dx = tag.x - camPos.x;
+        const float dy = tag.y - camPos.y;
+        const float dz = (tag.z + 1.15f) - camPos.z;
+        const float distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq > 70.0f * 70.0f || distSq < 0.04f) continue;
+
+        const float depth = dx * fx + dy * fy + dz * fz;
+        if (depth <= 0.15f) continue;
+
+        const float px = dx * rx + dy * ry + dz * rz;
+        const float py = dx * ux + dy * uy + dz * uz;
+        const CGFloat sx = (0.5 + 0.5 * (px / (depth * tanHalfH))) * bounds.width;
+        const CGFloat sy = (0.5 - 0.5 * (py / (depth * tanHalfV))) * bounds.height;
+        if (sx < -120.0 || sx > bounds.width + 120.0 || sy < -80.0 || sy > bounds.height + 80.0) continue;
+
+        NSNumber *key = @(tag.playerId);
+        [visibleTags addObject:key];
+        UIView *container = self.nameTagViews[key];
+        if (!container) {
+            container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 150, 44)];
+            container.userInteractionEnabled = NO;
+            container.backgroundColor = UIColor.clearColor;
+
+            UILabel *bubble = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 150, 16)];
+            bubble.tag = 1;
+            bubble.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightMedium];
+            bubble.textAlignment = NSTextAlignmentCenter;
+            bubble.numberOfLines = 1;
+            bubble.layer.shadowColor = UIColor.blackColor.CGColor;
+            bubble.layer.shadowOffset = CGSizeMake(0.8, 0.8);
+            bubble.layer.shadowOpacity = 0.95;
+            bubble.layer.shadowRadius = 1.0;
+            [container addSubview:bubble];
+
+            UILabel *nameLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 16, 150, 15)];
+            nameLbl.tag = 2;
+            nameLbl.font = [UIFont boldSystemFontOfSize:11.5];
+            nameLbl.textAlignment = NSTextAlignmentCenter;
+            nameLbl.layer.shadowColor = UIColor.blackColor.CGColor;
+            nameLbl.layer.shadowOffset = CGSizeMake(0.8, 0.8);
+            nameLbl.layer.shadowOpacity = 0.95;
+            nameLbl.layer.shadowRadius = 1.0;
+            [container addSubview:nameLbl];
+
+            UIProgressView *hpBar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+            hpBar.tag = 3;
+            hpBar.frame = CGRectMake(45, 33, 60, 4);
+            hpBar.progressTintColor = [UIColor colorWithRed:0.90 green:0.20 blue:0.20 alpha:0.95];
+            hpBar.trackTintColor = [UIColor colorWithWhite:0.0 alpha:0.65];
+            [container addSubview:hpBar];
+
+            UIProgressView *arBar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+            arBar.tag = 4;
+            arBar.frame = CGRectMake(45, 39, 60, 3);
+            arBar.progressTintColor = [UIColor colorWithWhite:0.92 alpha:0.95];
+            arBar.trackTintColor = [UIColor colorWithWhite:0.0 alpha:0.55];
+            [container addSubview:arBar];
+
+            [self.label3DLayer addSubview:container];
+            self.nameTagViews[key] = container;
+        }
+        UILabel *bubble = (UILabel *)[container viewWithTag:1];
+        UILabel *nameLbl = (UILabel *)[container viewWithTag:2];
+        UIProgressView *hpBar = (UIProgressView *)[container viewWithTag:3];
+        UIProgressView *arBar = (UIProgressView *)[container viewWithTag:4];
+
+        if (!tag.chatBubble.empty() && distSq <= tag.chatBubbleDistance * tag.chatBubbleDistance) {
+            bubble.text = [NSString stringWithUTF8String:tag.chatBubble.c_str()] ?: @"";
+            bubble.textColor = RLColorFromRGBA(tag.chatBubbleColor);
+            bubble.hidden = NO;
+        } else {
+            bubble.hidden = YES;
+        }
+        nameLbl.text = [NSString stringWithFormat:@"%s (%u)", tag.name.c_str(), tag.playerId];
+        nameLbl.textColor = RLColorFromRGBA(tag.color);
+        hpBar.progress = std::max(0.0f, std::min(1.0f, tag.health / 100.0f));
+        arBar.hidden = (tag.armour <= 0.5f);
+        arBar.progress = std::max(0.0f, std::min(1.0f, tag.armour / 100.0f));
+        container.center = CGPointMake(sx, sy);
+    }
+
+    NSArray<NSNumber *> *existingTags = self.nameTagViews.allKeys.copy;
+    for (NSNumber *k in existingTags) {
+        if (![visibleTags containsObject:k]) {
+            [self.nameTagViews[k] removeFromSuperview];
+            [self.nameTagViews removeObjectForKey:k];
         }
     }
 }
@@ -2022,6 +2198,35 @@ extern "C" void RLNotifyServerCameraActive(void) {
     @autoreleasepool {
         [[ZonaAppleRuntimeUI shared] markServerCameraActive];
     }
+}
+
+extern "C" void RLPlayAudioStream(const char *url, float x, float y, float z, float radius, bool usePos) {
+    (void)x; (void)y; (void)z; (void)radius; (void)usePos;
+    if (!url || !*url) return;
+    NSString *nsUrl = [NSString stringWithUTF8String:url];
+    if (!nsUrl.length) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        ZonaAppleRuntimeUI *ui = [ZonaAppleRuntimeUI shared];
+        if (ui.audioStreamPlayer) {
+            [ui.audioStreamPlayer pause];
+            ui.audioStreamPlayer = nil;
+        }
+        NSURL *u = [NSURL URLWithString:nsUrl];
+        if (!u) return;
+        ui.audioStreamPlayer = [AVPlayer playerWithURL:u];
+        ui.audioStreamPlayer.volume = 0.75f;
+        [ui.audioStreamPlayer play];
+    });
+}
+
+extern "C" void RLStopAudioStream(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        ZonaAppleRuntimeUI *ui = [ZonaAppleRuntimeUI shared];
+        if (ui.audioStreamPlayer) {
+            [ui.audioStreamPlayer pause];
+            ui.audioStreamPlayer = nil;
+        }
+    });
 }
 
 static void RLRockstarSetup(id self, SEL _cmd, id a, id b) {

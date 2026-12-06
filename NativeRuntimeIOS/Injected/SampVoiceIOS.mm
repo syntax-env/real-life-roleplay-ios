@@ -118,6 +118,13 @@ struct SpeakerDecoder {
     bool initialized = false;
 };
 
+struct VoiceStreamInfo {
+    bool isLocal = false;
+    float distance = 30.0f;
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    bool hasPosition = false;
+};
+
 } // namespace
 
 struct SampVoiceIOS::Impl {
@@ -146,6 +153,9 @@ struct SampVoiceIOS::Impl {
     OpusEncoder* encoder = nullptr;
 #endif
     std::unordered_map<uint32_t, SpeakerDecoder> decoders;
+    std::unordered_map<uint32_t, VoiceStreamInfo> streams;
+    std::unordered_map<uint16_t, int64_t> activeSpeakerLastMs;
+    float listenerX = 0.0f, listenerY = 0.0f, listenerZ = 0.0f;
 
     // Audio playback & mic capture (AVAudioEngine)
     AVAudioEngine* playEngine = nil;
@@ -208,8 +218,8 @@ struct SampVoiceIOS::Impl {
         });
     }
 
-    void scheduleDecodedPcm(const int16_t* samples, int count) {
-        if (!samples || count <= 0) return;
+    void scheduleDecodedPcm(const int16_t* samples, int count, float gain = 1.0f) {
+        if (!samples || count <= 0 || gain <= 0.005f) return;
         ensurePlaybackEngine();
         AVAudioPlayerNode* node = nil;
         AVAudioFormat* fmt = nil;
@@ -225,9 +235,9 @@ struct SampVoiceIOS::Impl {
         buf.frameLength = (AVAudioFrameCount)count;
         float* dst = buf.floatChannelData[0];
         if (!dst) return;
-        constexpr float kScale = 1.0f / 32768.0f;
+        const float scale = (1.0f / 32768.0f) * std::max(0.0f, std::min(1.0f, gain));
         for (int i = 0; i < count; ++i) {
-            dst[i] = static_cast<float>(samples[i]) * kScale;
+            dst[i] = static_cast<float>(samples[i]) * scale;
         }
         [node scheduleBuffer:buf completionHandler:nil];
         if (!node.isPlaying) {
@@ -386,8 +396,19 @@ struct SampVoiceIOS::Impl {
         const uint32_t channelKey = (static_cast<uint32_t>(hdr.sender) << 16) ^ hdr.stream;
         int16_t pcmOut[kFrameSamples];
         int decoded = 0;
+        float gain = 1.0f;
         {
             std::lock_guard<std::mutex> lock(mutex);
+            activeSpeakerLastMs[hdr.sender] = nowMs();
+            auto sit = streams.find(hdr.stream);
+            if (sit != streams.end() && sit->second.isLocal && sit->second.hasPosition) {
+                const float dx = sit->second.x - listenerX;
+                const float dy = sit->second.y - listenerY;
+                const float dz = sit->second.z - listenerZ;
+                const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+                const float maxD = std::max(1.0f, sit->second.distance);
+                gain = std::max(0.0f, std::min(1.0f, 1.0f - (dist / maxD)));
+            }
             auto& spk = decoders[channelKey];
             if (!spk.decoder) {
                 int err = 0;
@@ -406,7 +427,7 @@ struct SampVoiceIOS::Impl {
             spk.expectedPackId = hdr.packid + 1;
         }
         if (decoded > 0) {
-            scheduleDecodedPcm(pcmOut, decoded);
+            scheduleDecodedPcm(pcmOut, decoded, gain);
         }
 #else
         (void)hdr; (void)opusData; (void)opusLen;
@@ -469,6 +490,8 @@ struct SampVoiceIOS::Impl {
         }
 #endif
         decoders.clear();
+        streams.clear();
+        activeSpeakerLastMs.clear();
     }
 
     void stopAll() {
@@ -652,6 +675,70 @@ void SampVoiceIOS::onControlPacket(const uint8_t* payload, size_t length) {
             impl_->activeKeys.clear();
             break;
         }
+        case kCtrlCreateGStream:
+            if (ch.length >= 4) {
+                uint32_t sid = 0; std::memcpy(&sid, data, 4);
+                std::lock_guard<std::mutex> lock(impl_->mutex);
+                VoiceStreamInfo si{}; si.isLocal = false;
+                impl_->streams[sid] = si;
+            }
+            break;
+        case kCtrlCreateLPStream:
+            if (ch.length >= 20) {
+                uint32_t sid = 0; float dist = 30.0f, px = 0, py = 0, pz = 0;
+                std::memcpy(&sid, data, 4);
+                std::memcpy(&dist, data + 4, 4);
+                std::memcpy(&px, data + 8, 4);
+                std::memcpy(&py, data + 12, 4);
+                std::memcpy(&pz, data + 16, 4);
+                std::lock_guard<std::mutex> lock(impl_->mutex);
+                VoiceStreamInfo si{}; si.isLocal = true; si.distance = dist;
+                si.x = px; si.y = py; si.z = pz; si.hasPosition = true;
+                impl_->streams[sid] = si;
+            }
+            break;
+        case kCtrlCreateLStreamAtVehicle:
+        case kCtrlCreateLStreamAtPlayer:
+        case kCtrlCreateLStreamAtObject:
+            if (ch.length >= 8) {
+                uint32_t sid = 0; float dist = 30.0f;
+                std::memcpy(&sid, data, 4);
+                std::memcpy(&dist, data + 4, 4);
+                std::lock_guard<std::mutex> lock(impl_->mutex);
+                VoiceStreamInfo si{}; si.isLocal = true; si.distance = dist; si.hasPosition = false;
+                impl_->streams[sid] = si;
+            }
+            break;
+        case kCtrlUpdateLStreamDistance:
+            if (ch.length >= 8) {
+                uint32_t sid = 0; float dist = 30.0f;
+                std::memcpy(&sid, data, 4); std::memcpy(&dist, data + 4, 4);
+                std::lock_guard<std::mutex> lock(impl_->mutex);
+                auto it = impl_->streams.find(sid);
+                if (it != impl_->streams.end()) it->second.distance = dist;
+            }
+            break;
+        case kCtrlUpdateLPStreamPosition:
+            if (ch.length >= 16) {
+                uint32_t sid = 0; float px = 0, py = 0, pz = 0;
+                std::memcpy(&sid, data, 4);
+                std::memcpy(&px, data + 4, 4);
+                std::memcpy(&py, data + 8, 4);
+                std::memcpy(&pz, data + 12, 4);
+                std::lock_guard<std::mutex> lock(impl_->mutex);
+                auto it = impl_->streams.find(sid);
+                if (it != impl_->streams.end()) {
+                    it->second.x = px; it->second.y = py; it->second.z = pz; it->second.hasPosition = true;
+                }
+            }
+            break;
+        case kCtrlDeleteStream:
+            if (ch.length >= 4) {
+                uint32_t sid = 0; std::memcpy(&sid, data, 4);
+                std::lock_guard<std::mutex> lock(impl_->mutex);
+                impl_->streams.erase(sid);
+            }
+            break;
         default:
             break;
     }
@@ -685,5 +772,22 @@ void SampVoiceIOS::setTalking(bool talking) {
 bool SampVoiceIOS::isTalking() const { return impl_->talking; }
 bool SampVoiceIOS::isConnected() const { return impl_->connected; }
 bool SampVoiceIOS::isServerMuted() const { return impl_->serverMuted; }
+
+void SampVoiceIOS::updateListenerPosition(float x, float y, float z) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->listenerX = x;
+    impl_->listenerY = y;
+    impl_->listenerZ = z;
+}
+
+std::vector<uint16_t> SampVoiceIOS::activeSpeakers() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const int64_t now = nowMs();
+    std::vector<uint16_t> out;
+    for (const auto& kv : impl_->activeSpeakerLastMs) {
+        if (now - kv.second <= 600) out.push_back(kv.first);
+    }
+    return out;
+}
 
 } // namespace zonaapple

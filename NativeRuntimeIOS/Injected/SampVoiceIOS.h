@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace zonaapple {
 
@@ -35,6 +36,11 @@ public:
     bool isTalking() const;
     bool isConnected() const;
     bool isServerMuted() const;
+
+    // Update listener position (local player) for 3D local stream volume attenuation.
+    void updateListenerPosition(float x, float y, float z);
+    // Returns SA-MP player IDs currently speaking (within last 600 ms).
+    std::vector<uint16_t> activeSpeakers() const;
 
 private:
     SampVoiceIOS();

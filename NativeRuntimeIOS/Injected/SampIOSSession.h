@@ -113,6 +113,26 @@ struct Samp3DTextLabel {
     std::string text;
 };
 
+struct SampRemoteNameTag {
+    uint16_t playerId = 0;
+    std::string name;
+    uint32_t color = 0xFFFFFFFF;
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    float health = 100.0f;
+    float armour = 0.0f;
+    std::string chatBubble;
+    uint32_t chatBubbleColor = 0xFFFFFFFF;
+    float chatBubbleDistance = 30.0f;
+};
+
+struct SampKillFeedEntry {
+    uint16_t killerId = 0xFFFF;
+    uint16_t victimId = 0xFFFF;
+    std::string killerName;
+    std::string victimName;
+    uint8_t reason = 0;
+};
+
 class SampIOSSession {
 public:
     using StatusCallback = std::function<void(const SampStatus&)>;
@@ -120,6 +140,7 @@ public:
     using DialogCallback = std::function<void(const SampDialog&)>;
     using CustomPacketCallback = std::function<void(const SampCustomPacket&)>;
     using TextDrawCallback = std::function<void(const std::vector<SampTextDraw>&, bool selectMode)>;
+    using KillFeedCallback = std::function<void(const SampKillFeedEntry&)>;
 
     SampIOSSession();
     ~SampIOSSession();
@@ -131,6 +152,7 @@ public:
     void setDialogCallback(DialogCallback callback);
     void setCustomPacketCallback(CustomPacketCallback callback);
     void setTextDrawCallback(TextDrawCallback callback);
+    void setKillFeedCallback(KillFeedCallback callback);
 
     bool start(const std::string& host,
                unsigned short port,
@@ -143,6 +165,7 @@ public:
     SampLocalTelemetry telemetry() const;
     std::vector<SampScoreboardPlayer> scoreboardPlayers() const;
     std::vector<Samp3DTextLabel> text3DLabels() const;
+    std::vector<SampRemoteNameTag> remoteNameTags() const;
 
     bool sendChatOrCommand(const std::string& text);
     bool sendDialogResponse(int16_t dialogId,
