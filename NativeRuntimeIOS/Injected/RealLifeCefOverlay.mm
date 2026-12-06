@@ -104,6 +104,8 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
 @interface RealLifeCefOverlay () <WKScriptMessageHandler, WKNavigationDelegate>
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, WKWebView *> *browsers;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *browserLayers;
+@property(nonatomic, strong) NSMutableSet<NSNumber *> *logicalHiddenBrowsers;
+@property(nonatomic, assign) BOOL allBrowsersSuppressed;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *loadedBrowsers;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSMutableArray<NSString *> *> *pendingScripts;
 @property(nonatomic, strong) RLCefSchemeHandler *schemeHandler;
@@ -120,6 +122,7 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
         instance = [RealLifeCefOverlay new];
         instance.browsers = [NSMutableDictionary new];
         instance.browserLayers = [NSMutableDictionary new];
+        instance.logicalHiddenBrowsers = [NSMutableSet new];
         instance.loadedBrowsers = [NSMutableSet new];
         instance.pendingScripts = [NSMutableDictionary new];
         instance.schemeHandler = [RLCefSchemeHandler new];
@@ -305,8 +308,10 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
             wv.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
         }
         wv.navigationDelegate = self;
-        wv.hidden = hidden;
-        wv.userInteractionEnabled = focused && !hidden;
+        if (hidden) [self.logicalHiddenBrowsers addObject:@(browserId)];
+        else [self.logicalHiddenBrowsers removeObject:@(browserId)];
+        wv.hidden = hidden || self.allBrowsersSuppressed;
+        wv.userInteractionEnabled = focused && !wv.hidden;
         wv.layer.zPosition = (focused && !hidden) ? 10010.0 : 9985.0;
         wv.tag = 94000 + browserId;
 
@@ -329,6 +334,7 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
     [wv removeFromSuperview];
     [self.browsers removeObjectForKey:@(browserId)];
     [self.browserLayers removeObjectForKey:@(browserId)];
+    [self.logicalHiddenBrowsers removeObject:@(browserId)];
     [self.loadedBrowsers removeObject:@(browserId)];
     [self.pendingScripts removeObjectForKey:@(browserId)];
 }
@@ -363,11 +369,26 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
 
 - (void)setBrowserHidden:(NSInteger)browserId hidden:(BOOL)hidden {
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (hidden) [self.logicalHiddenBrowsers addObject:@(browserId)];
+        else [self.logicalHiddenBrowsers removeObject:@(browserId)];
         WKWebView *wv = self.browsers[@(browserId)];
         if (wv) {
-            wv.hidden = hidden;
-            if (hidden) wv.userInteractionEnabled = NO;
+            wv.hidden = hidden || self.allBrowsersSuppressed;
+            if (wv.hidden) wv.userInteractionEnabled = NO;
             [self updateZOrderForBrowserSync:browserId webView:wv];
+        }
+    });
+}
+
+- (void)setAllBrowsersSuppressed:(BOOL)suppressed {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.allBrowsersSuppressed == suppressed) return;
+        self.allBrowsersSuppressed = suppressed;
+        for (NSNumber *key in self.browsers) {
+            WKWebView *wv = self.browsers[key];
+            if (!wv) continue;
+            BOOL logicallyHidden = [self.logicalHiddenBrowsers containsObject:key];
+            wv.hidden = suppressed || logicallyHidden;
         }
     });
 }

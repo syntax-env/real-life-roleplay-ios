@@ -209,6 +209,7 @@ static BOOL RLIsBikeModel(int modelId) {
 @property(nonatomic, strong) UIStackView *virtualKeysStrip;
 @property(nonatomic, strong) UILabel *fpsLabel;
 @property(nonatomic, assign) BOOL virtualKeysExpanded;
+@property(nonatomic, assign) BOOL pauseMenuHiddenActive;
 
 // Top-right Newthings HUD capsule (Voice Mic, Chat, Scoreboard, Passenger/Spawn, Menu)
 @property(nonatomic, strong) UIView *topRightCapsule;
@@ -1134,8 +1135,41 @@ static BOOL RLIsBikeModel(int modelId) {
 
 #pragma mark - 3D Boot Driver & Live Vehicle HUD Telemetry
 
+- (void)syncPauseMenuOverlayVisibility {
+    auto& engine = zonaapple::GTAIOSMappedEngine::shared();
+    const BOOL menuOpen = (self.loadingSceneApplied && engine.isWorldRunning() && engine.isMobileMenuOpen()) ? YES : NO;
+    if (menuOpen == self.pauseMenuHiddenActive) return;
+    self.pauseMenuHiddenActive = menuOpen;
+
+    [[RealLifeCefOverlay shared] setAllBrowsersSuppressed:menuOpen];
+    self.chatContainer.hidden = menuOpen;
+    self.textDrawLayer.hidden = menuOpen;
+    self.label3DLayer.hidden = menuOpen;
+    self.dotsToggleButton.hidden = menuOpen;
+    self.virtualKeysStrip.hidden = menuOpen ? YES : !self.virtualKeysExpanded;
+    self.fpsLabel.hidden = menuOpen;
+    self.topRightCapsule.hidden = menuOpen;
+    const BOOL spawned = (_session && _session->running() && _session->telemetry().spawned) ? YES : NO;
+    self.micButton.hidden = menuOpen ? YES : !spawned;
+    if (menuOpen) {
+        self.killFeedLabel.hidden = YES;
+        self.speakerListLabel.hidden = YES;
+        self.speedoCard.hidden = YES;
+        self.gameTextLabel.hidden = YES;
+        self.textDrawCancelButton.hidden = YES;
+    } else {
+        self.killFeedLabel.hidden = (self.killFeedLines.count == 0);
+        self.speakerListLabel.hidden = (self.speakerListLabel.text.length == 0);
+        const BOOL inVeh = (_session && _session->running() && _session->telemetry().inVehicle && spawned) ? YES : NO;
+        self.speedoCard.hidden = !inVeh;
+    }
+}
+
 - (void)onFpsDisplayLink:(CADisplayLink *)link {
-    [self update3DTextLabelsOverlay];
+    [self syncPauseMenuOverlayVisibility];
+    if (!self.pauseMenuHiddenActive) {
+        [self update3DTextLabelsOverlay];
+    }
     if (self.fpsLastTimestamp == 0) {
         self.fpsLastTimestamp = link.timestamp;
         return;
@@ -1258,6 +1292,12 @@ static void RLSetOpenALMasterGain(float gain) {
             }
             strongSelf.speakerListLabel.text = [NSString stringWithFormat:@" %@ ", [names componentsJoinedByString:@"\n "]];
             strongSelf.speakerListLabel.hidden = NO;
+        }
+        if (strongSelf.pauseMenuHiddenActive) {
+            strongSelf.micButton.hidden = YES;
+            strongSelf.speedoCard.hidden = YES;
+            strongSelf.speakerListLabel.hidden = YES;
+            return;
         }
         strongSelf.micButton.hidden = !tel.spawned;
         if (tel.inVehicle && tel.spawned) {

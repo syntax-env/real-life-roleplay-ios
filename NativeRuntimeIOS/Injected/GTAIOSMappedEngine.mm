@@ -1080,6 +1080,15 @@ bool GTAIOSMappedEngine::dismissMobileMenuScreens() const {
     return true;
 }
 
+bool GTAIOSMappedEngine::isMobileMenuOpen() const {
+    const uintptr_t base = imageBase();
+    if (!base) return false;
+    const uint8_t* menu = reinterpret_cast<const uint8_t*>(base + kMobileMenuRVA);
+    const uint32_t count = *reinterpret_cast<const uint32_t*>(menu + 0x24);
+    const void* pending = *reinterpret_cast<void* const*>(menu + 0x30);
+    return count > 0 || pending != nullptr || menu[0x74] != 0;
+}
+
 int GTAIOSMappedEngine::runScriptCommand(uint16_t opcode, const char* fmt, ...) const {
     const auto st = validate();
     if (!st.scriptCoreReady || !isWorldRunning()) return 0;

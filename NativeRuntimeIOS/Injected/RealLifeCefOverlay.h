@@ -20,6 +20,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)destroyBrowser:(NSInteger)browserId;
 - (void)destroyAllBrowsers;
 - (void)setBrowserHidden:(NSInteger)browserId hidden:(BOOL)hidden;
+- (void)setAllBrowsersSuppressed:(BOOL)suppressed;
 - (void)setBrowserFocused:(NSInteger)browserId focused:(BOOL)focused;
 - (void)setBrowserLayer:(NSInteger)browserId layer:(NSInteger)layer;
 - (void)loadUrl:(NSInteger)browserId url:(NSString *)url;
