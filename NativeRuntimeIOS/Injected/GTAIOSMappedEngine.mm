@@ -977,6 +977,21 @@ static void* RLHookAddClumpModel(int modelId) {
 using DisplayScreenCtorFn = void* (*)(void*);
 static DisplayScreenCtorFn gOrigDisplaySettingsScreenCtor = nullptr;
 
+using TexDbLoadFn = void* (*)(const char*, bool, int);
+static TexDbLoadFn gOrigTexDbLoad = nullptr;
+static bool gCustomTexDbsLoaded = false;
+
+static void* RLHookTexDbLoad(const char* name, bool fullLoad, int format) {
+    void* res = gOrigTexDbLoad ? gOrigTexDbLoad(name, fullLoad, format) : nullptr;
+    if (!gCustomTexDbsLoaded && name && strcasecmp(name, "gta3") == 0) {
+        gCustomTexDbsLoaded = true;
+        auto& eng = GTAIOSMappedEngine::shared();
+        eng.loadCustomTextureDatabase("reallife");
+        eng.loadCustomTextureDatabase("samp");
+    }
+    return res;
+}
+
 static void* RLHookDisplaySettingsScreenCtor(void* screen) {
     void* result = gOrigDisplaySettingsScreenCtor ? gOrigDisplaySettingsScreenCtor(screen) : screen;
     const uintptr_t base = gLimitHookGtasaBase;
@@ -1035,6 +1050,9 @@ bool GTAIOSMappedEngine::installModelLimitAdjusterHooks() const {
     hooks.install("DisplaySettingsScreen::ctor",
                   reinterpret_cast<void*>(&RLHookDisplaySettingsScreenCtor),
                   reinterpret_cast<void**>(&gOrigDisplaySettingsScreenCtor));
+    hooks.install("TextureDatabaseRuntime::Load",
+                  reinterpret_cast<void*>(&RLHookTexDbLoad),
+                  reinterpret_cast<void**>(&gOrigTexDbLoad));
     return pedOk;
 }
 
@@ -1578,51 +1596,54 @@ bool GTAIOSMappedEngine::loadCustomTextureDatabase(const char* name) const {
     const uintptr_t base = imageBase();
     if (!base) return false;
     using GetFn = void* (*)(const char*);
-    using LoadFn = void* (*)(const char*, bool, int);
     using RegFn = void (*)(void*);
     auto getDb = reinterpret_cast<GetFn>(base + kTexDbGetRVA);
-    auto loadDb = reinterpret_cast<LoadFn>(base + kTexDbLoadRVA);
+    auto loadDb = gOrigTexDbLoad ? gOrigTexDbLoad : reinterpret_cast<TexDbLoadFn>(base + kTexDbLoadRVA);
     auto regDb = reinterpret_cast<RegFn>(base + kTexDbRegisterRVA);
     if (void* existing = getDb(name)) {
         regDb(existing);
         return true;
     }
 
-    // GTA:SA iOS TextureDatabaseRuntime::Load crashes with SIGSEGV fault=0x0 at gtasa+0x2bfc00
-    // if <name>.<fmt>.tmb is missing when <name>.txt exists. Verify both .tmb and .dat exist
-    // before invoking Load for that format.
+    // Verify .txt, .tmb, .toc, and .dat all exist AND have non-zero size!
+    // Empty 0-byte .pvr.tmb / .pvr.toc files (common in Android-exported TXD Tool packs)
+    // crash GTA:SA iOS at gtasa+0x2bfc00; checking size > 0 skips them and picks .unc (format 4).
     NSFileManager *fm = [NSFileManager defaultManager];
     NSURL *docs = [[fm URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
     NSURL *gd = [docs URLByAppendingPathComponent:@"gamedata" isDirectory:YES];
     NSString *nsName = [NSString stringWithUTF8String:name];
-    auto hasPair = [&](NSString *ext) -> bool {
-        NSArray<NSString *> *tmbPaths = @[
-            [NSString stringWithFormat:@"texdb/%@/%@.%@.tmb", nsName, nsName, ext],
-            [NSString stringWithFormat:@"texdb/%@.%@.tmb", nsName, ext]
-        ];
-        NSArray<NSString *> *datPaths = @[
-            [NSString stringWithFormat:@"texdb/%@/%@.%@.dat", nsName, nsName, ext],
-            [NSString stringWithFormat:@"texdb/%@.%@.dat", nsName, ext]
-        ];
-        bool okTmb = false, okDat = false;
-        for (NSString *p in tmbPaths) {
-            if ([fm fileExistsAtPath:[gd URLByAppendingPathComponent:p].path]) { okTmb = true; break; }
+    auto hasNonEmptyFile = [&](NSArray<NSString *> *relPaths) -> bool {
+        for (NSString *p in relPaths) {
+            NSString *full = [gd URLByAppendingPathComponent:p].path;
+            NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
+            if (attrs && [attrs[NSFileSize] unsignedLongLongValue] > 0) return true;
         }
-        for (NSString *p in datPaths) {
-            if ([fm fileExistsAtPath:[gd URLByAppendingPathComponent:p].path]) { okDat = true; break; }
-        }
-        return okTmb && okDat;
+        return false;
+    };
+    if (!hasNonEmptyFile(@[
+            [NSString stringWithFormat:@"texdb/%@/%@.txt", nsName, nsName],
+            [NSString stringWithFormat:@"texdb/%@.txt", nsName]])) {
+        return false;
+    }
+    auto hasValidTriplet = [&](NSString *ext) -> bool {
+        return hasNonEmptyFile(@[
+                   [NSString stringWithFormat:@"texdb/%@/%@.%@.tmb", nsName, nsName, ext],
+                   [NSString stringWithFormat:@"texdb/%@.%@.tmb", nsName, ext]]) &&
+               hasNonEmptyFile(@[
+                   [NSString stringWithFormat:@"texdb/%@/%@.%@.toc", nsName, nsName, ext],
+                   [NSString stringWithFormat:@"texdb/%@.%@.toc", nsName, ext]]) &&
+               hasNonEmptyFile(@[
+                   [NSString stringWithFormat:@"texdb/%@/%@.%@.dat", nsName, nsName, ext],
+                   [NSString stringWithFormat:@"texdb/%@.%@.dat", nsName, ext]]);
     };
 
     struct FmtCandidate { const char* ext; int fmt; };
     static const FmtCandidate kCandidates[] = {
         { "pvr", 6 },
         { "unc", 4 },
-        { "dxt", 2 },
-        { "etc", 3 },
     };
     for (const auto& cand : kCandidates) {
-        if (!hasPair([NSString stringWithUTF8String:cand.ext])) continue;
+        if (!hasValidTriplet([NSString stringWithUTF8String:cand.ext])) continue;
         void* db = loadDb(name, false, cand.fmt);
         if (db) {
             regDb(db);
