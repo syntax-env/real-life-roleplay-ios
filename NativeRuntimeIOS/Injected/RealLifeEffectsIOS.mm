@@ -509,41 +509,81 @@ void RealLifeEffectsIOS::renderOverlay(UIView* hostLayer,
             primaryPulse = pulse;
 
             const bool isCyl = (zn.style == 1 || zn.style == 4);
+            const bool isSphere = (zn.style == 2);
+            const bool wantWire = (zn.flags & 0x10) != 0; // FLAG_WIRE_GRID
             const float h = isCyl ? zn.height : curR;
-            // Base ring + 4 latitude rings
-            addWorldRingToPath(strokePath, cam, zn.x, zn.y, zn.z + 0.12f, curR, 48);
-            const int rings = 4;
-            for (int r = 1; r <= rings; ++r) {
-                const float frac = static_cast<float>(r) / static_cast<float>(rings + 1);
-                const float ringZ = isCyl ? (zn.z + h * frac) : (zn.z + curR * std::sin(frac * (kPi * 0.5f)));
-                const float ringR = isCyl ? curR : (curR * std::cos(frac * (kPi * 0.5f)));
-                addWorldRingToPath(strokePath, cam, zn.x, zn.y, ringZ, ringR, 36);
-            }
-            // 12 vertical ribs
-            for (int m = 0; m < 12; ++m) {
-                const float ang = (static_cast<float>(m) / 12.0f) * kTwoPi;
-                const float ca = std::cos(ang), sa = std::sin(ang);
-                bool prevOk = false;
-                for (int s = 0; s <= 10; ++s) {
-                    const float frac = static_cast<float>(s) / 10.0f;
-                    const float wz = isCyl ? (zn.z + h * frac) : (zn.z + curR * std::sin(frac * (kPi * 0.5f)));
-                    const float wr = isCyl ? curR : (curR * std::cos(frac * (kPi * 0.5f)));
-                    CGPoint pt;
-                    if (projectWorldPoint(cam, zn.x + wr * ca, zn.y + wr * sa, wz, pt)) {
-                        if (!prevOk) CGPathMoveToPoint(strokePath, nullptr, pt.x, pt.y);
-                        else CGPathAddLineToPoint(strokePath, nullptr, pt.x, pt.y);
-                        prevOk = true;
-                    } else {
-                        prevOk = false;
+
+            // Smooth translucent dome/cylinder wall surface (matches Android ZoneDome)
+            const int kRings = 7;
+            const int kSlices = 28;
+            for (int r = 0; r < kRings; ++r) {
+                const float f0 = static_cast<float>(r) / static_cast<float>(kRings);
+                const float f1 = static_cast<float>(r + 1) / static_cast<float>(kRings);
+                const float ang0 = isSphere ? (-kPi * 0.5f + f0 * kPi) : (f0 * kPi * 0.5f);
+                const float ang1 = isSphere ? (-kPi * 0.5f + f1 * kPi) : (f1 * kPi * 0.5f);
+                const float z0 = isCyl ? (zn.z - 0.5f + (h + 0.5f) * f0) : (zn.z + curR * std::sin(ang0));
+                const float z1 = isCyl ? (zn.z - 0.5f + (h + 0.5f) * f1) : (zn.z + curR * std::sin(ang1));
+                const float r0 = isCyl ? curR : (curR * std::cos(ang0));
+                const float r1 = isCyl ? curR : (curR * std::cos(ang1));
+                for (int s = 0; s < kSlices; ++s) {
+                    const float t0 = (static_cast<float>(s) / static_cast<float>(kSlices)) * kTwoPi;
+                    const float t1 = (static_cast<float>(s + 1) / static_cast<float>(kSlices)) * kTwoPi;
+                    const float c0 = std::cos(t0), s0 = std::sin(t0);
+                    const float c1 = std::cos(t1), s1 = std::sin(t1);
+                    CGPoint p00, p10, p11, p01;
+                    if (projectWorldPoint(cam, zn.x + r0 * c0, zn.y + r0 * s0, z0, p00) &&
+                        projectWorldPoint(cam, zn.x + r0 * c1, zn.y + r0 * s1, z0, p10) &&
+                        projectWorldPoint(cam, zn.x + r1 * c1, zn.y + r1 * s1, z1, p11) &&
+                        projectWorldPoint(cam, zn.x + r1 * c0, zn.y + r1 * s0, z1, p01)) {
+                        CGPathMoveToPoint(fillPath, nullptr, p00.x, p00.y);
+                        CGPathAddLineToPoint(fillPath, nullptr, p10.x, p10.y);
+                        CGPathAddLineToPoint(fillPath, nullptr, p11.x, p11.y);
+                        CGPathAddLineToPoint(fillPath, nullptr, p01.x, p01.y);
+                        CGPathCloseSubpath(fillPath);
                     }
                 }
             }
-            // Soft translucent base-ring fill
-            addWorldRingToPath(fillPath, cam, zn.x, zn.y, zn.z + 0.15f, curR, 36);
+
+            // Glowing ground base ring
+            addWorldRingToPath(strokePath, cam, zn.x, zn.y, zn.z + 0.12f, curR, 48);
+
+            // Only draw wireframe ribs/rings when FLAG_WIRE_GRID (0x10) is set
+            if (wantWire) {
+                for (int r = 1; r <= 3; ++r) {
+                    const float frac = static_cast<float>(r) / 4.0f;
+                    const float ringZ = isCyl ? (zn.z + h * frac) : (zn.z + curR * std::sin(frac * (kPi * 0.5f)));
+                    const float ringR = isCyl ? curR : (curR * std::cos(frac * (kPi * 0.5f)));
+                    addWorldRingToPath(strokePath, cam, zn.x, zn.y, ringZ, ringR, 36);
+                }
+                for (int m = 0; m < 12; ++m) {
+                    const float ang = (static_cast<float>(m) / 12.0f) * kTwoPi;
+                    const float ca = std::cos(ang), sa = std::sin(ang);
+                    bool prevOk = false;
+                    for (int s = 0; s <= 10; ++s) {
+                        const float frac = static_cast<float>(s) / 10.0f;
+                        const float wz = isCyl ? (zn.z + h * frac) : (zn.z + curR * std::sin(frac * (kPi * 0.5f)));
+                        const float wr = isCyl ? curR : (curR * std::cos(frac * (kPi * 0.5f)));
+                        CGPoint pt;
+                        if (projectWorldPoint(cam, zn.x + wr * ca, zn.y + wr * sa, wz, pt)) {
+                            if (!prevOk) CGPathMoveToPoint(strokePath, nullptr, pt.x, pt.y);
+                            else CGPathAddLineToPoint(strokePath, nullptr, pt.x, pt.y);
+                            prevOk = true;
+                        } else {
+                            prevOk = false;
+                        }
+                    }
+                }
+            }
         }
-        gDomeStrokeLayer.strokeColor = colorFromRGBA(primaryCol, 0.85f * primaryPulse).CGColor;
+        gDomeStrokeLayer.lineWidth = 2.6;
+        gDomeStrokeLayer.strokeColor = colorFromRGBA(primaryCol, 0.90f * primaryPulse).CGColor;
+        gDomeStrokeLayer.shadowColor = colorFromRGBA(primaryCol, 1.0f).CGColor;
+        gDomeStrokeLayer.shadowOffset = CGSizeZero;
+        gDomeStrokeLayer.shadowRadius = 6.0;
+        gDomeStrokeLayer.shadowOpacity = 0.85;
         gDomeStrokeLayer.path = strokePath;
-        gDomeFillLayer.fillColor = colorFromRGBA(primaryCol, 0.16f * primaryPulse).CGColor;
+        gDomeFillLayer.fillRule = kCAFillRuleNonZero;
+        gDomeFillLayer.fillColor = colorFromRGBA(primaryCol, 0.24f * primaryPulse).CGColor;
         gDomeFillLayer.path = fillPath;
         CGPathRelease(strokePath);
         CGPathRelease(fillPath);
