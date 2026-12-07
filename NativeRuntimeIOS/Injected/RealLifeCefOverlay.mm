@@ -105,6 +105,8 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, WKWebView *> *browsers;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *browserLayers;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *logicalHiddenBrowsers;
+@property(nonatomic, strong) NSMutableSet<NSNumber *> *logicalFocusedBrowsers;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSString *> *browserUrls;
 @property(nonatomic, assign) BOOL allBrowsersSuppressed;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *loadedBrowsers;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSMutableArray<NSString *> *> *pendingScripts;
@@ -123,6 +125,12 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
         instance.browsers = [NSMutableDictionary new];
         instance.browserLayers = [NSMutableDictionary new];
         instance.logicalHiddenBrowsers = [NSMutableSet new];
+        instance.logicalFocusedBrowsers = [NSMutableSet new];
+        instance.browserUrls = [NSMutableDictionary new];
+        [[NSNotificationCenter defaultCenter] addObserver:instance
+                                                 selector:@selector(handleAppDidBecomeActive)
+                                                     name:UIApplicationDidBecomeActiveNotification
+                                                   object:nil];
         instance.loadedBrowsers = [NSMutableSet new];
         instance.pendingScripts = [NSMutableDictionary new];
         instance.schemeHandler = [RLCefSchemeHandler new];
@@ -310,6 +318,9 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
         wv.navigationDelegate = self;
         if (hidden) [self.logicalHiddenBrowsers addObject:@(browserId)];
         else [self.logicalHiddenBrowsers removeObject:@(browserId)];
+        if (focused) [self.logicalFocusedBrowsers addObject:@(browserId)];
+        else [self.logicalFocusedBrowsers removeObject:@(browserId)];
+        self.browserUrls[@(browserId)] = url ?: @"";
         wv.hidden = hidden || self.allBrowsersSuppressed;
         wv.userInteractionEnabled = focused && !wv.hidden;
         wv.layer.zPosition = (focused && !hidden) ? 10010.0 : 9985.0;
@@ -335,6 +346,8 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
     [self.browsers removeObjectForKey:@(browserId)];
     [self.browserLayers removeObjectForKey:@(browserId)];
     [self.logicalHiddenBrowsers removeObject:@(browserId)];
+    [self.logicalFocusedBrowsers removeObject:@(browserId)];
+    [self.browserUrls removeObjectForKey:@(browserId)];
     [self.loadedBrowsers removeObject:@(browserId)];
     [self.pendingScripts removeObjectForKey:@(browserId)];
 }
@@ -388,13 +401,18 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
             WKWebView *wv = self.browsers[key];
             if (!wv) continue;
             BOOL logicallyHidden = [self.logicalHiddenBrowsers containsObject:key];
+            BOOL logicallyFocused = [self.logicalFocusedBrowsers containsObject:key];
             wv.hidden = suppressed || logicallyHidden;
+            wv.userInteractionEnabled = (!wv.hidden && logicallyFocused);
+            [self updateZOrderForBrowserSync:key.integerValue webView:wv];
         }
     });
 }
 
 - (void)setBrowserFocused:(NSInteger)browserId focused:(BOOL)focused {
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (focused) [self.logicalFocusedBrowsers addObject:@(browserId)];
+        else [self.logicalFocusedBrowsers removeObject:@(browserId)];
         WKWebView *wv = self.browsers[@(browserId)];
         if (wv) {
             wv.userInteractionEnabled = focused && !wv.hidden;
@@ -417,8 +435,35 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
     dispatch_async(dispatch_get_main_queue(), ^{
         WKWebView *wv = self.browsers[@(browserId)];
         if (!wv) return;
+        self.browserUrls[@(browserId)] = url ?: @"";
         [self.loadedBrowsers removeObject:@(browserId)];
         [self loadUrlIntoWebView:wv rawUrl:url];
+    });
+}
+
+- (void)handleAppDidBecomeActive {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        for (NSNumber *key in self.browsers) {
+            WKWebView *wv = self.browsers[key];
+            if (!wv) continue;
+            if (wv.superview) wv.frame = wv.superview.bounds;
+            BOOL logicallyHidden = [self.logicalHiddenBrowsers containsObject:key];
+            BOOL logicallyFocused = [self.logicalFocusedBrowsers containsObject:key];
+            wv.hidden = self.allBrowsersSuppressed || logicallyHidden;
+            wv.userInteractionEnabled = (!wv.hidden && logicallyFocused);
+            [self updateZOrderForBrowserSync:key.integerValue webView:wv];
+            // If iOS terminated the WebContent process while backgrounded, reload it.
+            NSString *savedUrl = self.browserUrls[key];
+            [wv evaluateJavaScript:@"document.readyState" completionHandler:^(id _Nullable result, NSError * _Nullable error) {
+                if (error || !result) {
+                    if (savedUrl.length > 0) {
+                        [self loadUrlIntoWebView:wv rawUrl:savedUrl];
+                    } else {
+                        [wv reload];
+                    }
+                }
+            }];
+        }
     });
 }
 
@@ -452,6 +497,17 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
 }
 
 #pragma mark - WKNavigationDelegate
+
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+    NSInteger browserId = webView.tag - 94000;
+    NSString *savedUrl = self.browserUrls[@(browserId)];
+    [self.loadedBrowsers removeObject:@(browserId)];
+    if (savedUrl.length > 0) {
+        [self loadUrlIntoWebView:webView rawUrl:savedUrl];
+    } else {
+        [webView reload];
+    }
+}
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
     (void)navigation;

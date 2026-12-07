@@ -3000,6 +3000,7 @@ struct SampIOSSession::Impl {
             applied = engine.setEntityTransform(ped, position, degreesToRadians(info.rotationDegrees), true);
             if (applied) {
                 RLNotifyServerCameraActive();
+                engine.dismissMobileMenuScreens();
                 engine.clearLocalAnimations();
                 engine.resetPlayerWeapons();
                 for (int i = 0; i < 3; ++i) {
@@ -3017,6 +3018,7 @@ struct SampIOSSession::Impl {
             }
         });
         if (!applied) return;
+        hasPendingControllable = false;
 
         RakNet::BitStream empty;
         const bool sent = activeClient->RPC(&rpcSpawn, &empty, HIGH_PRIORITY, RELIABLE_ORDERED, 0,
