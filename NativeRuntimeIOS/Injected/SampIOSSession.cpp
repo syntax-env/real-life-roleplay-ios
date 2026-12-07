@@ -1845,7 +1845,7 @@ struct SampIOSSession::Impl {
         runOnMainSync([isSpec] {
             auto& engine = GTAIOSMappedEngine::shared();
             engine.setPlayerControllable(!isSpec);
-            engine.setDisplayHud(!isSpec);
+            engine.setDisplayHud(true);
             engine.setDisplayRadar(!isSpec);
             if (!isSpec) {
                 engine.setCameraBehindPlayer();

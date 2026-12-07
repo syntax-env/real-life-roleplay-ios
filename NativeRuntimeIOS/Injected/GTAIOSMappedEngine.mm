@@ -125,6 +125,7 @@ constexpr uintptr_t kRpSkinAtomicGetHierRVA     = 0x0029DD38;
 constexpr uintptr_t kRpSkinAtomicSetHierRVA     = 0x0029DD4C;
 constexpr uintptr_t kRpSkinGeomOffsetPtrRVA     = 0x008095D0;
 constexpr uintptr_t kRwObjHasFrameSetFrameRVA   = 0x002B2120;
+constexpr uintptr_t kHudWantsToDrawRVA          = 0x00725368; // CHud::m_Wants_To_Draw_Hud (verified via opcode 0x0826)
 
 // Entity / CPlaceable / CVehicle fields confirmed from ARM64 read/write paths.
 constexpr size_t kSimplePosXOffset    = 0x08;
@@ -1408,8 +1409,9 @@ bool GTAIOSMappedEngine::suppressSinglePlayerTraffic() const {
 bool GTAIOSMappedEngine::applySampLoadingScene() const {
     if (!isWorldRunning()) return false;
     runScriptCommand(0x02EA, ""); // CLEAR_CUTSCENE (stops any intro audio/cutscene)
+    runScriptCommand(0x02A3, "i", 0); // SET_WIDESCREEN_BORDERS 0
     suppressSinglePlayerTraffic();
-    setDisplayHud(false);
+    setDisplayHud(true);
     setDisplayRadar(false);
     setPlayerControllable(false);
     setPlayerInterior(0);
@@ -1492,8 +1494,17 @@ bool GTAIOSMappedEngine::cameraFade(int timeMs, int direction) const {
 
 bool GTAIOSMappedEngine::setDisplayHud(bool show) const {
     if (!isWorldRunning()) return false;
+    if (const uintptr_t base = imageBase()) {
+        *reinterpret_cast<uint8_t*>(base + kHudWantsToDrawRVA) = show ? 1 : 0;
+    }
     runScriptCommand(0x0826, "i", show ? 1 : 0);
     return true;
+}
+
+bool GTAIOSMappedEngine::isHudDrawingEnabled() const {
+    const uintptr_t base = imageBase();
+    if (!base) return false;
+    return *reinterpret_cast<const uint8_t*>(base + kHudWantsToDrawRVA) != 0;
 }
 
 bool GTAIOSMappedEngine::setDisplayRadar(bool show) const {

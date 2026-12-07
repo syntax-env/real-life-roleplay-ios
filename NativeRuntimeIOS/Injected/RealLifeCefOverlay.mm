@@ -513,16 +513,17 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
 }
 
 - (void)rebuildAllBrowsersAfterBackgroundOnMain {
-    UIWindow *host = [self resolveHostWindow:nil];
-    if (!host) return;
+    UIWindow *fallbackHost = [self resolveHostWindow:nil];
     NSArray<NSNumber *> *keys = self.browsers.allKeys.copy;
     for (NSNumber *key in keys) {
         WKWebView *oldWv = self.browsers[key];
         NSString *savedUrl = self.browserUrls[key];
         if (!oldWv || !savedUrl.length) continue;
+        UIWindow *host = [oldWv.superview isKindOfClass:UIWindow.class] ? (UIWindow *)oldWv.superview : fallbackHost;
+        if (!host) continue;
         // Detach evicted WKWebView (iOS purges CALayerHost IOSurfaces on backgrounding
         // even when document.readyState still returns "complete") and attach a fresh one
-        // while preserving all cached CEF state events for automatic replay.
+        // in the exact same host UIWindow while preserving all cached CEF state events.
         [oldWv.configuration.userContentController removeScriptMessageHandlerForName:@"rlCef"];
         oldWv.navigationDelegate = nil;
         [oldWv stopLoading];
@@ -665,6 +666,18 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
                 [webView evaluateJavaScript:js completionHandler:nil];
             }
         }
+        // Second replay pass after 0.35s for SPAs / async ES modules that finish mounting after load.
+        __weak RealLifeCefOverlay *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            RealLifeCefOverlay *strongSelf = weakSelf;
+            if (!strongSelf || strongSelf.browsers[k] != webView) return;
+            for (NSString *evName in order) {
+                NSString *js = map[evName];
+                if (js.length > 0) {
+                    [webView evaluateJavaScript:js completionHandler:nil];
+                }
+            }
+        });
     }
     NSMutableArray<NSString *> *q = self.pendingScripts[k];
     if (q.count > 0) {
@@ -674,6 +687,26 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
             [webView evaluateJavaScript:js completionHandler:nil];
         }
     }
+}
+
+- (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    (void)navigation;
+    if (error.code == NSURLErrorCancelled) return;
+    NSInteger browserId = webView.tag - 94000;
+    NSNumber *k = @(browserId);
+    NSString *savedUrl = self.browserUrls[k];
+    if (!savedUrl.length) return;
+    [self.loadedBrowsers removeObject:k];
+    [self.needsEventReplay addObject:k];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (self.browsers[k] == webView) {
+            [self loadUrlIntoWebView:webView rawUrl:savedUrl];
+        }
+    });
+}
+
+- (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self webView:webView didFailNavigation:navigation withError:error];
 }
 
 #pragma mark - WKScriptMessageHandler

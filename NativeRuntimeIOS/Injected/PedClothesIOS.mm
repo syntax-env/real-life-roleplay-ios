@@ -118,11 +118,20 @@ thread_local std::vector<SavedAtomicRenderCB> gSavedAtomicCBs;
 thread_local void* gActiveOutfitPed = nullptr;
 thread_local PlayerOutfitStateIOS gActiveOutfitState{};
 thread_local bool gOutfitDrawnThisPass = false;
+thread_local bool gOutfitRenderedAny = false;
 
 void* outfitPedAtomicRenderCB(void* atomic) {
     if (!gOutfitDrawnThisPass && gActiveOutfitPed) {
         gOutfitDrawnThisPass = true;
-        OutfitSystemIOS::shared().renderOutfitOnPed(gActiveOutfitPed, gActiveOutfitState);
+        gOutfitRenderedAny = OutfitSystemIOS::shared().renderOutfitOnPed(gActiveOutfitPed, gActiveOutfitState);
+    }
+    if (!gOutfitRenderedAny) {
+        // Fallback to base ped atomic so the character NEVER turns invisible if outfit assets fail to load.
+        for (const auto& saved : gSavedAtomicCBs) {
+            if (saved.atomic == static_cast<uint8_t*>(atomic) && saved.origCB) {
+                return saved.origCB(atomic);
+            }
+        }
     }
     return atomic;
 }
@@ -390,6 +399,7 @@ void PedClothesIOS::onPedRenderPre(void* ped) {
     gSavedAtomicCBs.clear();
     gActiveOutfitPed = nullptr;
     gOutfitDrawnThisPass = false;
+    gOutfitRenderedAny = false;
     if (!isLikelyHeapPtr(ped)) return;
 
     void* clump = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(ped) + kPedRwClumpOffset);
@@ -525,6 +535,7 @@ void PedClothesIOS::onPedRenderPost(void* ped) {
     gSavedAtomicCBs.clear();
     gActiveOutfitPed = nullptr;
     gOutfitDrawnThisPass = false;
+    gOutfitRenderedAny = false;
 
     if (gSavedMats.empty()) return;
     for (auto it = gSavedMats.rbegin(); it != gSavedMats.rend(); ++it) {

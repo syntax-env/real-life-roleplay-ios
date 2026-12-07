@@ -843,7 +843,8 @@ CachedClump* getCachedClump(const std::string& relPath) {
 
     CachedClump entry{};
     std::vector<uint8_t> dffBytes;
-    if (!readWholeFile(gOutfitRoot + relPath, dffBytes)) {
+    if (!readWholeFile(gOutfitRoot + relPath, dffBytes) &&
+        !readWholeFile(gOutfitRoot + toLowerStr(relPath), dffBytes)) {
         entry.failed = true;
         gClumpLru.push_front(key);
         gClumpCache[key] = { std::move(entry), gClumpLru.begin() };

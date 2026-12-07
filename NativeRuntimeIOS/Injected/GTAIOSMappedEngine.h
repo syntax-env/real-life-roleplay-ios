@@ -113,6 +113,7 @@ public:
     bool getActiveCamera(GTAVec3& posOut, GTAVec3& lookAtOut) const;
     bool cameraFade(int timeMs, int direction) const;
     bool setDisplayHud(bool show) const;
+    bool isHudDrawingEnabled() const;
     bool setDisplayRadar(bool show) const;
     bool setPlayerControllable(bool controllable) const;
     bool setPlayerInterior(int interiorId) const;

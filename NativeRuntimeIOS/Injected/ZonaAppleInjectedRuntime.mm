@@ -1230,6 +1230,14 @@ static void RLSetOpenALMasterGain(float gain) {
             return;
         }
         strongSelf.micButton.hidden = !tel.spawned;
+        if (tel.spawned) {
+            auto& eng = zonaapple::GTAIOSMappedEngine::shared();
+            if (eng.isWorldRunning() && !eng.isHudDrawingEnabled()) {
+                eng.setDisplayHud(true);
+                eng.setDisplayRadar(true);
+                eng.setPlayerControllable(true);
+            }
+        }
     }];
 }
 
