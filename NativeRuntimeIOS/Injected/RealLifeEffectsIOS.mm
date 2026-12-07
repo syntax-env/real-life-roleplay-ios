@@ -113,7 +113,9 @@ std::array<KillWorldBurst, kMaxBursts> gBursts{};
 size_t gNextBurstSlot = 0;
 
 // UIKit / CoreAnimation overlay views (main thread only)
-CAShapeLayer* gDomeFillLayer = nil;
+CAShapeLayer* gDomeFillLowerLayer = nil;
+CAShapeLayer* gDomeFillMidLayer = nil;
+CAShapeLayer* gDomeFillUpperLayer = nil;
 CAShapeLayer* gDomeStrokeLayer = nil;
 CAShapeLayer* gBurstLayer = nil;
 UIImageView* gKillImageView = nil;
@@ -161,44 +163,103 @@ struct CameraBasis {
     CGFloat w, h;
 };
 
-bool projectWorldPoint(const CameraBasis& cam, float wx, float wy, float wz, CGPoint& outPt, float* outDepth = nullptr) {
+inline CGPoint projectCamSpace(const CameraBasis& cam, float cx, float cy, float depth) {
+    CGFloat sx = (0.5 + 0.5 * (cx / (depth * cam.tanHalfH))) * cam.w;
+    CGFloat sy = (0.5 - 0.5 * (cy / (depth * cam.tanHalfV))) * cam.h;
+    if (!std::isfinite(sx)) sx = 0.0;
+    if (!std::isfinite(sy)) sy = 0.0;
+    const CGFloat maxSpan = 4096.0;
+    if (sx < -maxSpan) sx = -maxSpan;
+    if (sx > cam.w + maxSpan) sx = cam.w + maxSpan;
+    if (sy < -maxSpan) sy = -maxSpan;
+    if (sy > cam.h + maxSpan) sy = cam.h + maxSpan;
+    return CGPointMake(sx, sy);
+}
+
+inline GTAVec3 worldToCam(const CameraBasis& cam, float wx, float wy, float wz) {
     const float dx = wx - cam.pos.x;
     const float dy = wy - cam.pos.y;
     const float dz = wz - cam.pos.z;
-    const float depth = dx * cam.fx + dy * cam.fy + dz * cam.fz;
-    if (depth <= 0.25f) return false;
-    const float px = dx * cam.rx + dy * cam.ry + dz * cam.rz;
-    const float py = dx * cam.ux + dy * cam.uy + dz * cam.uz;
-    const CGFloat sx = (0.5 + 0.5 * (px / (depth * cam.tanHalfH))) * cam.w;
-    const CGFloat sy = (0.5 - 0.5 * (py / (depth * cam.tanHalfV))) * cam.h;
-    if (!std::isfinite(sx) || !std::isfinite(sy)) return false;
-    if (sx < -600.0 || sx > cam.w + 600.0 || sy < -600.0 || sy > cam.h + 600.0) return false;
-    outPt = CGPointMake(sx, sy);
-    if (outDepth) *outDepth = depth;
+    return {
+        dx * cam.rx + dy * cam.ry + dz * cam.rz,
+        dx * cam.ux + dy * cam.uy + dz * cam.uz,
+        dx * cam.fx + dy * cam.fy + dz * cam.fz
+    };
+}
+
+// Clips a 3D quad against camera near plane (z >= kNear) and appends the projected polygon.
+void addClippedQuadToPath(CGMutablePathRef path, const CameraBasis& cam,
+                          const GTAVec3& w0, const GTAVec3& w1,
+                          const GTAVec3& w2, const GTAVec3& w3) {
+    constexpr float kNear = 0.25f;
+    GTAVec3 inPts[4] = {
+        worldToCam(cam, w0.x, w0.y, w0.z),
+        worldToCam(cam, w1.x, w1.y, w1.z),
+        worldToCam(cam, w2.x, w2.y, w2.z),
+        worldToCam(cam, w3.x, w3.y, w3.z),
+    };
+    GTAVec3 clipped[8];
+    int outCount = 0;
+    for (int i = 0; i < 4; ++i) {
+        const GTAVec3& a = inPts[i];
+        const GTAVec3& b = inPts[(i + 1) & 3];
+        const bool aIn = (a.z >= kNear);
+        const bool bIn = (b.z >= kNear);
+        if (aIn) {
+            clipped[outCount++] = a;
+            if (!bIn) {
+                const float t = (kNear - a.z) / (b.z - a.z);
+                clipped[outCount++] = { a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, kNear };
+            }
+        } else if (bIn) {
+            const float t = (kNear - a.z) / (b.z - a.z);
+            clipped[outCount++] = { a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, kNear };
+        }
+    }
+    if (outCount < 3) return;
+    CGPoint p0 = projectCamSpace(cam, clipped[0].x, clipped[0].y, clipped[0].z);
+    CGPathMoveToPoint(path, nullptr, p0.x, p0.y);
+    for (int i = 1; i < outCount; ++i) {
+        CGPoint pi = projectCamSpace(cam, clipped[i].x, clipped[i].y, clipped[i].z);
+        CGPathAddLineToPoint(path, nullptr, pi.x, pi.y);
+    }
+    CGPathCloseSubpath(path);
+}
+
+bool projectWorldPoint(const CameraBasis& cam, float wx, float wy, float wz, CGPoint& outPt, float* outDepth = nullptr) {
+    const GTAVec3 c = worldToCam(cam, wx, wy, wz);
+    if (c.z <= 0.25f) return false;
+    outPt = projectCamSpace(cam, c.x, c.y, c.z);
+    if (outDepth) *outDepth = c.z;
     return true;
 }
 
 void addWorldRingToPath(CGMutablePathRef path, const CameraBasis& cam,
                         float cx, float cy, float cz, float radius, int segments) {
     if (radius <= 0.05f || segments < 8) return;
-    bool prevValid = false;
-    CGPoint prevPt = CGPointZero;
-    for (int i = 0; i <= segments; ++i) {
+    constexpr float kNear = 0.25f;
+    GTAVec3 prevC = worldToCam(cam, cx + radius, cy, cz);
+    for (int i = 1; i <= segments; ++i) {
         const float a = (static_cast<float>(i) / static_cast<float>(segments)) * kTwoPi;
-        CGPoint pt;
-        if (projectWorldPoint(cam, cx + radius * std::cos(a), cy + radius * std::sin(a), cz, pt)) {
-            if (!prevValid) {
-                CGPathMoveToPoint(path, nullptr, pt.x, pt.y);
-            } else {
-                CGPathAddLineToPoint(path, nullptr, pt.x, pt.y);
+        const GTAVec3 curC = worldToCam(cam, cx + radius * std::cos(a), cy + radius * std::sin(a), cz);
+        GTAVec3 p0 = prevC, p1 = curC;
+        const bool in0 = (p0.z >= kNear);
+        const bool in1 = (p1.z >= kNear);
+        if (in0 || in1) {
+            if (!in0) {
+                const float t = (kNear - p0.z) / (p1.z - p0.z);
+                p0 = { p0.x + (p1.x - p0.x) * t, p0.y + (p1.y - p0.y) * t, kNear };
+            } else if (!in1) {
+                const float t = (kNear - p0.z) / (p1.z - p0.z);
+                p1 = { p0.x + (p1.x - p0.x) * t, p0.y + (p1.y - p0.y) * t, kNear };
             }
-            prevPt = pt;
-            prevValid = true;
-        } else {
-            prevValid = false;
+            const CGPoint s0 = projectCamSpace(cam, p0.x, p0.y, p0.z);
+            const CGPoint s1 = projectCamSpace(cam, p1.x, p1.y, p1.z);
+            CGPathMoveToPoint(path, nullptr, s0.x, s0.y);
+            CGPathAddLineToPoint(path, nullptr, s1.x, s1.y);
         }
+        prevC = curC;
     }
-    (void)prevPt;
 }
 
 } // namespace
@@ -384,7 +445,9 @@ void RealLifeEffectsIOS::clearAll() {
     dispatch_async(dispatch_get_main_queue(), ^{
         [gKillAudioPlayer stop];
         gKillAudioPlayer = nil;
-        gDomeFillLayer.path = nil;
+        gDomeFillLowerLayer.path = nil;
+        gDomeFillMidLayer.path = nil;
+        gDomeFillUpperLayer.path = nil;
         gDomeStrokeLayer.path = nil;
         gBurstLayer.path = nil;
         gKillImageView.hidden = YES;
@@ -403,22 +466,30 @@ void RealLifeEffectsIOS::renderOverlay(UIView* hostLayer,
     if (bounds.width < 10 || bounds.height < 10) return;
 
     // Ensure layers/views exist
-    if (!gDomeFillLayer) {
-        gDomeFillLayer = [CAShapeLayer layer];
-        gDomeFillLayer.zPosition = -10;
-        [hostLayer.layer insertSublayer:gDomeFillLayer atIndex:0];
+    if (!gDomeFillLowerLayer) {
+        gDomeFillUpperLayer = [CAShapeLayer layer];
+        gDomeFillUpperLayer.zPosition = -12;
+        [hostLayer.layer insertSublayer:gDomeFillUpperLayer atIndex:0];
+
+        gDomeFillMidLayer = [CAShapeLayer layer];
+        gDomeFillMidLayer.zPosition = -11;
+        [hostLayer.layer insertSublayer:gDomeFillMidLayer atIndex:1];
+
+        gDomeFillLowerLayer = [CAShapeLayer layer];
+        gDomeFillLowerLayer.zPosition = -10;
+        [hostLayer.layer insertSublayer:gDomeFillLowerLayer atIndex:2];
 
         gDomeStrokeLayer = [CAShapeLayer layer];
         gDomeStrokeLayer.fillColor = UIColor.clearColor.CGColor;
-        gDomeStrokeLayer.lineWidth = 1.6;
+        gDomeStrokeLayer.lineWidth = 2.2;
         gDomeStrokeLayer.zPosition = -9;
-        [hostLayer.layer insertSublayer:gDomeStrokeLayer atIndex:1];
+        [hostLayer.layer insertSublayer:gDomeStrokeLayer atIndex:3];
 
         gBurstLayer = [CAShapeLayer layer];
         gBurstLayer.fillColor = UIColor.clearColor.CGColor;
         gBurstLayer.lineWidth = 2.2;
         gBurstLayer.zPosition = -8;
-        [hostLayer.layer insertSublayer:gBurstLayer atIndex:2];
+        [hostLayer.layer insertSublayer:gBurstLayer atIndex:4];
     }
     if (!gKillImageView) {
         gKillImageView = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, 180, 180)];
@@ -487,14 +558,19 @@ void RealLifeEffectsIOS::renderOverlay(UIView* hostLayer,
     cam.tanHalfH = 0.7002075f;
     cam.tanHalfV = cam.tanHalfH / std::max(0.5f, static_cast<float>(bounds.width / bounds.height));
 
-    // --- 1. Render ZoneDomes ---
+    // --- 1. Render ZoneDomes (matches PC & Android ZoneDome.cpp) ---
     if (activeZones.empty()) {
-        gDomeFillLayer.path = nil;
+        gDomeFillLowerLayer.path = nil;
+        gDomeFillMidLayer.path = nil;
+        gDomeFillUpperLayer.path = nil;
         gDomeStrokeLayer.path = nil;
     } else {
         CGMutablePathRef strokePath = CGPathCreateMutable();
-        CGMutablePathRef fillPath = CGPathCreateMutable();
+        CGMutablePathRef lowerPath  = CGPathCreateMutable();
+        CGMutablePathRef midPath    = CGPathCreateMutable();
+        CGMutablePathRef upperPath  = CGPathCreateMutable();
         uint32_t primaryCol = activeZones[0].colorRGBA;
+        uint8_t primaryFlags = activeZones[0].flags;
         float primaryPulse = 1.0f;
         for (const auto& zn : activeZones) {
             float curR = zn.radius;
@@ -504,89 +580,86 @@ void RealLifeEffectsIOS::renderOverlay(UIView* hostLayer,
             }
             if (curR < 0.25f) continue;
             const bool isPulse = (zn.style == 3 || zn.style == 4);
-            const float pulse = isPulse ? (0.72f + 0.28f * std::sin(static_cast<float>(now) * zn.pulseSpeed * 3.2f)) : 1.0f;
+            const float pulse = isPulse ? (0.78f + 0.22f * std::sin(static_cast<float>(now) * zn.pulseSpeed * 3.2f)) : 1.0f;
             primaryCol = zn.colorRGBA;
+            primaryFlags = zn.flags;
             primaryPulse = pulse;
 
             const bool isCyl = (zn.style == 1 || zn.style == 4);
             const bool isSphere = (zn.style == 2);
             const bool wantWire = (zn.flags & 0x10) != 0; // FLAG_WIRE_GRID
-            const float h = isCyl ? zn.height : curR;
+            const float domeH = (zn.height > 0.5f) ? zn.height : curR;
 
-            // Smooth translucent dome/cylinder wall surface (matches Android ZoneDome)
-            const int kRings = 7;
-            const int kSlices = 28;
+            // Smooth translucent dome/cylinder wall split into 3 altitude bands (lower / mid / upper)
+            // with full 3D near-plane clipping so standing inside the zone shows the complete canopy.
+            const int kRings = 9;
+            const int kSlices = 36;
+            const float minAng = isSphere ? (-kPi * 0.5f) : -0.18f; // extend slightly below z like Android (-0.35)
+            const float maxAng = kPi * 0.5f;
             for (int r = 0; r < kRings; ++r) {
                 const float f0 = static_cast<float>(r) / static_cast<float>(kRings);
                 const float f1 = static_cast<float>(r + 1) / static_cast<float>(kRings);
-                const float ang0 = isSphere ? (-kPi * 0.5f + f0 * kPi) : (f0 * kPi * 0.5f);
-                const float ang1 = isSphere ? (-kPi * 0.5f + f1 * kPi) : (f1 * kPi * 0.5f);
-                const float z0 = isCyl ? (zn.z - 0.5f + (h + 0.5f) * f0) : (zn.z + curR * std::sin(ang0));
-                const float z1 = isCyl ? (zn.z - 0.5f + (h + 0.5f) * f1) : (zn.z + curR * std::sin(ang1));
+                const float ang0 = minAng + f0 * (maxAng - minAng);
+                const float ang1 = minAng + f1 * (maxAng - minAng);
+                const float z0 = isCyl ? (zn.z - 2.0f + (domeH + 2.0f) * f0) : (zn.z + domeH * std::sin(ang0));
+                const float z1 = isCyl ? (zn.z - 2.0f + (domeH + 2.0f) * f1) : (zn.z + domeH * std::sin(ang1));
                 const float r0 = isCyl ? curR : (curR * std::cos(ang0));
                 const float r1 = isCyl ? curR : (curR * std::cos(ang1));
+                CGMutablePathRef targetBand = (r < 3) ? lowerPath : ((r < 6) ? midPath : upperPath);
                 for (int s = 0; s < kSlices; ++s) {
                     const float t0 = (static_cast<float>(s) / static_cast<float>(kSlices)) * kTwoPi;
                     const float t1 = (static_cast<float>(s + 1) / static_cast<float>(kSlices)) * kTwoPi;
                     const float c0 = std::cos(t0), s0 = std::sin(t0);
                     const float c1 = std::cos(t1), s1 = std::sin(t1);
-                    CGPoint p00, p10, p11, p01;
-                    if (projectWorldPoint(cam, zn.x + r0 * c0, zn.y + r0 * s0, z0, p00) &&
-                        projectWorldPoint(cam, zn.x + r0 * c1, zn.y + r0 * s1, z0, p10) &&
-                        projectWorldPoint(cam, zn.x + r1 * c1, zn.y + r1 * s1, z1, p11) &&
-                        projectWorldPoint(cam, zn.x + r1 * c0, zn.y + r1 * s0, z1, p01)) {
-                        CGPathMoveToPoint(fillPath, nullptr, p00.x, p00.y);
-                        CGPathAddLineToPoint(fillPath, nullptr, p10.x, p10.y);
-                        CGPathAddLineToPoint(fillPath, nullptr, p11.x, p11.y);
-                        CGPathAddLineToPoint(fillPath, nullptr, p01.x, p01.y);
-                        CGPathCloseSubpath(fillPath);
-                    }
+                    addClippedQuadToPath(
+                        targetBand, cam,
+                        { zn.x + r0 * c0, zn.y + r0 * s0, z0 },
+                        { zn.x + r0 * c1, zn.y + r0 * s1, z0 },
+                        { zn.x + r1 * c1, zn.y + r1 * s1, z1 },
+                        { zn.x + r1 * c0, zn.y + r1 * s0, z1 });
                 }
             }
 
-            // Glowing ground base ring
-            addWorldRingToPath(strokePath, cam, zn.x, zn.y, zn.z + 0.12f, curR, 48);
+            // Glowing ground base ring (matches Android RenderBaseRing at zn.z - 0.15f)
+            addWorldRingToPath(strokePath, cam, zn.x, zn.y, zn.z - 0.15f, curR, 64);
 
             // Only draw wireframe ribs/rings when FLAG_WIRE_GRID (0x10) is set
             if (wantWire) {
                 for (int r = 1; r <= 3; ++r) {
                     const float frac = static_cast<float>(r) / 4.0f;
-                    const float ringZ = isCyl ? (zn.z + h * frac) : (zn.z + curR * std::sin(frac * (kPi * 0.5f)));
+                    const float ringZ = isCyl ? (zn.z + domeH * frac) : (zn.z + domeH * std::sin(frac * (kPi * 0.5f)));
                     const float ringR = isCyl ? curR : (curR * std::cos(frac * (kPi * 0.5f)));
-                    addWorldRingToPath(strokePath, cam, zn.x, zn.y, ringZ, ringR, 36);
-                }
-                for (int m = 0; m < 12; ++m) {
-                    const float ang = (static_cast<float>(m) / 12.0f) * kTwoPi;
-                    const float ca = std::cos(ang), sa = std::sin(ang);
-                    bool prevOk = false;
-                    for (int s = 0; s <= 10; ++s) {
-                        const float frac = static_cast<float>(s) / 10.0f;
-                        const float wz = isCyl ? (zn.z + h * frac) : (zn.z + curR * std::sin(frac * (kPi * 0.5f)));
-                        const float wr = isCyl ? curR : (curR * std::cos(frac * (kPi * 0.5f)));
-                        CGPoint pt;
-                        if (projectWorldPoint(cam, zn.x + wr * ca, zn.y + wr * sa, wz, pt)) {
-                            if (!prevOk) CGPathMoveToPoint(strokePath, nullptr, pt.x, pt.y);
-                            else CGPathAddLineToPoint(strokePath, nullptr, pt.x, pt.y);
-                            prevOk = true;
-                        } else {
-                            prevOk = false;
-                        }
-                    }
+                    addWorldRingToPath(strokePath, cam, zn.x, zn.y, ringZ, ringR, 40);
                 }
             }
         }
-        gDomeStrokeLayer.lineWidth = 2.6;
-        gDomeStrokeLayer.strokeColor = colorFromRGBA(primaryCol, 0.90f * primaryPulse).CGColor;
+        const float serverAlpha = static_cast<float>(primaryCol & 0xFFu) / 255.0f;
+        const float baseA = std::max(0.18f, std::min(0.45f, serverAlpha * 1.05f)) * primaryPulse;
+        const bool fadeTop = (primaryFlags & 0x04) != 0; // FLAG_FADE_TOP
+        gDomeFillLowerLayer.fillRule = kCAFillRuleNonZero;
+        gDomeFillLowerLayer.fillColor = colorFromRGBA(primaryCol, baseA).CGColor;
+        gDomeFillLowerLayer.path = lowerPath;
+
+        gDomeFillMidLayer.fillRule = kCAFillRuleNonZero;
+        gDomeFillMidLayer.fillColor = colorFromRGBA(primaryCol, baseA * (fadeTop ? 0.68f : 0.88f)).CGColor;
+        gDomeFillMidLayer.path = midPath;
+
+        gDomeFillUpperLayer.fillRule = kCAFillRuleNonZero;
+        gDomeFillUpperLayer.fillColor = colorFromRGBA(primaryCol, baseA * (fadeTop ? 0.38f : 0.72f)).CGColor;
+        gDomeFillUpperLayer.path = upperPath;
+
+        gDomeStrokeLayer.lineWidth = 2.4;
+        gDomeStrokeLayer.strokeColor = colorFromRGBA(primaryCol, 0.88f * primaryPulse).CGColor;
         gDomeStrokeLayer.shadowColor = colorFromRGBA(primaryCol, 1.0f).CGColor;
         gDomeStrokeLayer.shadowOffset = CGSizeZero;
         gDomeStrokeLayer.shadowRadius = 6.0;
-        gDomeStrokeLayer.shadowOpacity = 0.85;
+        gDomeStrokeLayer.shadowOpacity = 0.80;
         gDomeStrokeLayer.path = strokePath;
-        gDomeFillLayer.fillRule = kCAFillRuleNonZero;
-        gDomeFillLayer.fillColor = colorFromRGBA(primaryCol, 0.24f * primaryPulse).CGColor;
-        gDomeFillLayer.path = fillPath;
+
         CGPathRelease(strokePath);
-        CGPathRelease(fillPath);
+        CGPathRelease(lowerPath);
+        CGPathRelease(midPath);
+        CGPathRelease(upperPath);
     }
 
     // --- 2. Render KillFx 3D World Bursts ---

@@ -314,12 +314,17 @@ static bool hasValidStreamArchiveEntry(uintptr_t base, int model) {
     const uint32_t cdSize = *reinterpret_cast<const uint32_t*>(info + 0x0C);
     const uint8_t imgId   = info[0x07];
     if (cdSize == 0 || imgId >= 8) return false;
-    // Verify the IMG archive is actually mounted (non-zero stream handle at +0x2C);
-    // otherwise CdStreamThread dereferences NULL in OS_FileSetPosition -> SIGSEGV!
+    // Verify the IMG archive is actually mounted; otherwise CdStreamThread dereferences
+    // NULL in OS_FileSetPosition -> SIGSEGV fault=0x8!
+    // Note: In GTA:SA, CdStreamOpen returns (slot << 24), so slot 0 (gta3.img) legitimately
+    // has streamHandle == 0 while m_szName[0] != '\0'. Failed opens return 0xFFFFFFFF (-1).
     const uint8_t* fileEntry = reinterpret_cast<const uint8_t*>(
         base + kStreamingFilesBaseRVA + static_cast<size_t>(imgId) * kStreamingFileStride);
+    if (fileEntry[0] == '\0') return false;
     const uint32_t streamHandle = *reinterpret_cast<const uint32_t*>(fileEntry + 0x2C);
-    return streamHandle != 0;
+    if (streamHandle == 0xFFFFFFFFu) return false;
+    if (imgId > 0 && streamHandle == 0) return false;
+    return true;
 }
 
 bool GTAIOSMappedEngine::requestModel(int model, int flags) const {
@@ -622,6 +627,13 @@ void* GTAIOSMappedEngine::createVehicle(int modelId, const GTAVec3& position, fl
 bool GTAIOSMappedEngine::destroyVehicle(void* vehicle) const {
     const auto st = validate();
     if (!st.vehicleCoreReady || !vehicle) return false;
+    if (isWorldRunning()) {
+        int32_t vehHandle = getVehicleHandle(vehicle);
+        if (vehHandle > 0) {
+            runScriptCommand(0x00A6, "i", vehHandle); // DELETE_CAR
+            return true;
+        }
+    }
     auto* vtable = *reinterpret_cast<void* const* const*>(vehicle);
     if (!vtable || !vtable[1]) return false;
     // Virtual deleting destructor at vtable slot 1 handles every CVehicle subclass safely.
