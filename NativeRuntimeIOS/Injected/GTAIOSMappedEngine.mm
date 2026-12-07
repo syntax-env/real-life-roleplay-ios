@@ -71,6 +71,9 @@ constexpr uintptr_t kAtomicModelInfoVTableRVA   = 0x004A6588; // 0x4A6578 + 0x10
 constexpr uintptr_t kTimeStoreCountRVA          = 0x00600D78; // capacity 169
 constexpr int32_t   kTimeStoreVanillaCap        = 169;
 constexpr uintptr_t kTimeModelInfoVTableRVA     = 0x004A68F0; // 0x4A68E0 + 0x10
+constexpr uintptr_t kWeaponStoreCountRVA        = 0x006053E0; // capacity 51 (stride 0x50)
+constexpr int32_t   kWeaponStoreVanillaCap      = 51;
+constexpr uintptr_t kWeaponModelInfoVTableRVA   = 0x004A6BC0; // CWeaponModelInfo vtable
 constexpr size_t    kPlayerInfoStride           = 0x1D8;
 constexpr size_t    kPedPoolStride              = 0x9C8;
 constexpr size_t    kCivilianPedAllocationSize  = 0x988;
@@ -858,6 +861,7 @@ static AddModelFn gOrigAddPedModel = nullptr;
 static AddModelFn gOrigAddVehicleModel = nullptr;
 static AddModelFn gOrigAddAtomicModel = nullptr;
 static AddModelFn gOrigAddTimeModel = nullptr;
+static AddModelFn gOrigAddWeaponModel = nullptr;
 static uintptr_t  gLimitHookGtasaBase = 0;
 
 static void* allocateHeapModelInfo(int modelId, size_t sizeBytes, uintptr_t vtableRva,
@@ -944,6 +948,17 @@ static void* RLHookAddTimeModel(int modelId) {
     return allocateHeapModelInfo(modelId, 0x50, kTimeModelInfoVTableRVA, false, true);
 }
 
+static void* RLHookAddWeaponModel(int modelId) {
+    const uintptr_t base = gLimitHookGtasaBase;
+    if (base && gOrigAddWeaponModel) {
+        const int32_t count = *reinterpret_cast<const int32_t*>(base + kWeaponStoreCountRVA);
+        if (count < kWeaponStoreVanillaCap) {
+            return gOrigAddWeaponModel(modelId);
+        }
+    }
+    return allocateHeapModelInfo(modelId, 0x50, kWeaponModelInfoVTableRVA, false, false);
+}
+
 using DisplayScreenCtorFn = void* (*)(void*);
 static DisplayScreenCtorFn gOrigDisplaySettingsScreenCtor = nullptr;
 
@@ -996,6 +1011,9 @@ bool GTAIOSMappedEngine::installModelLimitAdjusterHooks() const {
     hooks.install("CModelInfo::AddTimeModel",
                   reinterpret_cast<void*>(&RLHookAddTimeModel),
                   reinterpret_cast<void**>(&gOrigAddTimeModel));
+    hooks.install("CModelInfo::AddWeaponModel",
+                  reinterpret_cast<void*>(&RLHookAddWeaponModel),
+                  reinterpret_cast<void**>(&gOrigAddWeaponModel));
     hooks.install("DisplaySettingsScreen::ctor",
                   reinterpret_cast<void*>(&RLHookDisplaySettingsScreenCtor),
                   reinterpret_cast<void**>(&gOrigDisplaySettingsScreenCtor));
