@@ -2891,7 +2891,9 @@ struct SampIOSSession::Impl {
             pendingLocalModel = -1;
             pendingLocalModelAttempts = 0;
         } else if (worldReady && ++pendingLocalModelAttempts >= 5 && pendingLocalModel == model) {
-            emitChat(0xFFAA44FF, "Skin " + std::to_string(model) + " could not be loaded (missing model in data).");
+            std::string diag;
+            runOnMainSync([&] { diag = GTAIOSMappedEngine::shared().describeModelStreamState(model); });
+            emitChat(0xFFAA44FF, "Skin " + std::to_string(model) + " could not be loaded (" + diag + ").");
             pendingLocalModel = -1;
             pendingLocalModelAttempts = 0;
         }

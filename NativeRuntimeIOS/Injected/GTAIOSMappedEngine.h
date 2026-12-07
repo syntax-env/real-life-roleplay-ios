@@ -40,6 +40,7 @@ public:
     bool loadRequestedModels() const;
     bool isModelLoaded(int model) const;
     bool prepareModel(int model, int flags = 8) const;
+    std::string describeModelStreamState(int model) const;
 
     bool setPedModelIndex(void* ped, unsigned model) const;
     bool changePedModel(void* ped, int model, int flags = 8) const;

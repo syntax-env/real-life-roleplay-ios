@@ -314,17 +314,12 @@ static bool hasValidStreamArchiveEntry(uintptr_t base, int model) {
     const uint32_t cdSize = *reinterpret_cast<const uint32_t*>(info + 0x0C);
     const uint8_t imgId   = info[0x07];
     if (cdSize == 0 || imgId >= 8) return false;
-    // Verify the IMG archive is actually mounted; otherwise CdStreamThread dereferences
-    // NULL in OS_FileSetPosition -> SIGSEGV fault=0x8!
-    // Note: In GTA:SA, CdStreamOpen returns (slot << 24), so slot 0 (gta3.img) legitimately
-    // has streamHandle == 0 while m_szName[0] != '\0'. Failed opens return 0xFFFFFFFF (-1).
+    // Verify the IMG archive is actually mounted (non-zero stream handle at +0x2C);
+    // otherwise CdStreamThread dereferences NULL in OS_FileSetPosition -> SIGSEGV fault=0x8!
     const uint8_t* fileEntry = reinterpret_cast<const uint8_t*>(
         base + kStreamingFilesBaseRVA + static_cast<size_t>(imgId) * kStreamingFileStride);
-    if (fileEntry[0] == '\0') return false;
     const uint32_t streamHandle = *reinterpret_cast<const uint32_t*>(fileEntry + 0x2C);
-    if (streamHandle == 0xFFFFFFFFu) return false;
-    if (imgId > 0 && streamHandle == 0) return false;
-    return true;
+    return streamHandle != 0;
 }
 
 bool GTAIOSMappedEngine::requestModel(int model, int flags) const {
@@ -378,6 +373,30 @@ bool GTAIOSMappedEngine::prepareModel(int model, int flags) const {
     }
     loadRequestedModels();
     return isModelLoaded(model);
+}
+
+std::string GTAIOSMappedEngine::describeModelStreamState(int model) const {
+    const uintptr_t base = imageBase();
+    if (!base || model < 0 || model >= 20000) return "invalid";
+    void* mi = reinterpret_cast<void* const*>(base + kModelInfoPtrsRVA)[model];
+    const uint8_t* info = reinterpret_cast<const uint8_t*>(
+        base + kStreamingModelInfoBaseRVA + static_cast<size_t>(model) * kStreamingModelStride);
+    const uint8_t loadState = info[0x10];
+    const uint8_t imgId = info[0x07];
+    const uint32_t cdSize = *reinterpret_cast<const uint32_t*>(info + 0x0C);
+    uint32_t handle = 0;
+    const char* fname = "";
+    if (imgId < 8) {
+        const uint8_t* fe = reinterpret_cast<const uint8_t*>(
+            base + kStreamingFilesBaseRVA + static_cast<size_t>(imgId) * kStreamingFileStride);
+        handle = *reinterpret_cast<const uint32_t*>(fe + 0x2C);
+        fname = reinterpret_cast<const char*>(fe);
+    }
+    char buf[160];
+    std::snprintf(buf, sizeof(buf), "mi=%d st=%u cd=%u img=%u h=0x%x f=%.24s",
+                  mi ? 1 : 0, (unsigned)loadState, (unsigned)cdSize, (unsigned)imgId,
+                  (unsigned)handle, fname ? fname : "");
+    return std::string(buf);
 }
 
 static bool hasValidColModel(uintptr_t base, int modelId) {
