@@ -313,7 +313,7 @@ static bool hasValidStreamArchiveEntry(uintptr_t base, int model) {
     if (info[0x10] == 1) return true; // already LOADSTATE_LOADED
     const uint32_t cdSize = *reinterpret_cast<const uint32_t*>(info + 0x0C);
     const uint8_t imgId   = info[0x07];
-    if (cdSize == 0 || imgId == 0 || imgId >= 8) return false;
+    if (cdSize == 0 || imgId >= 8) return false;
     // Verify the IMG archive is actually mounted (non-zero stream handle at +0x2C);
     // otherwise CdStreamThread dereferences NULL in OS_FileSetPosition -> SIGSEGV!
     const uint8_t* fileEntry = reinterpret_cast<const uint8_t*>(
@@ -394,7 +394,7 @@ bool GTAIOSMappedEngine::setPedModelIndex(void* ped, unsigned model) const {
 
 bool GTAIOSMappedEngine::changePedModel(void* ped, int model, int flags) const {
     if (!ped || model < 0 || model >= 20000) return false;
-    if (!prepareModel(model, flags)) return false;
+    if (model != 0 && !prepareModel(model, flags)) return false;
     // For the local player ped (CJ), raw CPed::SetModelIndex does not destroy the
     // existing RW clump/clothes, leaving CJ visually unchanged. Use GTA's native
     // SET_PLAYER_MODEL (0x09C7) which cleanly swaps the local player's mesh.
