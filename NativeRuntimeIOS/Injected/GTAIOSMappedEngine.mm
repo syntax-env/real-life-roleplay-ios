@@ -1605,38 +1605,111 @@ bool GTAIOSMappedEngine::loadCustomTextureDatabase(const char* name) const {
         return true;
     }
 
-    // Verify .txt, .tmb, .toc, and .dat all exist AND have non-zero size!
-    // Empty 0-byte .pvr.tmb / .pvr.toc files (common in Android-exported TXD Tool packs)
-    // crash GTA:SA iOS at gtasa+0x2bfc00; checking size > 0 skips them and picks .unc.
+    // Strictly validate .txt, .tmb, .toc, and .dat consistency BEFORE calling GTA:SA iOS's
+    // TextureDatabaseRuntime::Load. GTA:SA iOS has a NULL-deref bug in SortEntries (gtasa+0x2bfc00)
+    // whenever LoadThumbs fails or a .tmb/.toc/.dat pack doesn't match its .txt entry count
+    // (e.g. 0-byte .pvr.* stubs or mismatched .unc.toc from a different modpack).
     // Exact TextureDatabaseFormat enum values (verified against TextureDatabase.h & gtasa 2.2.21):
     //   DF_UNC = 0, DF_DXT = 1, DF_360 = 2, DF_PS3 = 3, DF_PVR = 4, DF_ETC = 5, DF_Default = 6.
     NSFileManager *fm = [NSFileManager defaultManager];
     NSURL *docs = [[fm URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
     NSURL *gd = [docs URLByAppendingPathComponent:@"gamedata" isDirectory:YES];
     NSString *nsName = [NSString stringWithUTF8String:name];
-    auto hasNonEmptyFile = [&](NSArray<NSString *> *relPaths) -> bool {
+    auto resolveNonEmptyFile = [&](NSArray<NSString *> *relPaths, uint64_t *sizeOut) -> NSString * {
         for (NSString *p in relPaths) {
             NSString *full = [gd URLByAppendingPathComponent:p].path;
             NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
-            if (attrs && [attrs[NSFileSize] unsignedLongLongValue] > 0) return true;
+            uint64_t sz = attrs ? [attrs[NSFileSize] unsignedLongLongValue] : 0;
+            if (sz > 0) {
+                if (sizeOut) *sizeOut = sz;
+                return full;
+            }
         }
-        return false;
+        return nil;
     };
-    if (!hasNonEmptyFile(@[
-            [NSString stringWithFormat:@"texdb/%@/%@.txt", nsName, nsName],
-            [NSString stringWithFormat:@"texdb/%@.txt", nsName]])) {
-        return false;
+
+    uint64_t txtSize = 0;
+    NSString *txtPath = resolveNonEmptyFile(@[
+        [NSString stringWithFormat:@"texdb/%@/%@.txt", nsName, nsName],
+        [NSString stringWithFormat:@"texdb/%@.txt", nsName]
+    ], &txtSize);
+    if (!txtPath) return false;
+
+    // Count entries in .txt so we can verify .toc and .tmb match before letting GTA parse them.
+    NSString *txtContent = [NSString stringWithContentsOfFile:txtPath encoding:NSUTF8StringEncoding error:nil];
+    if (!txtContent) {
+        txtContent = [NSString stringWithContentsOfFile:txtPath encoding:NSISOLatin1StringEncoding error:nil];
     }
+    if (!txtContent) return false;
+    size_t totalEntries = 0;
+    size_t nonAffiliateEntries = 0;
+    for (NSString *rawLine in [txtContent componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        NSString *line = [rawLine stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (line.length == 0 || [line hasPrefix:@"cat="] || [line hasPrefix:@"#"] || [line hasPrefix:@";"]) continue;
+        if (![line containsString:@"\""]) continue;
+        totalEntries++;
+        if (![line containsString:@"affiliate="]) {
+            nonAffiliateEntries++;
+        }
+    }
+    if (totalEntries == 0 || nonAffiliateEntries == 0) return false;
+
     auto hasValidTriplet = [&](NSString *ext) -> bool {
-        return hasNonEmptyFile(@[
-                   [NSString stringWithFormat:@"texdb/%@/%@.%@.tmb", nsName, nsName, ext],
-                   [NSString stringWithFormat:@"texdb/%@.%@.tmb", nsName, ext]]) &&
-               hasNonEmptyFile(@[
-                   [NSString stringWithFormat:@"texdb/%@/%@.%@.toc", nsName, nsName, ext],
-                   [NSString stringWithFormat:@"texdb/%@.%@.toc", nsName, ext]]) &&
-               hasNonEmptyFile(@[
-                   [NSString stringWithFormat:@"texdb/%@/%@.%@.dat", nsName, nsName, ext],
-                   [NSString stringWithFormat:@"texdb/%@.%@.dat", nsName, ext]]);
+        uint64_t tmbSize = 0, tocSize = 0, datSize = 0;
+        NSString *tmbPath = resolveNonEmptyFile(@[
+            [NSString stringWithFormat:@"texdb/%@/%@.%@.tmb", nsName, nsName, ext],
+            [NSString stringWithFormat:@"texdb/%@.%@.tmb", nsName, ext]
+        ], &tmbSize);
+        NSString *tocPath = resolveNonEmptyFile(@[
+            [NSString stringWithFormat:@"texdb/%@/%@.%@.toc", nsName, nsName, ext],
+            [NSString stringWithFormat:@"texdb/%@.%@.toc", nsName, ext]
+        ], &tocSize);
+        NSString *datPath = resolveNonEmptyFile(@[
+            [NSString stringWithFormat:@"texdb/%@/%@.%@.dat", nsName, nsName, ext],
+            [NSString stringWithFormat:@"texdb/%@.%@.dat", nsName, ext]
+        ], &datSize);
+        if (!tmbPath || !tocPath || !datPath) return false;
+
+        // 1. Validate .toc: must be (totalEntries + 1) * 4 bytes and toc[0] == datSize.
+        if (tocSize != (uint64_t)(totalEntries + 1) * 4ULL) {
+            NSLog(@"[RealLifeTexDB] Skipping %@.%@: .toc size %llu != expected %llu (%zu entries in .txt)",
+                  nsName, ext, tocSize, (uint64_t)(totalEntries + 1) * 4ULL, totalEntries);
+            return false;
+        }
+        NSData *tocData = [NSData dataWithContentsOfFile:tocPath];
+        if (!tocData || tocData.length < 4) return false;
+        uint32_t tocDatSize = 0;
+        std::memcpy(&tocDatSize, tocData.bytes, sizeof(uint32_t));
+        if ((uint64_t)tocDatSize != datSize) {
+            NSLog(@"[RealLifeTexDB] Skipping %@.%@: .toc header datSize %u != .dat size %llu",
+                  nsName, ext, tocDatSize, datSize);
+            return false;
+        }
+
+        // 2. Validate .tmb: walk 12-byte record headers and verify exact EOF and record count.
+        NSData *tmbData = [NSData dataWithContentsOfFile:tmbPath];
+        if (!tmbData || tmbData.length < 16) return false;
+        const uint8_t *bytes = static_cast<const uint8_t *>(tmbData.bytes);
+        size_t len = tmbData.length;
+        size_t off = 0;
+        size_t parsedRecords = 0;
+        while (off + 12 <= len) {
+            uint32_t sz = 0;
+            std::memcpy(&sz, bytes + off + 8, sizeof(uint32_t));
+            if (sz < 4 || off + 12 + (size_t)sz > len) {
+                NSLog(@"[RealLifeTexDB] Skipping %@.%@: corrupt .tmb record %zu (sz=%u, off=%zu, len=%zu)",
+                      nsName, ext, parsedRecords, sz, off, len);
+                return false;
+            }
+            off += 12 + (size_t)sz;
+            parsedRecords++;
+        }
+        if (off != len || (parsedRecords != nonAffiliateEntries && parsedRecords != totalEntries)) {
+            NSLog(@"[RealLifeTexDB] Skipping %@.%@: .tmb records=%zu endOff=%zu/%zu (expected %zu/%zu)",
+                  nsName, ext, parsedRecords, off, len, nonAffiliateEntries, totalEntries);
+            return false;
+        }
+        return true;
     };
 
     struct FmtCandidate { const char* ext; int fmt; };
