@@ -1607,7 +1607,9 @@ bool GTAIOSMappedEngine::loadCustomTextureDatabase(const char* name) const {
 
     // Verify .txt, .tmb, .toc, and .dat all exist AND have non-zero size!
     // Empty 0-byte .pvr.tmb / .pvr.toc files (common in Android-exported TXD Tool packs)
-    // crash GTA:SA iOS at gtasa+0x2bfc00; checking size > 0 skips them and picks .unc (format 4).
+    // crash GTA:SA iOS at gtasa+0x2bfc00; checking size > 0 skips them and picks .unc.
+    // Exact TextureDatabaseFormat enum values (verified against TextureDatabase.h & gtasa 2.2.21):
+    //   DF_UNC = 0, DF_DXT = 1, DF_360 = 2, DF_PS3 = 3, DF_PVR = 4, DF_ETC = 5, DF_Default = 6.
     NSFileManager *fm = [NSFileManager defaultManager];
     NSURL *docs = [[fm URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
     NSURL *gd = [docs URLByAppendingPathComponent:@"gamedata" isDirectory:YES];
@@ -1639,8 +1641,8 @@ bool GTAIOSMappedEngine::loadCustomTextureDatabase(const char* name) const {
 
     struct FmtCandidate { const char* ext; int fmt; };
     static const FmtCandidate kCandidates[] = {
-        { "pvr", 6 },
-        { "unc", 4 },
+        { "pvr", 4 }, // DF_PVR
+        { "unc", 0 }, // DF_UNC
     };
     for (const auto& cand : kCandidates) {
         if (!hasValidTriplet([NSString stringWithUTF8String:cand.ext])) continue;
