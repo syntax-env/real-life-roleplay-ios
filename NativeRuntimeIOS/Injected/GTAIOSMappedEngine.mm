@@ -112,11 +112,11 @@ constexpr uintptr_t kRwStreamCloseRVA           = 0x002BA71C;
 constexpr uintptr_t kRpClumpDestroyRVA          = 0x002C35CC;
 constexpr uintptr_t kRwImageCreateRVA           = 0x002ADC5C;
 constexpr uintptr_t kRwImageAllocatePixelsRVA   = 0x002ADD94;
-constexpr uintptr_t kRwImageFindRasterFormatRVA = 0x002AF430;
+constexpr uintptr_t kRwImageFindRasterFormatRVA = 0x002AEF80; // RwImageFindRasterFormat(img, type, &w, &h, &d, &flags)
 constexpr uintptr_t kRwImageDestroyRVA          = 0x002ADCD0;
-constexpr uintptr_t kRwRasterCreateRVA          = 0x002AEF44;
-constexpr uintptr_t kRwRasterSetFromImageRVA    = 0x002AF018;
-constexpr uintptr_t kRwRasterDestroyRVA         = 0x002AF0E0;
+constexpr uintptr_t kRwRasterCreateRVA          = 0x002AF350; // RwRasterCreate(w, h, depth, flags)
+constexpr uintptr_t kRwRasterSetFromImageRVA    = 0x002AEF44; // RwRasterSetFromImage(raster, image)
+constexpr uintptr_t kRwRasterDestroyRVA         = 0x002AF0E0; // RwRasterDestroy(raster)
 constexpr uintptr_t kRwTextureCreateRVA         = 0x002B04E8;
 constexpr uintptr_t kRwTextureSetNameRVA        = 0x002B0574;
 constexpr uintptr_t kRwTextureDestroyRVA        = 0x002B03EC; // RwTextureDestroy(RwTexture*)
@@ -779,7 +779,9 @@ bool GTAIOSMappedEngine::destroyVehicle(void* vehicle) const {
         int32_t vehHandle = getVehicleHandle(vehicle);
         if (vehHandle > 0) {
             runScriptCommand(0x00A6, "i", vehHandle); // DELETE_CAR
-            return true;
+            if (getVehicleByHandle(vehHandle) != vehicle) {
+                return true;
+            }
         }
     }
     auto* vtable = *reinterpret_cast<void* const* const*>(vehicle);
@@ -788,6 +790,22 @@ bool GTAIOSMappedEngine::destroyVehicle(void* vehicle) const {
     using DeletingDtorFn = void (*)(void*);
     reinterpret_cast<DeletingDtorFn>(vtable[1])(vehicle);
     return true;
+}
+
+void GTAIOSMappedEngine::destroyAllPoolVehicles() const {
+    const uintptr_t base = imageBase();
+    if (!base || !isWorldRunning()) return;
+    const void* pool = *reinterpret_cast<void* const*>(base + kVehiclePoolPtrRVA);
+    if (!pool) return;
+    uint8_t* objs = *reinterpret_cast<uint8_t* const*>(bytes(pool) + 0x00);
+    const uint8_t* flags = *reinterpret_cast<const uint8_t* const*>(bytes(pool) + 0x08);
+    const int32_t size = *reinterpret_cast<const int32_t*>(bytes(pool) + 0x10);
+    if (!objs || !flags || size <= 0 || size > 4096) return;
+    for (int32_t i = 0; i < size; ++i) {
+        if ((flags[i] & 0x80u) != 0) continue; // free slot
+        void* veh = objs + static_cast<size_t>(i) * kVehiclePoolStride;
+        destroyVehicle(veh);
+    }
 }
 
 bool GTAIOSMappedEngine::setVehicleHealth(void* vehicle, float health) const {
@@ -1341,9 +1359,6 @@ bool GTAIOSMappedEngine::dismissMobileMenuScreens() const {
             }
         }
     }
-    // Exact native post-teardown resume from gtasa 0x1001db978..0x1001db99c:
-    // initializes CTouchInterface widgets (0x1f7d40) & clears CPad lockout!
-    reinterpret_cast<void (*)()>(base + kMobileMenuResumeGameFnRVA)();
     menu[0x74] = 0; // m_bActive / pause flag (0x790E5C)
     return true;
 }
@@ -1468,7 +1483,7 @@ bool GTAIOSMappedEngine::applySampLoadingScene() const {
     runScriptCommand(0x02EA, ""); // CLEAR_CUTSCENE (stops any intro audio/cutscene)
     runScriptCommand(0x02A3, "i", 0); // SET_WIDESCREEN_BORDERS 0
     suppressSinglePlayerTraffic();
-    setDisplayHud(true);
+    setDisplayHud(false);
     setDisplayRadar(false);
     setPlayerControllable(false);
     setPlayerInterior(0);

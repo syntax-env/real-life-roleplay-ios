@@ -2752,6 +2752,7 @@ struct SampIOSSession::Impl {
                 auto& engine = GTAIOSMappedEngine::shared();
                 for (void* ped : peds) engine.destroyRemoteCivilianPed(ped);
                 for (void* veh : vehs) engine.destroyVehicle(veh);
+                engine.destroyAllPoolVehicles();
                 for (void* obj : objs) engine.destroyWorldObject(obj);
                 for (int32_t p : pickups) engine.destroyScriptPickup(p);
                 for (int32_t m : icons) engine.destroyScriptMapIcon(m);
@@ -3026,11 +3027,23 @@ struct SampIOSSession::Impl {
         (void)params;
         clearRemotePlayers();
         localSpectating = false;
+        localSpawnPending = false;
         {
             std::lock_guard<std::mutex> lock(mutex);
             current.localSpawned = false;
             current.gameplayActive = false;
         }
+#if defined(__APPLE__)
+        runOnMainSync([] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            if (engine.isWorldRunning()) {
+                engine.destroyAllPoolVehicles();
+                engine.applySampLoadingScene();
+            }
+        });
+        PedClothesIOS::shared().clearAll();
+        RealLifeEffectsIOS::shared().clearAll();
+#endif
         emitChat(0xA9C4E4FF, "The server is restarting...");
     }
 

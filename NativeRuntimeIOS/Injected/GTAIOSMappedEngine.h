@@ -69,6 +69,7 @@ public:
     void* createVehicle(int modelId, const GTAVec3& position, float headingRadians,
                         int color1 = -1, int color2 = -1, float health = 1000.0f) const;
     bool destroyVehicle(void* vehicle) const;
+    void destroyAllPoolVehicles() const;
     bool setVehicleHealth(void* vehicle, float health) const;
     bool setVehicleColors(void* vehicle, int color1, int color2) const;
     int32_t getVehicleHandle(void* vehicle) const;
