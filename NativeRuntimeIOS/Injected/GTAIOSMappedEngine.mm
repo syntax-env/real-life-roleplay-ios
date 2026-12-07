@@ -71,9 +71,12 @@ constexpr uintptr_t kAtomicModelInfoVTableRVA   = 0x004A6588; // 0x4A6578 + 0x10
 constexpr uintptr_t kTimeStoreCountRVA          = 0x00600D78; // capacity 169
 constexpr int32_t   kTimeStoreVanillaCap        = 169;
 constexpr uintptr_t kTimeModelInfoVTableRVA     = 0x004A68F0; // 0x4A68E0 + 0x10
-constexpr uintptr_t kWeaponStoreCountRVA        = 0x006053E0; // capacity 51 (stride 0x50)
+constexpr uintptr_t kWeaponStoreCountRVA        = 0x00604250; // capacity 51 (stride 0x58)
 constexpr int32_t   kWeaponStoreVanillaCap      = 51;
 constexpr uintptr_t kWeaponModelInfoVTableRVA   = 0x004A6BC0; // CWeaponModelInfo vtable
+constexpr uintptr_t kClumpStoreCountRVA         = 0x006053E0; // capacity 92 (stride 0x50)
+constexpr int32_t   kClumpStoreVanillaCap       = 92;
+constexpr uintptr_t kClumpModelInfoVTableRVA    = 0x004A6788; // CClumpModelInfo vtable
 constexpr size_t    kPlayerInfoStride           = 0x1D8;
 constexpr size_t    kPedPoolStride              = 0x9C8;
 constexpr size_t    kCivilianPedAllocationSize  = 0x988;
@@ -862,6 +865,7 @@ static AddModelFn gOrigAddVehicleModel = nullptr;
 static AddModelFn gOrigAddAtomicModel = nullptr;
 static AddModelFn gOrigAddTimeModel = nullptr;
 static AddModelFn gOrigAddWeaponModel = nullptr;
+static AddModelFn gOrigAddClumpModel = nullptr;
 static uintptr_t  gLimitHookGtasaBase = 0;
 
 static void* allocateHeapModelInfo(int modelId, size_t sizeBytes, uintptr_t vtableRva,
@@ -956,7 +960,18 @@ static void* RLHookAddWeaponModel(int modelId) {
             return gOrigAddWeaponModel(modelId);
         }
     }
-    return allocateHeapModelInfo(modelId, 0x50, kWeaponModelInfoVTableRVA, false, false);
+    return allocateHeapModelInfo(modelId, 0x58, kWeaponModelInfoVTableRVA, false, false);
+}
+
+static void* RLHookAddClumpModel(int modelId) {
+    const uintptr_t base = gLimitHookGtasaBase;
+    if (base && gOrigAddClumpModel) {
+        const int32_t count = *reinterpret_cast<const int32_t*>(base + kClumpStoreCountRVA);
+        if (count < kClumpStoreVanillaCap) {
+            return gOrigAddClumpModel(modelId);
+        }
+    }
+    return allocateHeapModelInfo(modelId, 0x50, kClumpModelInfoVTableRVA, false, false);
 }
 
 using DisplayScreenCtorFn = void* (*)(void*);
@@ -1014,6 +1029,9 @@ bool GTAIOSMappedEngine::installModelLimitAdjusterHooks() const {
     hooks.install("CModelInfo::AddWeaponModel",
                   reinterpret_cast<void*>(&RLHookAddWeaponModel),
                   reinterpret_cast<void**>(&gOrigAddWeaponModel));
+    hooks.install("CModelInfo::AddClumpModel",
+                  reinterpret_cast<void*>(&RLHookAddClumpModel),
+                  reinterpret_cast<void**>(&gOrigAddClumpModel));
     hooks.install("DisplaySettingsScreen::ctor",
                   reinterpret_cast<void*>(&RLHookDisplaySettingsScreenCtor),
                   reinterpret_cast<void**>(&gOrigDisplaySettingsScreenCtor));

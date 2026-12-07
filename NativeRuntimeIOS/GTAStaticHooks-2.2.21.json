@@ -59,6 +59,12 @@
     },
     {
       "name": "CModelInfo::AddWeaponModel",
+      "rva": "0x0022DB30",
+      "expected_bytes": ["0xF4", "0x4F", "0xBE", "0xA9", "0xFD", "0x7B", "0x01", "0xA9"],
+      "enabled": true
+    },
+    {
+      "name": "CModelInfo::AddClumpModel",
       "rva": "0x0022DB88",
       "expected_bytes": ["0xF4", "0x4F", "0xBE", "0xA9", "0xFD", "0x7B", "0x01", "0xA9"],
       "enabled": true
