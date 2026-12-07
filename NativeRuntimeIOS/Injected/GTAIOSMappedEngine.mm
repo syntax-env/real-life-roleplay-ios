@@ -53,6 +53,7 @@ constexpr uintptr_t kMobileMenuUnloadFnRVA      = 0x001DD534; // MobileMenu::Unl
 constexpr uintptr_t kMobileMenuStartGameFlagRVA = 0x00790E55; // gMobileMenu (0x790DE8) + 0x6D
 constexpr uintptr_t kScriptCommandTableRVA      = 0x0049AB08; // 27 x {fn, adj} CRunningScript::ProcessCommands* table
 constexpr uintptr_t kScriptBucket0FnRVA         = 0x000DD1B4; // ProcessCommands0To99 anchor
+constexpr uintptr_t kPtrNodeDoubleLinkPoolPtrRVA = 0x00734FC8; // CPools::ms_pPtrNodeDoubleLinkPool
 constexpr uintptr_t kPedPoolPtrRVA              = 0x00734FD8; // CPools::ms_pPedPool
 constexpr uintptr_t kVehiclePoolPtrRVA          = 0x00734FE0; // CPools::ms_pVehiclePool
 constexpr size_t    kVehiclePoolStride          = 0xC68;
@@ -824,11 +825,29 @@ bool GTAIOSMappedEngine::taskLeaveVehicle(int32_t vehHandle) const {
     return true;
 }
 
+static bool hasFreePtrNodeDoubleLinks(uintptr_t base, int minFree) {
+    if (!base) return false;
+    const void* pool = *reinterpret_cast<void* const*>(base + kPtrNodeDoubleLinkPoolPtrRVA);
+    if (!pool) return false;
+    const uint8_t* flags = *reinterpret_cast<const uint8_t* const*>(bytes(pool) + 0x08);
+    const int32_t size = *reinterpret_cast<const int32_t*>(bytes(pool) + 0x10);
+    if (!flags || size <= 0 || size > 200000) return false;
+    int freeCount = 0;
+    for (int32_t i = 0; i < size; ++i) {
+        if ((flags[i] & 0x80u) != 0) {
+            if (++freeCount >= minFree) return true;
+        }
+    }
+    return false;
+}
+
 void* GTAIOSMappedEngine::createWorldObject(int modelId, const GTAVec3& position,
                                             float rxDeg, float ryDeg, float rzDeg) const {
     const auto st = validate();
     if (!st.objectCoreReady || !isWorldRunning() || modelId <= 0 || modelId >= 20000 ||
         !std::isfinite(rxDeg) || !std::isfinite(ryDeg) || !std::isfinite(rzDeg)) return nullptr;
+    // Never let CWorld::Add overflow CPools::ms_pPtrNodeDoubleLinkPool (returns NULL -> SIGSEGV at gtasa+0x1607e0).
+    if (!hasFreePtrNodeDoubleLinks(imageBase(), 128)) return nullptr;
     if (!prepareModel(modelId, 8)) return nullptr;
     if (!hasValidColModel(imageBase(), modelId)) return nullptr;
 
