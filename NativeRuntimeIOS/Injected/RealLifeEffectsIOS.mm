@@ -217,11 +217,25 @@ void addClippedQuadToPath(CGMutablePathRef path, const CameraBasis& cam,
         }
     }
     if (outCount < 3) return;
-    CGPoint p0 = projectCamSpace(cam, clipped[0].x, clipped[0].y, clipped[0].z);
-    CGPathMoveToPoint(path, nullptr, p0.x, p0.y);
-    for (int i = 1; i < outCount; ++i) {
-        CGPoint pi = projectCamSpace(cam, clipped[i].x, clipped[i].y, clipped[i].z);
-        CGPathAddLineToPoint(path, nullptr, pi.x, pi.y);
+    CGPoint pts[8];
+    for (int i = 0; i < outCount; ++i) {
+        pts[i] = projectCamSpace(cam, clipped[i].x, clipped[i].y, clipped[i].z);
+    }
+    // Enforce uniform 2D winding (area2 > 0) so front and back dome faces never
+    // cancel each other out under kCAFillRuleNonZero (which creates hollow cutouts).
+    double area2 = 0.0;
+    for (int i = 0; i < outCount; ++i) {
+        const CGPoint& a = pts[i];
+        const CGPoint& b = pts[(i + 1) % outCount];
+        area2 += (a.x * b.y - b.x * a.y);
+    }
+    if (std::fabs(area2) < 0.5) return;
+    if (area2 > 0.0) {
+        CGPathMoveToPoint(path, nullptr, pts[0].x, pts[0].y);
+        for (int i = 1; i < outCount; ++i) CGPathAddLineToPoint(path, nullptr, pts[i].x, pts[i].y);
+    } else {
+        CGPathMoveToPoint(path, nullptr, pts[outCount - 1].x, pts[outCount - 1].y);
+        for (int i = outCount - 2; i >= 0; --i) CGPathAddLineToPoint(path, nullptr, pts[i].x, pts[i].y);
     }
     CGPathCloseSubpath(path);
 }
@@ -558,7 +572,7 @@ void RealLifeEffectsIOS::renderOverlay(UIView* hostLayer,
     cam.tanHalfH = 0.7002075f;
     cam.tanHalfV = cam.tanHalfH / std::max(0.5f, static_cast<float>(bounds.width / bounds.height));
 
-    // --- 1. Render ZoneDomes (matches PC & Android ZoneDome.cpp) ---
+    // --- 1. Render ZoneDomes (smooth single-pass glass dome matching PC & Android) ---
     if (activeZones.empty()) {
         gDomeFillLowerLayer.path = nil;
         gDomeFillMidLayer.path = nil;
@@ -566,11 +580,8 @@ void RealLifeEffectsIOS::renderOverlay(UIView* hostLayer,
         gDomeStrokeLayer.path = nil;
     } else {
         CGMutablePathRef strokePath = CGPathCreateMutable();
-        CGMutablePathRef lowerPath  = CGPathCreateMutable();
-        CGMutablePathRef midPath    = CGPathCreateMutable();
-        CGMutablePathRef upperPath  = CGPathCreateMutable();
+        CGMutablePathRef fillPath   = CGPathCreateMutable();
         uint32_t primaryCol = activeZones[0].colorRGBA;
-        uint8_t primaryFlags = activeZones[0].flags;
         float primaryPulse = 1.0f;
         for (const auto& zn : activeZones) {
             float curR = zn.radius;
@@ -580,9 +591,8 @@ void RealLifeEffectsIOS::renderOverlay(UIView* hostLayer,
             }
             if (curR < 0.25f) continue;
             const bool isPulse = (zn.style == 3 || zn.style == 4);
-            const float pulse = isPulse ? (0.78f + 0.22f * std::sin(static_cast<float>(now) * zn.pulseSpeed * 3.2f)) : 1.0f;
+            const float pulse = isPulse ? (0.82f + 0.18f * std::sin(static_cast<float>(now) * zn.pulseSpeed * 3.0f)) : 1.0f;
             primaryCol = zn.colorRGBA;
-            primaryFlags = zn.flags;
             primaryPulse = pulse;
 
             const bool isCyl = (zn.style == 1 || zn.style == 4);
@@ -590,11 +600,11 @@ void RealLifeEffectsIOS::renderOverlay(UIView* hostLayer,
             const bool wantWire = (zn.flags & 0x10) != 0; // FLAG_WIRE_GRID
             const float domeH = (zn.height > 0.5f) ? zn.height : curR;
 
-            // Smooth translucent dome/cylinder wall split into 3 altitude bands (lower / mid / upper)
-            // with full 3D near-plane clipping so standing inside the zone shows the complete canopy.
-            const int kRings = 9;
-            const int kSlices = 36;
-            const float minAng = isSphere ? (-kPi * 0.5f) : -0.18f; // extend slightly below z like Android (-0.35)
+            // Single unified same-winding mesh -> CAShapeLayer renders one seamless translucent
+            // glass forcefield with zero internal seams, zero band steps, and zero holes.
+            const int kRings = 12;
+            const int kSlices = 48;
+            const float minAng = isSphere ? (-kPi * 0.5f) : -0.15f;
             const float maxAng = kPi * 0.5f;
             for (int r = 0; r < kRings; ++r) {
                 const float f0 = static_cast<float>(r) / static_cast<float>(kRings);
@@ -605,14 +615,13 @@ void RealLifeEffectsIOS::renderOverlay(UIView* hostLayer,
                 const float z1 = isCyl ? (zn.z - 2.0f + (domeH + 2.0f) * f1) : (zn.z + domeH * std::sin(ang1));
                 const float r0 = isCyl ? curR : (curR * std::cos(ang0));
                 const float r1 = isCyl ? curR : (curR * std::cos(ang1));
-                CGMutablePathRef targetBand = (r < 3) ? lowerPath : ((r < 6) ? midPath : upperPath);
                 for (int s = 0; s < kSlices; ++s) {
                     const float t0 = (static_cast<float>(s) / static_cast<float>(kSlices)) * kTwoPi;
                     const float t1 = (static_cast<float>(s + 1) / static_cast<float>(kSlices)) * kTwoPi;
                     const float c0 = std::cos(t0), s0 = std::sin(t0);
                     const float c1 = std::cos(t1), s1 = std::sin(t1);
                     addClippedQuadToPath(
-                        targetBand, cam,
+                        fillPath, cam,
                         { zn.x + r0 * c0, zn.y + r0 * s0, z0 },
                         { zn.x + r0 * c1, zn.y + r0 * s1, z0 },
                         { zn.x + r1 * c1, zn.y + r1 * s1, z1 },
@@ -620,10 +629,9 @@ void RealLifeEffectsIOS::renderOverlay(UIView* hostLayer,
                 }
             }
 
-            // Glowing ground base ring (matches Android RenderBaseRing at zn.z - 0.15f)
+            // Subtle ground base ring (matches PC & Android clean dome edge)
             addWorldRingToPath(strokePath, cam, zn.x, zn.y, zn.z - 0.15f, curR, 64);
 
-            // Only draw wireframe ribs/rings when FLAG_WIRE_GRID (0x10) is set
             if (wantWire) {
                 for (int r = 1; r <= 3; ++r) {
                     const float frac = static_cast<float>(r) / 4.0f;
@@ -634,32 +642,20 @@ void RealLifeEffectsIOS::renderOverlay(UIView* hostLayer,
             }
         }
         const float serverAlpha = static_cast<float>(primaryCol & 0xFFu) / 255.0f;
-        const float baseA = std::max(0.18f, std::min(0.45f, serverAlpha * 1.05f)) * primaryPulse;
-        const bool fadeTop = (primaryFlags & 0x04) != 0; // FLAG_FADE_TOP
+        const float fillA = std::max(0.22f, std::min(0.42f, serverAlpha > 0.05f ? serverAlpha : 0.30f)) * primaryPulse;
         gDomeFillLowerLayer.fillRule = kCAFillRuleNonZero;
-        gDomeFillLowerLayer.fillColor = colorFromRGBA(primaryCol, baseA).CGColor;
-        gDomeFillLowerLayer.path = lowerPath;
+        gDomeFillLowerLayer.fillColor = colorFromRGBA(primaryCol, fillA).CGColor;
+        gDomeFillLowerLayer.path = fillPath;
+        gDomeFillMidLayer.path = nil;
+        gDomeFillUpperLayer.path = nil;
 
-        gDomeFillMidLayer.fillRule = kCAFillRuleNonZero;
-        gDomeFillMidLayer.fillColor = colorFromRGBA(primaryCol, baseA * (fadeTop ? 0.68f : 0.88f)).CGColor;
-        gDomeFillMidLayer.path = midPath;
-
-        gDomeFillUpperLayer.fillRule = kCAFillRuleNonZero;
-        gDomeFillUpperLayer.fillColor = colorFromRGBA(primaryCol, baseA * (fadeTop ? 0.38f : 0.72f)).CGColor;
-        gDomeFillUpperLayer.path = upperPath;
-
-        gDomeStrokeLayer.lineWidth = 2.4;
-        gDomeStrokeLayer.strokeColor = colorFromRGBA(primaryCol, 0.88f * primaryPulse).CGColor;
-        gDomeStrokeLayer.shadowColor = colorFromRGBA(primaryCol, 1.0f).CGColor;
-        gDomeStrokeLayer.shadowOffset = CGSizeZero;
-        gDomeStrokeLayer.shadowRadius = 6.0;
-        gDomeStrokeLayer.shadowOpacity = 0.80;
+        gDomeStrokeLayer.lineWidth = 1.4;
+        gDomeStrokeLayer.strokeColor = colorFromRGBA(primaryCol, 0.45f * primaryPulse).CGColor;
+        gDomeStrokeLayer.shadowOpacity = 0.0;
         gDomeStrokeLayer.path = strokePath;
 
         CGPathRelease(strokePath);
-        CGPathRelease(lowerPath);
-        CGPathRelease(midPath);
-        CGPathRelease(upperPath);
+        CGPathRelease(fillPath);
     }
 
     // --- 2. Render KillFx 3D World Bursts ---

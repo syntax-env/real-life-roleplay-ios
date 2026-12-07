@@ -314,12 +314,17 @@ static bool hasValidStreamArchiveEntry(uintptr_t base, int model) {
     const uint32_t cdSize = *reinterpret_cast<const uint32_t*>(info + 0x0C);
     const uint8_t imgId   = info[0x07];
     if (cdSize == 0 || imgId >= 8) return false;
-    // Verify the IMG archive is actually mounted (non-zero stream handle at +0x2C);
-    // otherwise CdStreamThread dereferences NULL in OS_FileSetPosition -> SIGSEGV fault=0x8!
+    // Verify the IMG archive is actually mounted; otherwise CdStreamThread dereferences
+    // NULL in OS_FileSetPosition -> SIGSEGV fault=0x8!
+    // Verified on iOS 2.2.21: slot 0 ("TEXDB\GTA3.IMG") legitimately has streamHandle == 0
+    // (0 << 24), while unmounted slots have empty m_szName or streamHandle == 0xFFFFFFFF.
     const uint8_t* fileEntry = reinterpret_cast<const uint8_t*>(
         base + kStreamingFilesBaseRVA + static_cast<size_t>(imgId) * kStreamingFileStride);
     const uint32_t streamHandle = *reinterpret_cast<const uint32_t*>(fileEntry + 0x2C);
-    return streamHandle != 0;
+    if (streamHandle == 0xFFFFFFFFu) return false;
+    if (streamHandle != 0) return true;
+    const char* fname = reinterpret_cast<const char*>(fileEntry);
+    return (imgId == 0 && fname[0] != '\0' && strcasestr(fname, "GTA3.IMG") != nullptr);
 }
 
 bool GTAIOSMappedEngine::requestModel(int model, int flags) const {
