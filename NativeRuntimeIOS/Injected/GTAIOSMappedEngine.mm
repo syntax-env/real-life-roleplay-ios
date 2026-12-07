@@ -301,10 +301,8 @@ bool GTAIOSMappedEngine::findPlayerCoors(int player, GTAVec3& out) const {
 }
 
 float GTAIOSMappedEngine::findPlayerHeading(int player) const {
-    const auto st = validate(); if (!st.playerCoreReady) return 0.0f;
-    using Fn = float (*)(int);
-    const float value = reinterpret_cast<Fn>(imageBase() + kFindPlayerHeadingRVA)(player);
-    return std::isfinite(value) ? value : 0.0f;
+    void* ped = findPlayerPed(player);
+    return ped ? getEntityHeadingRadians(ped) : 0.0f;
 }
 
 static bool hasValidStreamArchiveEntry(uintptr_t base, int model) {

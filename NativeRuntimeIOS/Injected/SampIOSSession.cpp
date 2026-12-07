@@ -3122,7 +3122,11 @@ struct SampIOSSession::Impl {
         bool hasLocal = false;
         runOnMainSync([&] {
             auto& engine = GTAIOSMappedEngine::shared();
-            if (engine.isWorldRunning()) hasLocal = engine.findPlayerCoors(-1, localPos);
+            if (engine.isWorldRunning()) {
+                if (void* ped = engine.findPlayerPed(-1)) {
+                    hasLocal = engine.getEntityPosition(ped, localPos);
+                }
+            }
         });
         if (!hasLocal) return;
         int spawnedThisTick = 0;
@@ -3948,8 +3952,9 @@ struct SampIOSSession::Impl {
             if (!engine.isWorldRunning()) return;
             GTAVec3 localPos{};
             float localHeading = 0.0f;
-            const bool hasLocal = engine.findPlayerCoors(-1, localPos);
-            if (hasLocal) localHeading = engine.findPlayerHeading(-1);
+            void* localPed = engine.findPlayerPed(-1);
+            const bool hasLocal = (localPed != nullptr) && engine.getEntityPosition(localPed, localPos);
+            if (hasLocal) localHeading = engine.getEntityHeadingRadians(localPed);
             for (auto& kv : attachedObjects) {
                 const uint16_t pid = static_cast<uint16_t>(kv.first >> 8);
                 auto& ao = kv.second;
