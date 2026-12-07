@@ -1641,6 +1641,31 @@ bool GTAIOSMappedEngine::loadCustomTextureDatabase(const char* name) const {
         txtContent = [NSString stringWithContentsOfFile:txtPath encoding:NSISOLatin1StringEncoding error:nil];
     }
     if (!txtContent) return false;
+
+    // TXD Tool sometimes wraps affiliate tokens in quotes ("affiliate=foo"), which breaks
+    // GTA:SA iOS's LoadEntry parser (leaving flags&4 unset so LoadDataFile reads past EOF
+    // on .tmb and crashes in SortEntries at gtasa+0x2bfc00). Sanitize in-place on disk.
+    if ([txtContent containsString:@"\"affiliate="]) {
+        NSMutableArray<NSString *> *fixedLines = [NSMutableArray array];
+        for (NSString *rawLine in [txtContent componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+            NSString *line = rawLine;
+            NSRange r = [line rangeOfString:@"\"affiliate="];
+            if (r.location != NSNotFound) {
+                NSRange tail = NSMakeRange(r.location + 1, line.length - (r.location + 1));
+                NSRange closeQ = [line rangeOfString:@"\"" options:0 range:tail];
+                if (closeQ.location != NSNotFound) {
+                    NSString *inner = [line substringWithRange:NSMakeRange(r.location + 1, closeQ.location - (r.location + 1))];
+                    line = [line stringByReplacingCharactersInRange:NSMakeRange(r.location, closeQ.location - r.location + 1)
+                                                         withString:inner];
+                }
+            }
+            [fixedLines addObject:line];
+        }
+        NSString *sanitized = [fixedLines componentsJoinedByString:@"\n"];
+        [sanitized writeToFile:txtPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        txtContent = sanitized;
+    }
+
     size_t totalEntries = 0;
     size_t nonAffiliateEntries = 0;
     for (NSString *rawLine in [txtContent componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
