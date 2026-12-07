@@ -121,10 +121,11 @@ constexpr uintptr_t kRwTextureCreateRVA         = 0x002B04E8;
 constexpr uintptr_t kRwTextureSetNameRVA        = 0x002B0574;
 constexpr uintptr_t kRwTextureDestroyRVA        = 0x002B0468;
 constexpr uintptr_t kGetFirstSkinnedAtomicRVA   = 0x00319328;
-constexpr uintptr_t kRpSkinAtomicGetHierRVA     = 0x0029DD38;
-constexpr uintptr_t kRpSkinAtomicSetHierRVA     = 0x0029DD4C;
-constexpr uintptr_t kRpSkinGeomOffsetPtrRVA     = 0x008095D0;
+constexpr uintptr_t kRpSkinAtomicSetHierRVA     = 0x0029DD10; // RpSkinAtomicSetHAnimHierarchy(RpAtomic*, RpHAnimHierarchy*)
+constexpr uintptr_t kRpSkinAtomicGetHierRVA     = 0x0029DD24; // RpSkinAtomicGetHAnimHierarchy(RpAtomic*)
+constexpr uintptr_t kRpSkinGeomGetSkinRVA       = 0x0029DD38; // RpSkinGeometryGetSkin(RpGeometry*)
 constexpr uintptr_t kRwObjHasFrameSetFrameRVA   = 0x002B2120;
+constexpr uintptr_t kMobileMenuResumeGameFnRVA  = 0x001EC924; // Native resume after CMobileMenu teardown (inits CTouchInterface & CPad)
 constexpr uintptr_t kHudWantsToDrawRVA          = 0x00725368; // CHud::m_Wants_To_Draw_Hud (verified via opcode 0x0826)
 
 // Entity / CPlaceable / CVehicle fields confirmed from ARM64 read/write paths.
@@ -635,10 +636,20 @@ bool GTAIOSMappedEngine::setEntityTransformQuat(void* entity, const GTAVec3& pos
 
 bool GTAIOSMappedEngine::setPhysicalMoveSpeed(void* entity, float vx, float vy, float vz) const {
     if (!entity || !std::isfinite(vx) || !std::isfinite(vy) || !std::isfinite(vz)) return false;
-    // CPhysical::m_vecMoveSpeed at +0x6C on ARM64 (sizeof(CEntity) = 0x60 + 0x0C physical header)
-    writeFloat(entity, 0x6C, vx);
-    writeFloat(entity, 0x70, vy);
-    writeFloat(entity, 0x74, vz);
+    // Verified from GET_CAR_SPEED (opcode 0x02E3 at 0xFB5D0) on GTA SA iOS 2.2.21 ARM64:
+    // CPhysical::m_vecMoveSpeed is at +0x68, +0x6C, +0x70 (NOT +0x6C..+0x74!).
+    writeFloat(entity, 0x68, vx);
+    writeFloat(entity, 0x6C, vy);
+    writeFloat(entity, 0x70, vz);
+    return true;
+}
+
+bool GTAIOSMappedEngine::setPhysicalTurnSpeed(void* entity, float tx, float ty, float tz) const {
+    if (!entity || !std::isfinite(tx) || !std::isfinite(ty) || !std::isfinite(tz)) return false;
+    // CPhysical::m_vecTurnSpeed immediately follows m_vecMoveSpeed (+0x68..+0x70) at +0x74, +0x78, +0x7C.
+    writeFloat(entity, 0x74, tx);
+    writeFloat(entity, 0x78, ty);
+    writeFloat(entity, 0x7C, tz);
     return true;
 }
 
@@ -1296,7 +1307,19 @@ bool GTAIOSMappedEngine::dismissMobileMenuScreens() const {
             }
         }
     }
+    // Exact native post-teardown resume from gtasa 0x1001db978..0x1001db99c:
+    // initializes CTouchInterface widgets (0x1f7d40) & clears CPad lockout!
+    reinterpret_cast<void (*)()>(base + kMobileMenuResumeGameFnRVA)();
     menu[0x74] = 0; // m_bActive / pause flag (0x790E5C)
+    return true;
+}
+
+bool GTAIOSMappedEngine::resumeTouchControls() const {
+    const uintptr_t base = imageBase();
+    if (!base || !isWorldRunning()) return false;
+    reinterpret_cast<void (*)()>(base + kMobileMenuResumeGameFnRVA)();
+    uint8_t* menu = reinterpret_cast<uint8_t*>(base + kMobileMenuRVA);
+    menu[0x74] = 0;
     return true;
 }
 
@@ -2130,9 +2153,8 @@ void GTAIOSMappedEngine::rpSkinAtomicSetHAnimHierarchy(void* atomic, void* hiera
 bool GTAIOSMappedEngine::rpGeometryHasSkin(void* geometry) const {
     const uintptr_t base = imageBase();
     if (!base || !geometry) return false;
-    const int32_t off = *reinterpret_cast<const int32_t*>(base + kRpSkinGeomOffsetPtrRVA);
-    if (off <= 0 || off > 0x400) return false;
-    return *reinterpret_cast<void* const*>(bytes(geometry) + off) != nullptr;
+    using Fn = void* (*)(void*);
+    return reinterpret_cast<Fn>(base + kRpSkinGeomGetSkinRVA)(geometry) != nullptr;
 }
 
 void GTAIOSMappedEngine::rpAtomicSetFrame(void* atomic, void* frame) const {

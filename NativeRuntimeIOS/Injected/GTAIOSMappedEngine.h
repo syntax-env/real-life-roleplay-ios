@@ -59,6 +59,7 @@ public:
                                 float qw, float qx, float qy, float qz,
                                 bool updateWorld = true) const;
     bool setPhysicalMoveSpeed(void* entity, float vx, float vy, float vz) const;
+    bool setPhysicalTurnSpeed(void* entity, float tx, float ty, float tz) const;
 
     // Runtime multiplayer bridge: remote peds, vehicles (all 11 classes), and world objects.
     void* createRemoteCivilianPed(int model, int pedType, const GTAVec3& position,
@@ -99,6 +100,7 @@ public:
     bool unblockRockstarBootFlags() const;
     bool triggerSkipMainMenuToWorld() const;
     bool dismissMobileMenuScreens() const;
+    bool resumeTouchControls() const;
     bool isMobileMenuOpen() const;
     int runScriptCommand(uint16_t opcode, const char* fmt, ...) const;
 

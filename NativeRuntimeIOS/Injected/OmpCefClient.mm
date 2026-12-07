@@ -549,13 +549,14 @@ struct OmpSessionState {
 
     // OmpApp state
     bool resourcesReady = false;
+    uint16_t localPort = 0;
     std::unordered_set<int32_t> activeBrowsers;
     std::vector<OmpPkt> pendingCreates;
     std::unordered_map<int32_t, int32_t> pendingLayers;
     std::vector<OmpPkt> pendingEmits;
 };
 
-static int createBoundNonBlockingUdpSocket(int *outErrno) {
+static int createBoundNonBlockingUdpSocket(int *outErrno, uint16_t preferredPort = 0, uint16_t *outBoundPort = nullptr) {
     int sock = socket(AF_INET, SOCK_DGRAM, 0);
     if (sock < 0) {
         if (outErrno) *outErrno = errno;
@@ -563,6 +564,9 @@ static int createBoundNonBlockingUdpSocket(int *outErrno) {
     }
     int reuse = 1;
     setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+#if defined(SO_REUSEPORT)
+    setsockopt(sock, SOL_SOCKET, SO_REUSEPORT, &reuse, sizeof(reuse));
+#endif
     int rcvBuf = 512 * 1024;
     setsockopt(sock, SOL_SOCKET, SO_RCVBUF, &rcvBuf, sizeof(rcvBuf));
     int flags = fcntl(sock, F_GETFL, 0);
@@ -570,18 +574,34 @@ static int createBoundNonBlockingUdpSocket(int *outErrno) {
         fcntl(sock, F_SETFL, flags | O_NONBLOCK);
     }
 
-    // Bind explicitly to an ephemeral local port BEFORE starting recvThread.
+    // Bind explicitly to preferredPort (or ephemeral local port 0) BEFORE starting recvThread.
     sockaddr_in localAddr{};
     localAddr.sin_family = AF_INET;
     localAddr.sin_addr.s_addr = htonl(INADDR_ANY);
-    localAddr.sin_port = htons(0);
+    localAddr.sin_port = htons(preferredPort);
 #if defined(__APPLE__)
     localAddr.sin_len = sizeof(sockaddr_in);
 #endif
     if (bind(sock, reinterpret_cast<const sockaddr *>(&localAddr), sizeof(localAddr)) != 0) {
-        if (outErrno) *outErrno = errno;
-        close(sock);
-        return -1;
+        if (preferredPort != 0) {
+            localAddr.sin_port = htons(0);
+            if (bind(sock, reinterpret_cast<const sockaddr *>(&localAddr), sizeof(localAddr)) != 0) {
+                if (outErrno) *outErrno = errno;
+                close(sock);
+                return -1;
+            }
+        } else {
+            if (outErrno) *outErrno = errno;
+            close(sock);
+            return -1;
+        }
+    }
+    if (outBoundPort) {
+        sockaddr_in bound{};
+        socklen_t blen = sizeof(bound);
+        if (getsockname(sock, reinterpret_cast<sockaddr *>(&bound), &blen) == 0) {
+            *outBoundPort = ntohs(bound.sin_port);
+        }
     }
     return sock;
 }
@@ -608,14 +628,33 @@ static int createBoundNonBlockingUdpSocket(int *outErrno) {
     return instance;
 }
 
+- (void)rebindSocketOnResumeLocked {
+    if (!_s.running) return;
+    int oldSock = _s.sock;
+    uint16_t boundPort = 0;
+    int berr = 0;
+    // Close defunct iOS backgrounded UDP socket first so we can re-bind the exact same
+    // localPort that Cef.dll already mapped to our authenticated KCP session.
+    if (oldSock >= 0) {
+        _s.sock = -1;
+        close(oldSock);
+    }
+    int fresh = createBoundNonBlockingUdpSocket(&berr, _s.localPort, &boundPort);
+    if (fresh >= 0) {
+        _s.sock = fresh;
+        if (boundPort != 0) _s.localPort = boundPort;
+    }
+    _s.lastSendErrno = 0;
+    _s.lastRecvErrno = 0;
+}
+
 - (void)handleAppDidBecomeActive {
     std::lock_guard<std::mutex> lock(_s.mutex);
     if (!_s.running) return;
+    // iOS marks UDP sockets SO_DEFUNCT when suspended in background; re-bind the same
+    // local port so server-to-client KCP packets (including /reload) keep arriving.
+    [self rebindSocketOnResumeLocked];
     if (_s.state == 3 && _s.kcp) {
-        // Flush KCP to resume server traffic immediately; do not reset state=1 on an
-        // already-authenticated session because Cef.dll ignores duplicate RequestJoin.
-        _s.lastSendErrno = 0;
-        _s.lastRecvErrno = 0;
         _s.kcp->flush();
     }
 }
@@ -674,7 +713,8 @@ static int createBoundNonBlockingUdpSocket(int *outErrno) {
 #endif
 
     int berr = 0;
-    int sock = createBoundNonBlockingUdpSocket(&berr);
+    uint16_t boundPort = 0;
+    int sock = createBoundNonBlockingUdpSocket(&berr, 0, &boundPort);
     if (sock < 0) {
         [self emitStatus:[NSString stringWithFormat:@"Aurora CEF: UDP socket failed (errno=%d).", berr]];
         return;
@@ -688,6 +728,7 @@ static int createBoundNonBlockingUdpSocket(int *outErrno) {
     {
         std::lock_guard<std::mutex> lock(_s.mutex);
         _s.sock = sock;
+        _s.localPort = boundPort;
         _s.remoteAddr = remote;
         _s.remoteHost = host.UTF8String ?: "";
         _s.cefPort = cefPort;
@@ -817,13 +858,15 @@ static int createBoundNonBlockingUdpSocket(int *outErrno) {
 
 - (void)rotateSocketLocked {
     int err = 0;
-    int newSock = createBoundNonBlockingUdpSocket(&err);
+    uint16_t boundPort = 0;
+    int newSock = createBoundNonBlockingUdpSocket(&err, 0, &boundPort);
     if (newSock < 0) {
         _s.lastSendErrno = err;
         return;
     }
     int oldSock = _s.sock;
     _s.sock = newSock;
+    if (boundPort != 0) _s.localPort = boundPort;
     if (oldSock >= 0) close(oldSock);
 }
 

@@ -133,10 +133,6 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
         instance.browserUrls = [NSMutableDictionary new];
         [[NSNotificationCenter defaultCenter] addObserver:instance
                                                  selector:@selector(handleAppDidEnterBackground)
-                                                     name:UIApplicationWillResignActiveNotification
-                                                   object:nil];
-        [[NSNotificationCenter defaultCenter] addObserver:instance
-                                                 selector:@selector(handleAppDidEnterBackground)
                                                      name:UIApplicationDidEnterBackgroundNotification
                                                    object:nil];
         [[NSNotificationCenter defaultCenter] addObserver:instance
@@ -471,7 +467,12 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
             [self updateZOrderForBrowserSync:key.integerValue webView:wv];
         }
         if (!suppressed && self.browsers.count > 0) {
-            [self probeAndRecoverWebViewsOnMain];
+            if (self.needsFullRebuildOnActive) {
+                self.needsFullRebuildOnActive = NO;
+                [self rebuildAllBrowsersAfterBackgroundOnMain];
+            } else {
+                [self probeAndRecoverWebViewsOnMain];
+            }
         }
     });
 }
@@ -536,12 +537,15 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
 }
 
 - (void)handleAppDidBecomeActive {
-    BOOL shouldRebuild = self.needsFullRebuildOnActive;
-    self.needsFullRebuildOnActive = NO;
-    if (shouldRebuild) {
-        // Wait briefly for GTA:SA's EAGLView resume & landscape rotation to finish,
-        // then cleanly recreate each active WKWebView from local VFS and replay state events.
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.20 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    if (self.needsFullRebuildOnActive) {
+        // Wait briefly for GTA:SA's EAGLView resume & landscape rotation to finish.
+        // If GTA opened the Pause Menu (allBrowsersSuppressed == YES), keep needsFullRebuildOnActive=YES
+        // so the fresh WKWebView is created with alpha=1.0 the instant the user taps Resume
+        // (creating a WKWebView while alpha=0.0 prevents WebKit from allocating a rendering surface).
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!self.needsFullRebuildOnActive) return;
+            if (self.allBrowsersSuppressed) return;
+            self.needsFullRebuildOnActive = NO;
             [self rebuildAllBrowsersAfterBackgroundOnMain];
         });
         return;

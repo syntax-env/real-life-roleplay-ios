@@ -2895,6 +2895,7 @@ struct SampIOSSession::Impl {
                 }
                 engine.setEntityTransformQuat(veh, {x, y, z}, qw, qx, qy, qz, true);
                 engine.setPhysicalMoveSpeed(veh, vx, vy, vz);
+                engine.setPhysicalTurnSpeed(veh, 0.0f, 0.0f, 0.0f);
                 if (hasHp) engine.setVehicleHealth(veh, hp);
             });
             if (needSeatDriver && seatedOk && pit != remotePeds.end()) {
@@ -2942,10 +2943,11 @@ struct SampIOSSession::Impl {
 #if defined(__APPLE__)
         if (it->second.vehicle) {
             void* veh = it->second.vehicle;
-            runOnMainSync([veh, x, y, z, yaw, vx, vy, vz, carHp] {
+            runOnMainSync([veh, x, y, z, yaw, vx, vy, vz, tx, ty, tz, carHp] {
                 auto& engine = GTAIOSMappedEngine::shared();
                 engine.setEntityTransform(veh, {x, y, z}, yaw, true);
                 engine.setPhysicalMoveSpeed(veh, vx, vy, vz);
+                engine.setPhysicalTurnSpeed(veh, tx, ty, tz);
                 engine.setVehicleHealth(veh, carHp);
             });
         }
@@ -3271,6 +3273,7 @@ struct SampIOSSession::Impl {
                 for (const auto& iv : toInterp) {
                     engine.setEntityTransformQuat(iv.veh, iv.pos, iv.qw, iv.qx, iv.qy, iv.qz, true);
                     engine.setPhysicalMoveSpeed(iv.veh, iv.vx, iv.vy, iv.vz);
+                    engine.setPhysicalTurnSpeed(iv.veh, 0.0f, 0.0f, 0.0f);
                 }
             });
             for (uint16_t pid : seatedPids) {
@@ -3386,23 +3389,29 @@ struct SampIOSSession::Impl {
             const int pedType = 4; // CIVMALE-compatible neutral remote representation.
             const GTAVec3 pos{state.x, state.y, state.z};
             const float heading = state.headingRadians;
+            bool fellBackToCj = false;
+            const int attemptsBefore = state.spawnAttempts;
             runOnMainSync([&] {
                 auto& engine = GTAIOSMappedEngine::shared();
                 worldReady = engine.isWorldRunning();
                 if (worldReady) {
                     created = engine.createRemoteCivilianPed(model, pedType, pos, heading);
-                    if (!created && model != 0) {
-                        // Fall back to skin 0 if server sent a missing custom skin model.
+                    // Wait up to 15 streaming ticks for the real skin to load before falling back to CJ.
+                    if (!created && model != 0 && attemptsBefore >= 15) {
                         created = engine.createRemoteCivilianPed(0, pedType, pos, heading);
+                        fellBackToCj = (created != nullptr);
                     }
                 }
             });
             if (created) {
                 state.ped = created;
                 state.pendingSpawn = false;
+                if (fellBackToCj && model > 0 && model < 312) {
+                    state.pendingModelChange = true;
+                }
                 PedClothesIOS::shared().bindPed(pair.first, created);
                 changed = true;
-            } else if (worldReady && ++state.spawnAttempts >= 3) {
+            } else if (worldReady && ++state.spawnAttempts >= 25) {
                 state.pendingSpawn = false;
             }
         }
@@ -3469,6 +3478,7 @@ struct SampIOSSession::Impl {
             if (applied) {
                 RLNotifyServerCameraActive();
                 engine.dismissMobileMenuScreens();
+                engine.resumeTouchControls();
                 engine.clearLocalAnimations();
                 engine.resetPlayerWeapons();
                 for (int i = 0; i < 3; ++i) {
@@ -3514,6 +3524,7 @@ struct SampIOSSession::Impl {
                 auto& engine = GTAIOSMappedEngine::shared();
                 if (!engine.isWorldRunning() || engine.isMobileMenuOpen()) return;
                 engine.dismissMobileMenuScreens();
+                engine.resumeTouchControls();
                 engine.setPlayerControllable(true);
                 engine.setDisplayHud(true);
                 engine.setDisplayRadar(true);
