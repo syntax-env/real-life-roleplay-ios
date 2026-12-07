@@ -3033,6 +3033,24 @@ struct SampIOSSession::Impl {
             current.gameplayActive = true;
             current.phase = SampPhase::GameplayActive;
         }
+#if defined(__APPLE__)
+        // Re-assert GTA:SA Mobile's touch joystick, HUD, and player control shortly after spawn
+        // so any overlapping loading/spectate state never leaves the joystick hidden until pause/resume.
+        dispatch_after_f(
+            dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(0.45 * NSEC_PER_SEC)),
+            dispatch_get_main_queue(),
+            nullptr,
+            [](void*) {
+                auto* self = active();
+                if (!self || self->localSpectating) return;
+                auto& engine = GTAIOSMappedEngine::shared();
+                if (!engine.isWorldRunning() || engine.isMobileMenuOpen()) return;
+                engine.dismissMobileMenuScreens();
+                engine.setPlayerControllable(true);
+                engine.setDisplayHud(true);
+                engine.setDisplayRadar(true);
+            });
+#endif
         lastLocalSync = std::chrono::steady_clock::now() - std::chrono::seconds(1);
         updateGameplayStatus("Local spawn confirmed; on-foot sync & remote players active.");
         emitChat(0x66EE88FF, "Spawned in Real Life Roleplay.");

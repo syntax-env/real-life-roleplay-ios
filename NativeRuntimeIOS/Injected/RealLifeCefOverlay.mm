@@ -110,6 +110,9 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
 @property(nonatomic, assign) BOOL allBrowsersSuppressed;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *loadedBrowsers;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSMutableArray<NSString *> *> *pendingScripts;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSMutableArray<NSString *> *> *lastEventOrder;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSMutableDictionary<NSString *, NSString *> *> *lastEventScripts;
+@property(nonatomic, strong) NSMutableSet<NSNumber *> *needsEventReplay;
 @property(nonatomic, strong) RLCefSchemeHandler *schemeHandler;
 @property(nonatomic, copy, nullable) void (^eventHandler)(NSInteger browserId, NSString *eventName, NSArray *args);
 @property(nonatomic, copy, nullable) NSData * _Nullable (^vfsProvider)(NSString *resource, NSString *internalPath);
@@ -133,6 +136,9 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
                                                    object:nil];
         instance.loadedBrowsers = [NSMutableSet new];
         instance.pendingScripts = [NSMutableDictionary new];
+        instance.lastEventOrder = [NSMutableDictionary new];
+        instance.lastEventScripts = [NSMutableDictionary new];
+        instance.needsEventReplay = [NSMutableSet new];
         instance.schemeHandler = [RLCefSchemeHandler new];
     });
     return instance;
@@ -332,6 +338,9 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
         self.browserLayers[@(browserId)] = @(0);
         [self.loadedBrowsers removeObject:@(browserId)];
         self.pendingScripts[@(browserId)] = [NSMutableArray new];
+        self.lastEventOrder[@(browserId)] = [NSMutableArray new];
+        self.lastEventScripts[@(browserId)] = [NSMutableDictionary new];
+        [self.needsEventReplay removeObject:@(browserId)];
 
         [self loadUrlIntoWebView:wv rawUrl:url];
     });
@@ -350,6 +359,9 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
     [self.browserUrls removeObjectForKey:@(browserId)];
     [self.loadedBrowsers removeObject:@(browserId)];
     [self.pendingScripts removeObjectForKey:@(browserId)];
+    [self.lastEventOrder removeObjectForKey:@(browserId)];
+    [self.lastEventScripts removeObjectForKey:@(browserId)];
+    [self.needsEventReplay removeObject:@(browserId)];
 }
 
 - (void)destroyBrowser:(NSInteger)browserId {
@@ -452,10 +464,20 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
             wv.hidden = self.allBrowsersSuppressed || logicallyHidden;
             wv.userInteractionEnabled = (!wv.hidden && logicallyFocused);
             [self updateZOrderForBrowserSync:key.integerValue webView:wv];
-            // If iOS terminated the WebContent process while backgrounded, reload it.
+        }
+    });
+    // Wait briefly for iOS to resume suspended WebContent processes before probing,
+    // so we don't falsely reload a healthy HUD WebView on app foreground.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        for (NSNumber *key in self.browsers.allKeys.copy) {
+            WKWebView *wv = self.browsers[key];
+            if (!wv) continue;
             NSString *savedUrl = self.browserUrls[key];
             [wv evaluateJavaScript:@"document.readyState" completionHandler:^(id _Nullable result, NSError * _Nullable error) {
                 if (error || !result) {
+                    if (self.browsers[key] != wv) return;
+                    [self.loadedBrowsers removeObject:key];
+                    [self.needsEventReplay addObject:key];
                     if (savedUrl.length > 0) {
                         [self loadUrlIntoWebView:wv rawUrl:savedUrl];
                     } else {
@@ -476,9 +498,26 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
 
 - (void)emitToBrowser:(NSInteger)browserId eventName:(NSString *)eventName argsJson:(NSString *)argsJson {
     NSString *safeArgs = (argsJson.length > 0) ? argsJson : @"[]";
-    NSData *evData = [NSJSONSerialization dataWithJSONObject:@[eventName ?: @""] options:0 error:nil];
+    NSString *evKey = eventName ?: @"";
+    NSData *evData = [NSJSONSerialization dataWithJSONObject:@[evKey] options:0 error:nil];
     NSString *evArr = evData ? [[NSString alloc] initWithData:evData encoding:NSUTF8StringEncoding] : @"[\"\"]";
     NSString *js = [NSString stringWithFormat:@"window.cef && window.cef.__dispatch((%@)[0], %@);", evArr, safeArgs];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSNumber *k = @(browserId);
+        NSMutableDictionary<NSString *, NSString *> *map = self.lastEventScripts[k];
+        NSMutableArray<NSString *> *order = self.lastEventOrder[k];
+        if (map && order && evKey.length > 0) {
+            if (!map[evKey]) {
+                if (order.count >= 64) {
+                    NSString *oldest = order.firstObject;
+                    [order removeObjectAtIndex:0];
+                    if (oldest) [map removeObjectForKey:oldest];
+                }
+                [order addObject:evKey];
+            }
+            map[evKey] = js;
+        }
+    });
     [self evalJS:browserId script:js];
 }
 
@@ -500,8 +539,10 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
     NSInteger browserId = webView.tag - 94000;
-    NSString *savedUrl = self.browserUrls[@(browserId)];
-    [self.loadedBrowsers removeObject:@(browserId)];
+    NSNumber *k = @(browserId);
+    NSString *savedUrl = self.browserUrls[k];
+    [self.loadedBrowsers removeObject:k];
+    [self.needsEventReplay addObject:k];
     if (savedUrl.length > 0) {
         [self loadUrlIntoWebView:webView rawUrl:savedUrl];
     } else {
@@ -518,8 +559,20 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
     webView.scrollView.maximumZoomScale = 1.0;
     webView.scrollView.zoomScale = 1.0;
     NSInteger browserId = webView.tag - 94000;
-    [self.loadedBrowsers addObject:@(browserId)];
-    NSMutableArray<NSString *> *q = self.pendingScripts[@(browserId)];
+    NSNumber *k = @(browserId);
+    [self.loadedBrowsers addObject:k];
+    if ([self.needsEventReplay containsObject:k]) {
+        [self.needsEventReplay removeObject:k];
+        NSArray<NSString *> *order = [self.lastEventOrder[k] copy];
+        NSDictionary<NSString *, NSString *> *map = [self.lastEventScripts[k] copy];
+        for (NSString *evName in order) {
+            NSString *js = map[evName];
+            if (js.length > 0) {
+                [webView evaluateJavaScript:js completionHandler:nil];
+            }
+        }
+    }
+    NSMutableArray<NSString *> *q = self.pendingScripts[k];
     if (q.count > 0) {
         NSArray<NSString *> *copy = [q copy];
         [q removeAllObjects];

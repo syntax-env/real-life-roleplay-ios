@@ -1116,7 +1116,10 @@ bool GTAIOSMappedEngine::dismissMobileMenuScreens() const {
     uint8_t* menu = reinterpret_cast<uint8_t*>(base + kMobileMenuRVA);
     uint32_t count = *reinterpret_cast<uint32_t*>(menu + 0x24);
     void* pending = *reinterpret_cast<void**>(menu + 0x30);
-    if (count == 0 && pending == nullptr) return false;
+    if (count == 0 && pending == nullptr) {
+        menu[0x74] = 0; // ensure pause/active flag is cleared even if stack is empty
+        return false;
+    }
 
     // Exact native screen-stack teardown from gtasa 0x1001db91c..0x1001db974:
     // unloads menu textures, clears pending screen, and pops/deletes all menu screens
