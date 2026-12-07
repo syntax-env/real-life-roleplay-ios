@@ -104,6 +104,27 @@ constexpr uintptr_t kRwIm3DTransformRVA         = 0x002B2184; // RwIm3DTransform
 constexpr uintptr_t kRwIm3DRenderPrimitiveRVA   = 0x002B2498; // RwIm3DRenderPrimitive(RwPrimitiveType)
 constexpr uintptr_t kRwIm3DEndRVA               = 0x002B226C; // RwIm3DEnd()
 constexpr uintptr_t kDefinedStateRVA            = 0x0031917C; // DefinedState()
+// RenderWare Clump/Stream/Image/Raster/Texture/Skin RVAs (verified in GTA SA iOS 2.2.21)
+constexpr uintptr_t kRwStreamOpenRVA            = 0x002BA850;
+constexpr uintptr_t kRwStreamFindChunkRVA       = 0x002B6FA4;
+constexpr uintptr_t kRpClumpStreamReadRVA       = 0x002C3A80;
+constexpr uintptr_t kRwStreamCloseRVA           = 0x002BA71C;
+constexpr uintptr_t kRpClumpDestroyRVA          = 0x002C35CC;
+constexpr uintptr_t kRwImageCreateRVA           = 0x002ADC5C;
+constexpr uintptr_t kRwImageAllocatePixelsRVA   = 0x002ADD94;
+constexpr uintptr_t kRwImageFindRasterFormatRVA = 0x002AF430;
+constexpr uintptr_t kRwImageDestroyRVA          = 0x002ADCD0;
+constexpr uintptr_t kRwRasterCreateRVA          = 0x002AEF44;
+constexpr uintptr_t kRwRasterSetFromImageRVA    = 0x002AF018;
+constexpr uintptr_t kRwRasterDestroyRVA         = 0x002AF0E0;
+constexpr uintptr_t kRwTextureCreateRVA         = 0x002B04E8;
+constexpr uintptr_t kRwTextureSetNameRVA        = 0x002B0574;
+constexpr uintptr_t kRwTextureDestroyRVA        = 0x002B0468;
+constexpr uintptr_t kGetFirstSkinnedAtomicRVA   = 0x00319328;
+constexpr uintptr_t kRpSkinAtomicGetHierRVA     = 0x0029DD38;
+constexpr uintptr_t kRpSkinAtomicSetHierRVA     = 0x0029DD4C;
+constexpr uintptr_t kRpSkinGeomOffsetPtrRVA     = 0x008095D0;
+constexpr uintptr_t kRwObjHasFrameSetFrameRVA   = 0x002B2120;
 
 // Entity / CPlaceable / CVehicle fields confirmed from ARM64 read/write paths.
 constexpr size_t kSimplePosXOffset    = 0x08;
@@ -1922,6 +1943,145 @@ void GTAIOSMappedEngine::rwIm3DEnd() const {
     if (!base) return;
     using Fn = int (*)();
     reinterpret_cast<Fn>(base + kRwIm3DEndRVA)();
+}
+
+void* GTAIOSMappedEngine::rwStreamOpen(int type, int accessType, const void* data) const {
+    const uintptr_t base = imageBase();
+    if (!base) return nullptr;
+    using Fn = void* (*)(int, int, const void*);
+    return reinterpret_cast<Fn>(base + kRwStreamOpenRVA)(type, accessType, data);
+}
+
+int GTAIOSMappedEngine::rwStreamFindChunk(void* stream, uint32_t chunkId, uint32_t* lengthOut, uint32_t* versionOut) const {
+    const uintptr_t base = imageBase();
+    if (!base || !stream) return 0;
+    using Fn = int (*)(void*, uint32_t, uint32_t*, uint32_t*);
+    return reinterpret_cast<Fn>(base + kRwStreamFindChunkRVA)(stream, chunkId, lengthOut, versionOut);
+}
+
+void* GTAIOSMappedEngine::rpClumpStreamRead(void* stream) const {
+    const uintptr_t base = imageBase();
+    if (!base || !stream) return nullptr;
+    using Fn = void* (*)(void*);
+    return reinterpret_cast<Fn>(base + kRpClumpStreamReadRVA)(stream);
+}
+
+int GTAIOSMappedEngine::rwStreamClose(void* stream, void* data) const {
+    const uintptr_t base = imageBase();
+    if (!base || !stream) return 0;
+    using Fn = int (*)(void*, void*);
+    return reinterpret_cast<Fn>(base + kRwStreamCloseRVA)(stream, data);
+}
+
+int GTAIOSMappedEngine::rpClumpDestroy(void* clump) const {
+    const uintptr_t base = imageBase();
+    if (!base || !clump) return 0;
+    using Fn = int (*)(void*);
+    return reinterpret_cast<Fn>(base + kRpClumpDestroyRVA)(clump);
+}
+
+void* GTAIOSMappedEngine::rwImageCreate(int width, int height, int depth) const {
+    const uintptr_t base = imageBase();
+    if (!base) return nullptr;
+    using Fn = void* (*)(int, int, int);
+    return reinterpret_cast<Fn>(base + kRwImageCreateRVA)(width, height, depth);
+}
+
+void* GTAIOSMappedEngine::rwImageAllocatePixels(void* image) const {
+    const uintptr_t base = imageBase();
+    if (!base || !image) return nullptr;
+    using Fn = void* (*)(void*);
+    return reinterpret_cast<Fn>(base + kRwImageAllocatePixelsRVA)(image);
+}
+
+void* GTAIOSMappedEngine::rwImageFindRasterFormat(void* image, int type, int* w, int* h, int* d, int* flags) const {
+    const uintptr_t base = imageBase();
+    if (!base || !image) return nullptr;
+    using Fn = void* (*)(void*, int, int*, int*, int*, int*);
+    return reinterpret_cast<Fn>(base + kRwImageFindRasterFormatRVA)(image, type, w, h, d, flags);
+}
+
+int GTAIOSMappedEngine::rwImageDestroy(void* image) const {
+    const uintptr_t base = imageBase();
+    if (!base || !image) return 0;
+    using Fn = int (*)(void*);
+    return reinterpret_cast<Fn>(base + kRwImageDestroyRVA)(image);
+}
+
+void* GTAIOSMappedEngine::rwRasterCreate(int width, int height, int depth, int flags) const {
+    const uintptr_t base = imageBase();
+    if (!base) return nullptr;
+    using Fn = void* (*)(int, int, int, int);
+    return reinterpret_cast<Fn>(base + kRwRasterCreateRVA)(width, height, depth, flags);
+}
+
+void* GTAIOSMappedEngine::rwRasterSetFromImage(void* raster, void* image) const {
+    const uintptr_t base = imageBase();
+    if (!base || !raster || !image) return nullptr;
+    using Fn = void* (*)(void*, void*);
+    return reinterpret_cast<Fn>(base + kRwRasterSetFromImageRVA)(raster, image);
+}
+
+int GTAIOSMappedEngine::rwRasterDestroy(void* raster) const {
+    const uintptr_t base = imageBase();
+    if (!base || !raster) return 0;
+    using Fn = int (*)(void*);
+    return reinterpret_cast<Fn>(base + kRwRasterDestroyRVA)(raster);
+}
+
+void* GTAIOSMappedEngine::rwTextureCreate(void* raster) const {
+    const uintptr_t base = imageBase();
+    if (!base || !raster) return nullptr;
+    using Fn = void* (*)(void*);
+    return reinterpret_cast<Fn>(base + kRwTextureCreateRVA)(raster);
+}
+
+void* GTAIOSMappedEngine::rwTextureSetName(void* tex, const char* name) const {
+    const uintptr_t base = imageBase();
+    if (!base || !tex || !name) return nullptr;
+    using Fn = void* (*)(void*, const char*);
+    return reinterpret_cast<Fn>(base + kRwTextureSetNameRVA)(tex, name);
+}
+
+int GTAIOSMappedEngine::rwTextureDestroy(void* tex) const {
+    const uintptr_t base = imageBase();
+    if (!base || !tex) return 0;
+    using Fn = int (*)(void*);
+    return reinterpret_cast<Fn>(base + kRwTextureDestroyRVA)(tex);
+}
+
+void* GTAIOSMappedEngine::rpClumpGetSkinHierarchy(void* clump) const {
+    const uintptr_t base = imageBase();
+    if (!base || !clump) return nullptr;
+    using FirstFn = void* (*)(void*);
+    using GetHierFn = void* (*)(void*);
+    void* atomic = reinterpret_cast<FirstFn>(base + kGetFirstSkinnedAtomicRVA)(clump);
+    if (!atomic) return nullptr;
+    return reinterpret_cast<GetHierFn>(base + kRpSkinAtomicGetHierRVA)(atomic);
+}
+
+void GTAIOSMappedEngine::rpSkinAtomicSetHAnimHierarchy(void* atomic, void* hierarchy) const {
+    const uintptr_t base = imageBase();
+    if (!base || !atomic) return;
+    using Fn = void* (*)(void*, void*);
+    reinterpret_cast<Fn>(base + kRpSkinAtomicSetHierRVA)(atomic, hierarchy);
+}
+
+bool GTAIOSMappedEngine::rpGeometryHasSkin(void* geometry) const {
+    const uintptr_t base = imageBase();
+    if (!base || !geometry) return false;
+    const int32_t off = *reinterpret_cast<const int32_t*>(base + kRpSkinGeomOffsetPtrRVA);
+    if (off <= 0 || off > 0x400) return false;
+    return *reinterpret_cast<void* const*>(bytes(geometry) + off) != nullptr;
+}
+
+void GTAIOSMappedEngine::rpAtomicSetFrame(void* atomic, void* frame) const {
+    const uintptr_t base = imageBase();
+    if (!base || !atomic) return;
+    using Fn = void (*)(void*, void*);
+    reinterpret_cast<Fn>(base + kRwObjHasFrameSetFrameRVA)(atomic, frame);
+    // Mark rpATOMICPRIVATEWORLDBOUNDDIRTY (bit 0 of RwObject::privateFlags at +0x03)
+    bytes(atomic)[3] |= 0x01u;
 }
 
 bool GTAIOSMappedEngine::putLocalPlayerInVehicleHandle(int32_t vehHandle, int seatId) const {

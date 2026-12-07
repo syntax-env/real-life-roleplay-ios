@@ -133,6 +133,10 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
         instance.browserUrls = [NSMutableDictionary new];
         [[NSNotificationCenter defaultCenter] addObserver:instance
                                                  selector:@selector(handleAppDidEnterBackground)
+                                                     name:UIApplicationWillResignActiveNotification
+                                                   object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:instance
+                                                 selector:@selector(handleAppDidEnterBackground)
                                                      name:UIApplicationDidEnterBackgroundNotification
                                                    object:nil];
         [[NSNotificationCenter defaultCenter] addObserver:instance
@@ -309,7 +313,7 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
     cfg.userContentController = ucc;
 
     WKWebView *wv = [[WKWebView alloc] initWithFrame:host.bounds configuration:cfg];
-    wv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    wv.translatesAutoresizingMaskIntoConstraints = NO;
     wv.opaque = NO;
     wv.backgroundColor = UIColor.clearColor;
     wv.scrollView.backgroundColor = UIColor.clearColor;
@@ -328,6 +332,12 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
     wv.tag = 94000 + browserId;
 
     [host addSubview:wv];
+    [NSLayoutConstraint activateConstraints:@[
+        [wv.leadingAnchor constraintEqualToAnchor:host.leadingAnchor],
+        [wv.trailingAnchor constraintEqualToAnchor:host.trailingAnchor],
+        [wv.topAnchor constraintEqualToAnchor:host.topAnchor],
+        [wv.bottomAnchor constraintEqualToAnchor:host.bottomAnchor]
+    ]];
     self.browsers[@(browserId)] = wv;
     [self updateZOrderForBrowserSync:browserId webView:wv];
     [self.loadedBrowsers removeObject:@(browserId)];
@@ -455,7 +465,6 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
             wv.alpha = suppressed ? 0.0 : 1.0;
             wv.userInteractionEnabled = (!suppressed && !logicallyHidden && logicallyFocused);
             if (!suppressed && wv.superview) {
-                wv.frame = wv.superview.bounds;
                 [wv setNeedsLayout];
                 [wv layoutIfNeeded];
             }
@@ -541,7 +550,6 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
             WKWebView *wv = self.browsers[key];
             if (!wv) continue;
             if (wv.superview) {
-                wv.frame = wv.superview.bounds;
                 [wv setNeedsLayout];
                 [wv layoutIfNeeded];
             }
@@ -568,6 +576,16 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
 - (void)emitToBrowser:(NSInteger)browserId eventName:(NSString *)eventName argsJson:(NSString *)argsJson {
     NSString *safeArgs = (argsJson.length > 0) ? argsJson : @"[]";
     NSString *evKey = eventName ?: @"";
+    // Build a composite cache key (evKey + first string arg if present) so multiplexed
+    // events like ("hud", ["show", true]) and ("hud", ["hp", 100]) never overwrite each other.
+    NSString *cacheKey = evKey;
+    if (safeArgs.length > 4 && [safeArgs hasPrefix:@"[\""]) {
+        NSRange endQ = [safeArgs rangeOfString:@"\"" options:0 range:NSMakeRange(2, MIN((NSUInteger)36, safeArgs.length - 2))];
+        if (endQ.location != NSNotFound && endQ.location > 2) {
+            NSString *sub = [safeArgs substringWithRange:NSMakeRange(2, endQ.location - 2)];
+            cacheKey = [NSString stringWithFormat:@"%@|%@", evKey, sub];
+        }
+    }
     NSData *evData = [NSJSONSerialization dataWithJSONObject:@[evKey] options:0 error:nil];
     NSString *evArr = evData ? [[NSString alloc] initWithData:evData encoding:NSUTF8StringEncoding] : @"[\"\"]";
     NSString *js = [NSString stringWithFormat:@"window.cef && window.cef.__dispatch((%@)[0], %@);", evArr, safeArgs];
@@ -575,16 +593,16 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
         NSNumber *k = @(browserId);
         NSMutableDictionary<NSString *, NSString *> *map = self.lastEventScripts[k];
         NSMutableArray<NSString *> *order = self.lastEventOrder[k];
-        if (map && order && evKey.length > 0) {
-            if (!map[evKey]) {
-                if (order.count >= 64) {
+        if (map && order && cacheKey.length > 0) {
+            if (!map[cacheKey]) {
+                if (order.count >= 128) {
                     NSString *oldest = order.firstObject;
                     [order removeObjectAtIndex:0];
                     if (oldest) [map removeObjectForKey:oldest];
                 }
-                [order addObject:evKey];
+                [order addObject:cacheKey];
             }
-            map[evKey] = js;
+            map[cacheKey] = js;
         }
     });
     [self evalJS:browserId script:js];
@@ -622,7 +640,8 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
     (void)navigation;
     if (webView.superview) {
-        webView.frame = webView.superview.bounds;
+        [webView setNeedsLayout];
+        [webView layoutIfNeeded];
     }
     webView.scrollView.minimumZoomScale = 1.0;
     webView.scrollView.maximumZoomScale = 1.0;

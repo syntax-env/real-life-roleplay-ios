@@ -146,6 +146,26 @@ public:
     void* rwIm3DTransform(void* verts, uint32_t numVerts, void* ltm, uint32_t flags) const;
     void rwIm3DRenderPrimitive(uint32_t primType) const;
     void rwIm3DEnd() const;
+    // RenderWare Clump/Stream/Image/Raster/Texture/Skin helpers for OutfitSystemIOS
+    void* rwStreamOpen(int type, int accessType, const void* data) const;
+    int   rwStreamFindChunk(void* stream, uint32_t chunkId, uint32_t* lengthOut, uint32_t* versionOut) const;
+    void* rpClumpStreamRead(void* stream) const;
+    int   rwStreamClose(void* stream, void* data) const;
+    int   rpClumpDestroy(void* clump) const;
+    void* rwImageCreate(int width, int height, int depth) const;
+    void* rwImageAllocatePixels(void* image) const;
+    void* rwImageFindRasterFormat(void* image, int type, int* w, int* h, int* d, int* flags) const;
+    int   rwImageDestroy(void* image) const;
+    void* rwRasterCreate(int width, int height, int depth, int flags) const;
+    void* rwRasterSetFromImage(void* raster, void* image) const;
+    int   rwRasterDestroy(void* raster) const;
+    void* rwTextureCreate(void* raster) const;
+    void* rwTextureSetName(void* tex, const char* name) const;
+    int   rwTextureDestroy(void* tex) const;
+    void* rpClumpGetSkinHierarchy(void* clump) const;
+    void  rpSkinAtomicSetHAnimHierarchy(void* atomic, void* hierarchy) const;
+    bool  rpGeometryHasSkin(void* geometry) const;
+    void  rpAtomicSetFrame(void* atomic, void* frame) const;
     bool putLocalPlayerInVehicleHandle(int32_t vehHandle, int seatId) const;
     bool removeLocalPlayerFromVehicle(float x, float y, float z) const;
     int32_t createScriptPickup(int modelId, int type, float x, float y, float z) const;

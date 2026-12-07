@@ -1,5 +1,6 @@
 #import "PedClothesIOS.h"
 #import "GTAIOSMappedEngine.h"
+#import "OutfitSystemIOS.h"
 
 #include <algorithm>
 #include <array>
@@ -42,6 +43,7 @@ constexpr size_t kPedRwClumpOffset       = 0x20;
 constexpr size_t kClumpAtomicListOffset  = 0x10; // RwLinkList { next, prev }
 constexpr size_t kAtomicGeometryOffset   = 0x30; // RpGeometry*
 constexpr size_t kAtomicInClumpLinkOff   = 0x60; // RwLLLink inClumpLink
+constexpr size_t kAtomicRenderCBOffset   = 0x70; // RpAtomicCallBackRender
 constexpr size_t kGeomFlagsOffset        = 0x10; // uint32_t flags
 constexpr size_t kGeomMatPtrsOffset      = 0x28; // RpMaterial**
 constexpr size_t kGeomMatCountOffset     = 0x30; // int32_t numMaterials
@@ -85,26 +87,12 @@ struct ModularPartEntry {
     char texName[32]{};
 };
 
-struct OutfitSlotValue {
-    uint16_t itemId = 0;
-    uint8_t colorIdx = 0;
-};
-
-struct PlayerOutfitState {
-    uint8_t genderMode = 0; // 0=off, 1=male, 2=female
-    uint8_t skinTone = 0;
-    uint32_t hairColorRGBA = 0xFFFFFFFFu;
-    OutfitSlotValue slots[kOutfitSlotCount]{};
-    uint16_t tattoos[kOutfitTattooCount]{};
-    bool isActive() const { return genderMode == 1 || genderMode == 2; }
-};
-
 struct PlayerClothesState {
     bool hasAny = false;
     std::array<MatOverrideEntry, kMaxMatOverrides> matOverrides{};
     std::array<ModularPartEntry, kModSlotCount> modularParts{};
     std::vector<std::string> matWhitelist;
-    PlayerOutfitState outfit{};
+    PlayerOutfitStateIOS outfit{};
 };
 
 struct SavedMaterial {
@@ -115,11 +103,29 @@ struct SavedMaterial {
     uint32_t origGeomFlags = 0;
 };
 
+using AtomicRenderCBFn = void* (*)(void*);
+struct SavedAtomicRenderCB {
+    uint8_t* atomic = nullptr;
+    AtomicRenderCBFn origCB = nullptr;
+};
+
 std::mutex gClothesMutex;
 std::array<PlayerClothesState, kMaxTrackedPlayers> gPlayers{};
 std::unordered_map<void*, uint16_t> gPedToPlayer;
 uint16_t gLocalPlayerId = kLocalPlayerTarget;
 thread_local std::vector<SavedMaterial> gSavedMats;
+thread_local std::vector<SavedAtomicRenderCB> gSavedAtomicCBs;
+thread_local void* gActiveOutfitPed = nullptr;
+thread_local PlayerOutfitStateIOS gActiveOutfitState{};
+thread_local bool gOutfitDrawnThisPass = false;
+
+void* outfitPedAtomicRenderCB(void* atomic) {
+    if (!gOutfitDrawnThisPass && gActiveOutfitPed) {
+        gOutfitDrawnThisPass = true;
+        OutfitSystemIOS::shared().renderOutfitOnPed(gActiveOutfitPed, gActiveOutfitState);
+    }
+    return atomic;
+}
 
 bool readStr8(const uint8_t* data, size_t len, size_t& pos, char* out, size_t outCap) {
     if (pos >= len) return false;
@@ -148,7 +154,7 @@ void resetPlayerState(PlayerClothesState& st) {
     for (auto& ov : st.matOverrides) ov = MatOverrideEntry{};
     for (auto& m : st.modularParts) m = ModularPartEntry{};
     st.matWhitelist.clear();
-    st.outfit = PlayerOutfitState{};
+    st.outfit = PlayerOutfitStateIOS{};
 }
 
 uint16_t resolvePlayerIdLocked(void* ped) {
@@ -347,7 +353,7 @@ void PedClothesIOS::onPacket(const uint8_t* data, size_t length, uint16_t localP
 
         case kSubSetOutfit: {
             if (pos + 6 > length) return;
-            PlayerOutfitState next{};
+            PlayerOutfitStateIOS next{};
             next.genderMode = data[pos++];
             next.skinTone = data[pos++];
             std::memcpy(&next.hairColorRGBA, data + pos, 4);
@@ -381,6 +387,9 @@ void PedClothesIOS::onPacket(const uint8_t* data, size_t length, uint16_t localP
 
 void PedClothesIOS::onPedRenderPre(void* ped) {
     gSavedMats.clear();
+    gSavedAtomicCBs.clear();
+    gActiveOutfitPed = nullptr;
+    gOutfitDrawnThisPass = false;
     if (!isLikelyHeapPtr(ped)) return;
 
     void* clump = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(ped) + kPedRwClumpOffset);
@@ -391,6 +400,29 @@ void PedClothesIOS::onPedRenderPre(void* ped) {
     if (pid >= kMaxTrackedPlayers) return;
     auto& st = gPlayers[pid];
     if (!st.hasAny) return;
+
+    // 0. Layered Outfit System (replaces base ped mesh via RpAtomic::renderCallBack swap)
+    if (st.outfit.isActive() && OutfitSystemIOS::shared().isAvailable()) {
+        gActiveOutfitPed = ped;
+        gActiveOutfitState = st.outfit;
+        gOutfitDrawnThisPass = false;
+        auto* listHead = static_cast<uint8_t*>(clump) + kClumpAtomicListOffset;
+        uint8_t* link = *reinterpret_cast<uint8_t**>(listHead);
+        int guard = 0;
+        while (link && link != listHead && isLikelyHeapPtr(link) && guard++ < 32) {
+            uint8_t* nextLink = *reinterpret_cast<uint8_t**>(link);
+            uint8_t* atomic = link - kAtomicInClumpLinkOff;
+            if (isLikelyHeapPtr(atomic)) {
+                auto* cbPtr = reinterpret_cast<AtomicRenderCBFn*>(atomic + kAtomicRenderCBOffset);
+                if (*cbPtr != &outfitPedAtomicRenderCB) {
+                    gSavedAtomicCBs.push_back({ atomic, *cbPtr });
+                    *cbPtr = &outfitPedAtomicRenderCB;
+                }
+            }
+            link = nextLink;
+        }
+        return;
+    }
 
     const bool hasWhitelist = !st.matWhitelist.empty();
     bool hasOverrides = hasWhitelist;
@@ -485,6 +517,15 @@ void PedClothesIOS::onPedRenderPre(void* ped) {
 
 void PedClothesIOS::onPedRenderPost(void* ped) {
     (void)ped;
+    for (auto it = gSavedAtomicCBs.rbegin(); it != gSavedAtomicCBs.rend(); ++it) {
+        if (it->atomic) {
+            *reinterpret_cast<AtomicRenderCBFn*>(it->atomic + kAtomicRenderCBOffset) = it->origCB;
+        }
+    }
+    gSavedAtomicCBs.clear();
+    gActiveOutfitPed = nullptr;
+    gOutfitDrawnThisPass = false;
+
     if (gSavedMats.empty()) return;
     for (auto it = gSavedMats.rbegin(); it != gSavedMats.rend(); ++it) {
         if (it->mat) {
