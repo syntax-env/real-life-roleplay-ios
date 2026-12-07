@@ -327,8 +327,9 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
         if (focused) [self.logicalFocusedBrowsers addObject:@(browserId)];
         else [self.logicalFocusedBrowsers removeObject:@(browserId)];
         self.browserUrls[@(browserId)] = url ?: @"";
-        wv.hidden = hidden || self.allBrowsersSuppressed;
-        wv.userInteractionEnabled = focused && !wv.hidden;
+        wv.hidden = hidden;
+        wv.alpha = self.allBrowsersSuppressed ? 0.0 : 1.0;
+        wv.userInteractionEnabled = focused && !hidden && !self.allBrowsersSuppressed;
         wv.layer.zPosition = (focused && !hidden) ? 10010.0 : 9985.0;
         wv.tag = 94000 + browserId;
 
@@ -398,11 +399,36 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
         else [self.logicalHiddenBrowsers removeObject:@(browserId)];
         WKWebView *wv = self.browsers[@(browserId)];
         if (wv) {
-            wv.hidden = hidden || self.allBrowsersSuppressed;
-            if (wv.hidden) wv.userInteractionEnabled = NO;
+            wv.hidden = hidden;
+            wv.alpha = self.allBrowsersSuppressed ? 0.0 : 1.0;
+            BOOL logicallyFocused = [self.logicalFocusedBrowsers containsObject:@(browserId)];
+            wv.userInteractionEnabled = (!hidden && !self.allBrowsersSuppressed && logicallyFocused);
             [self updateZOrderForBrowserSync:browserId webView:wv];
         }
     });
+}
+
+- (void)probeAndRecoverWebViewsOnMain {
+    for (NSNumber *key in self.browsers.allKeys.copy) {
+        WKWebView *wv = self.browsers[key];
+        if (!wv) continue;
+        NSString *savedUrl = self.browserUrls[key];
+        [wv evaluateJavaScript:@"document.readyState" completionHandler:^(id _Nullable result, NSError * _Nullable error) {
+            if (self.browsers[key] != wv) return;
+            if (error || !result) {
+                [self.loadedBrowsers removeObject:key];
+                [self.needsEventReplay addObject:key];
+                if (savedUrl.length > 0) {
+                    [self loadUrlIntoWebView:wv rawUrl:savedUrl];
+                } else {
+                    [wv reload];
+                }
+            } else {
+                // Force WebKit compositor to repaint any blank tiles after background/pause.
+                [wv evaluateJavaScript:@"window.dispatchEvent(new Event('resize'));" completionHandler:nil];
+            }
+        }];
+    }
 }
 
 - (void)setAllBrowsersSuppressed:(BOOL)suppressed {
@@ -414,9 +440,20 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
             if (!wv) continue;
             BOOL logicallyHidden = [self.logicalHiddenBrowsers containsObject:key];
             BOOL logicallyFocused = [self.logicalFocusedBrowsers containsObject:key];
-            wv.hidden = suppressed || logicallyHidden;
-            wv.userInteractionEnabled = (!wv.hidden && logicallyFocused);
+            // Use alpha=0 instead of hidden=YES during pause-menu suppression so iOS WebKit
+            // does not tear down GPU compositor tiles and come back blank on Resume.
+            wv.hidden = logicallyHidden;
+            wv.alpha = suppressed ? 0.0 : 1.0;
+            wv.userInteractionEnabled = (!suppressed && !logicallyHidden && logicallyFocused);
+            if (!suppressed && wv.superview) {
+                wv.frame = wv.superview.bounds;
+                [wv setNeedsLayout];
+                [wv layoutIfNeeded];
+            }
             [self updateZOrderForBrowserSync:key.integerValue webView:wv];
+        }
+        if (!suppressed && self.browsers.count > 0) {
+            [self probeAndRecoverWebViewsOnMain];
         }
     });
 }
@@ -427,7 +464,7 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
         else [self.logicalFocusedBrowsers removeObject:@(browserId)];
         WKWebView *wv = self.browsers[@(browserId)];
         if (wv) {
-            wv.userInteractionEnabled = focused && !wv.hidden;
+            wv.userInteractionEnabled = focused && !wv.hidden && !self.allBrowsersSuppressed;
             [self updateZOrderForBrowserSync:browserId webView:wv];
         }
     });
@@ -458,34 +495,23 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
         for (NSNumber *key in self.browsers) {
             WKWebView *wv = self.browsers[key];
             if (!wv) continue;
-            if (wv.superview) wv.frame = wv.superview.bounds;
+            if (wv.superview) {
+                wv.frame = wv.superview.bounds;
+                [wv setNeedsLayout];
+                [wv layoutIfNeeded];
+            }
             BOOL logicallyHidden = [self.logicalHiddenBrowsers containsObject:key];
             BOOL logicallyFocused = [self.logicalFocusedBrowsers containsObject:key];
-            wv.hidden = self.allBrowsersSuppressed || logicallyHidden;
-            wv.userInteractionEnabled = (!wv.hidden && logicallyFocused);
+            wv.hidden = logicallyHidden;
+            wv.alpha = self.allBrowsersSuppressed ? 0.0 : 1.0;
+            wv.userInteractionEnabled = (!self.allBrowsersSuppressed && !logicallyHidden && logicallyFocused);
             [self updateZOrderForBrowserSync:key.integerValue webView:wv];
         }
     });
     // Wait briefly for iOS to resume suspended WebContent processes before probing,
     // so we don't falsely reload a healthy HUD WebView on app foreground.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        for (NSNumber *key in self.browsers.allKeys.copy) {
-            WKWebView *wv = self.browsers[key];
-            if (!wv) continue;
-            NSString *savedUrl = self.browserUrls[key];
-            [wv evaluateJavaScript:@"document.readyState" completionHandler:^(id _Nullable result, NSError * _Nullable error) {
-                if (error || !result) {
-                    if (self.browsers[key] != wv) return;
-                    [self.loadedBrowsers removeObject:key];
-                    [self.needsEventReplay addObject:key];
-                    if (savedUrl.length > 0) {
-                        [self loadUrlIntoWebView:wv rawUrl:savedUrl];
-                    } else {
-                        [wv reload];
-                    }
-                }
-            }];
-        }
+        [self probeAndRecoverWebViewsOnMain];
     });
 }
 

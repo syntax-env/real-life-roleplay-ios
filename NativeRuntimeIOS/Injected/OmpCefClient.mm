@@ -598,8 +598,34 @@ static int createBoundNonBlockingUdpSocket(int *outErrno) {
 + (instancetype)shared {
     static OmpCefClient *instance;
     static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{ instance = [OmpCefClient new]; });
+    dispatch_once(&onceToken, ^{
+        instance = [OmpCefClient new];
+        [[NSNotificationCenter defaultCenter] addObserver:instance
+                                                 selector:@selector(handleAppDidBecomeActive)
+                                                     name:UIApplicationDidBecomeActiveNotification
+                                                   object:nil];
+    });
     return instance;
+}
+
+- (void)handleAppDidBecomeActive {
+    std::lock_guard<std::mutex> lock(_s.mutex);
+    if (!_s.running) return;
+    if (_s.state == 3 && _s.kcp) {
+        if (_s.lastSendErrno != 0 || _s.lastRecvErrno != 0) {
+            _s.lastSendErrno = 0;
+            _s.lastRecvErrno = 0;
+            [self rotateSocketLocked];
+            _s.kcp.reset();
+            _s.state = 1;
+            _s.joinAttempts = 0;
+            _s.finalizeAttempts = 0;
+            _s.hasSessionKeys = false;
+            _s.nextJoinAtMs = nowMs();
+        } else {
+            _s.kcp->flush();
+        }
+    }
 }
 
 - (void)emitStatus:(NSString *)msg {
