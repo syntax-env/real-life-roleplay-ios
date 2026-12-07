@@ -252,7 +252,7 @@ static NSArray<NSString *> *ZACandidatePaths(NSString *relative) {
         @"texdb/samp/sampcol.img": @[@"texdb/SAMPCOL.img"],
         @"texdb/reallife.img": @[@"texdb/reallife/reallife.img"],
         @"texdb/reallife/reallife.img": @[@"texdb/reallife.img"],
-        @"samp/reallife.ide": @[@"SAMP/reallife.ide", @"SAMP/REALLIFE.IDE"],
+        @"samp/reallife.ide": @[@"SAMP/reallife.ide", @"SAMP/REALLIFE.IDE", @"reallife.ide", @"data/reallife.ide"],
         @"samp/reallife.col": @[@"SAMP/reallife.col", @"SAMP/REALLIFE.COL"]
     };
     for (NSString *candidate in special[lower] ?: @[]) ZAAddCandidate(candidates, candidate);
@@ -491,14 +491,32 @@ static void ZAEnsureReallifeEntriesInGtaDat(NSURL *root) {
 
     BOOL hasImg = ZAResolveCaseInsensitive(root, @"texdb/reallife.img") != nil ||
                   ZAResolveCaseInsensitive(root, @"texdb/reallife/reallife.img") != nil;
-    BOOL hasIde = ZAResolveCaseInsensitive(root, @"SAMP/reallife.ide") != nil;
+    BOOL hasIde = ZAResolveCaseInsensitive(root, @"SAMP/reallife.ide") != nil ||
+                  ZAResolveCaseInsensitive(root, @"reallife.ide") != nil;
 
+    // Insert IMG/IDE before IPLs (right after IDE SAMP\samp.IDE if present) so CFileLoader
+    // registers reallife.ide models in the IDE pass and mounts reallife.img before streaming.
     if (hasImg && ![lower containsString:@"reallife.img"]) {
-        [updated appendString:@"\nIMG TEXDB\\REALLIFE.IMG\n"];
+        NSRange sampIde = [updated rangeOfString:@"samp.ide" options:NSCaseInsensitiveSearch];
+        if (sampIde.location != NSNotFound) {
+            NSRange lineEnd = [updated rangeOfString:@"\n" options:0 range:NSMakeRange(NSMaxRange(sampIde), updated.length - NSMaxRange(sampIde))];
+            NSUInteger pos = (lineEnd.location != NSNotFound) ? NSMaxRange(lineEnd) : updated.length;
+            [updated insertString:@"IMG TEXDB\\REALLIFE.IMG\n" atIndex:pos];
+        } else {
+            [updated appendString:@"\nIMG TEXDB\\REALLIFE.IMG\n"];
+        }
         changed = YES;
+        lower = updated.lowercaseString;
     }
     if (hasIde && ![lower containsString:@"reallife.ide"]) {
-        [updated appendString:@"\nIDE SAMP\\REALLIFE.IDE\n"];
+        NSRange sampIde = [updated rangeOfString:@"samp.ide" options:NSCaseInsensitiveSearch];
+        if (sampIde.location != NSNotFound) {
+            NSRange lineEnd = [updated rangeOfString:@"\n" options:0 range:NSMakeRange(NSMaxRange(sampIde), updated.length - NSMaxRange(sampIde))];
+            NSUInteger pos = (lineEnd.location != NSNotFound) ? NSMaxRange(lineEnd) : updated.length;
+            [updated insertString:@"IDE SAMP\\REALLIFE.IDE\n" atIndex:pos];
+        } else {
+            [updated appendString:@"\nIDE SAMP\\REALLIFE.IDE\n"];
+        }
         changed = YES;
     }
     if (changed) {

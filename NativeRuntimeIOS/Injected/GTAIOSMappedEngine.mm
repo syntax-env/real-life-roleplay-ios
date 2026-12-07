@@ -445,6 +445,40 @@ static bool hasValidColModel(uintptr_t base, int modelId) {
     return col != nullptr;
 }
 
+// Permanent non-owning fallback CColModel (ARM64 layout verified from CEntity::GetBoundCentre 0x1430f8:
+// +0x00 CBox m_boundBox (min/max 6 floats), +0x18 CSphere m_boundSphere (center 3 floats + radius),
+// +0x28 m_nColSlot, +0x29 m_nFlags, +0x30 CColData* m_pColData = nullptr).
+// Allows custom reallife.ide objects without a separate .col file to spawn & render without crashing.
+struct alignas(16) FallbackColModelIOS {
+    float minX, minY, minZ;
+    float maxX, maxY, maxZ;
+    float sphereX, sphereY, sphereZ;
+    float sphereRadius;
+    uint8_t colSlot;
+    uint8_t flags;
+    uint8_t pad[6];
+    void* colData;
+};
+static FallbackColModelIOS gFallbackObjectColModel = {
+    -4.0f, -4.0f, -4.0f,
+     4.0f,  4.0f,  4.0f,
+     0.0f,  0.0f,  0.0f,
+     7.0f,
+     0, 0, {0, 0, 0, 0, 0, 0},
+     nullptr
+};
+
+static bool ensureValidColModel(uintptr_t base, int modelId) {
+    if (!base || modelId < 0 || modelId >= 20000) return false;
+    void* mi = reinterpret_cast<void* const*>(base + kModelInfoPtrsRVA)[modelId];
+    if (!mi) return false;
+    if (readPointer(mi, 0x30) == nullptr) {
+        // m_bOwnsColModel is already 0 when m_pColModel was null, so GTA will never free this static fallback.
+        *reinterpret_cast<void**>(bytes(mi) + 0x30) = &gFallbackObjectColModel;
+    }
+    return true;
+}
+
 bool GTAIOSMappedEngine::setPedModelIndex(void* ped, unsigned model) const {
     const auto st = validate(); if (!st.pedCoreReady || !ped || model >= 20000) return false;
     using Fn = void (*)(void*, unsigned);
@@ -943,7 +977,7 @@ void* GTAIOSMappedEngine::createWorldObject(int modelId, const GTAVec3& position
         requestModel(modelId, 8);
         return nullptr;
     }
-    if (!hasValidColModel(imageBase(), modelId)) return nullptr;
+    if (!ensureValidColModel(imageBase(), modelId)) return nullptr;
 
     using NewFn = void* (*)(size_t);
     void* obj = reinterpret_cast<NewFn>(imageBase() + kObjectPoolNewRVA)(kObjectAllocationSize);
