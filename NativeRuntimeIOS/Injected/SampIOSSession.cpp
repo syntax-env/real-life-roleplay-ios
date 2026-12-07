@@ -127,6 +127,15 @@ constexpr int kRpcMoveObject = 99;
 constexpr int kRpcStopObject = 122;
 constexpr int kRpcShowActor = 171;
 constexpr int kRpcHideActor = 172;
+constexpr int kRpcApplyActorAnimation = 173;
+constexpr int kRpcClearActorAnimations = 174;
+constexpr int kRpcSetActorFacingAngle = 175;
+constexpr int kRpcSetActorPos = 176;
+constexpr int kRpcSetActorHealth = 178;
+constexpr int kRpcSetPlayerAttachedObject = 113;
+constexpr int kRpcCreateExplosion = 79;
+constexpr int kRpcSetFightingStyle = 89;
+constexpr int kRpcSetPlayerWantedLevel = 133;
 constexpr uint8_t kPktVehicleSync = 200;
 constexpr uint8_t kPktAimSync = 203;
 constexpr uint8_t kPktBulletSync = 206;
@@ -384,6 +393,25 @@ struct SampIOSSession::Impl {
         void* ped = nullptr;
         bool pendingSpawn = true;
         int spawnAttempts = 0;
+        bool hasPendingAnim = false;
+        std::string animLib;
+        std::string animName;
+        float animDelta = 4.1f;
+        bool animLoop = false;
+        bool animLockX = false;
+        bool animLockY = false;
+        bool animFreeze = false;
+        int animTime = 0;
+    };
+
+    struct AttachedObjectSlot {
+        int32_t modelId = 0;
+        int32_t boneId = 1;
+        float ox = 0.0f, oy = 0.0f, oz = 0.0f;
+        float rx = 0.0f, ry = 0.0f, rz = 0.0f;
+        void* object = nullptr;
+        bool pendingSpawn = true;
+        int spawnAttempts = 0;
     };
 
     struct PlayerDirectoryEntry {
@@ -453,6 +481,7 @@ struct SampIOSSession::Impl {
     int32_t activeRaceCheckpointHandle = 0;
     std::unordered_map<int32_t, ScriptPickupEntry> scriptPickups; // sampPickupId -> entry
     std::unordered_map<uint16_t, ServerActorState> serverActors;  // actorId -> state
+    std::unordered_map<uint32_t, AttachedObjectSlot> attachedObjects; // (playerId<<8 | slot) -> obj
     std::unordered_map<uint16_t, Samp3DTextLabel> text3DLabelsMap; // protected by mutex
     KillFeedCallback killFeedCallback;
     std::chrono::steady_clock::time_point lastAimSync{};
@@ -533,6 +562,15 @@ struct SampIOSSession::Impl {
     int rpcStopObject = kRpcStopObject;
     int rpcShowActor = kRpcShowActor;
     int rpcHideActor = kRpcHideActor;
+    int rpcApplyActorAnimation = kRpcApplyActorAnimation;
+    int rpcClearActorAnimations = kRpcClearActorAnimations;
+    int rpcSetActorFacingAngle = kRpcSetActorFacingAngle;
+    int rpcSetActorPos = kRpcSetActorPos;
+    int rpcSetActorHealth = kRpcSetActorHealth;
+    int rpcSetPlayerAttachedObject = kRpcSetPlayerAttachedObject;
+    int rpcCreateExplosion = kRpcCreateExplosion;
+    int rpcSetFightingStyle = kRpcSetFightingStyle;
+    int rpcSetPlayerWantedLevel = kRpcSetPlayerWantedLevel;
     int rpcSetCheckpoint = kRpcSetCheckpoint;
     int rpcTogglePlayerSpectating = kRpcTogglePlayerSpectating;
     int rpcRemovePlayerMapIcon = kRpcRemovePlayerMapIcon;
@@ -722,6 +760,15 @@ struct SampIOSSession::Impl {
     static void onStopObject(RPCParameters* p) { if (auto* impl = active()) impl->handleStopObject(p); }
     static void onShowActor(RPCParameters* p) { if (auto* impl = active()) impl->handleShowActor(p); }
     static void onHideActor(RPCParameters* p) { if (auto* impl = active()) impl->handleHideActor(p); }
+    static void onApplyActorAnimation(RPCParameters* p) { if (auto* impl = active()) impl->handleApplyActorAnimation(p); }
+    static void onClearActorAnimations(RPCParameters* p) { if (auto* impl = active()) impl->handleClearActorAnimations(p); }
+    static void onSetActorFacingAngle(RPCParameters* p) { if (auto* impl = active()) impl->handleSetActorFacingAngle(p); }
+    static void onSetActorPos(RPCParameters* p) { if (auto* impl = active()) impl->handleSetActorPos(p); }
+    static void onSetActorHealth(RPCParameters* p) { if (auto* impl = active()) impl->handleSetActorHealth(p); }
+    static void onSetPlayerAttachedObject(RPCParameters* p) { if (auto* impl = active()) impl->handleSetPlayerAttachedObject(p); }
+    static void onCreateExplosion(RPCParameters* p) { if (auto* impl = active()) impl->handleCreateExplosion(p); }
+    static void onSetFightingStyle(RPCParameters* p) { if (auto* impl = active()) impl->handleSetFightingStyle(p); }
+    static void onSetPlayerWantedLevel(RPCParameters* p) { if (auto* impl = active()) impl->handleSetPlayerWantedLevel(p); }
     static void onSetCheckpoint(RPCParameters* p) { if (auto* impl = active()) impl->handleSetCheckpoint(p); }
     static void onTogglePlayerSpectating(RPCParameters* p) { if (auto* impl = active()) impl->handleTogglePlayerSpectating(p); }
     static void onRemovePlayerMapIcon(RPCParameters* p) { if (auto* impl = active()) impl->handleRemovePlayerMapIcon(p); }
@@ -803,6 +850,15 @@ struct SampIOSSession::Impl {
         client.RegisterAsRemoteProcedureCall(&rpcStopObject, &Impl::onStopObject);
         client.RegisterAsRemoteProcedureCall(&rpcShowActor, &Impl::onShowActor);
         client.RegisterAsRemoteProcedureCall(&rpcHideActor, &Impl::onHideActor);
+        client.RegisterAsRemoteProcedureCall(&rpcApplyActorAnimation, &Impl::onApplyActorAnimation);
+        client.RegisterAsRemoteProcedureCall(&rpcClearActorAnimations, &Impl::onClearActorAnimations);
+        client.RegisterAsRemoteProcedureCall(&rpcSetActorFacingAngle, &Impl::onSetActorFacingAngle);
+        client.RegisterAsRemoteProcedureCall(&rpcSetActorPos, &Impl::onSetActorPos);
+        client.RegisterAsRemoteProcedureCall(&rpcSetActorHealth, &Impl::onSetActorHealth);
+        client.RegisterAsRemoteProcedureCall(&rpcSetPlayerAttachedObject, &Impl::onSetPlayerAttachedObject);
+        client.RegisterAsRemoteProcedureCall(&rpcCreateExplosion, &Impl::onCreateExplosion);
+        client.RegisterAsRemoteProcedureCall(&rpcSetFightingStyle, &Impl::onSetFightingStyle);
+        client.RegisterAsRemoteProcedureCall(&rpcSetPlayerWantedLevel, &Impl::onSetPlayerWantedLevel);
         client.RegisterAsRemoteProcedureCall(&rpcSetCheckpoint, &Impl::onSetCheckpoint);
         client.RegisterAsRemoteProcedureCall(&rpcTogglePlayerSpectating, &Impl::onTogglePlayerSpectating);
         client.RegisterAsRemoteProcedureCall(&rpcRemovePlayerMapIcon, &Impl::onRemovePlayerMapIcon);
@@ -885,6 +941,15 @@ struct SampIOSSession::Impl {
         client.UnregisterAsRemoteProcedureCall(&rpcStopObject);
         client.UnregisterAsRemoteProcedureCall(&rpcShowActor);
         client.UnregisterAsRemoteProcedureCall(&rpcHideActor);
+        client.UnregisterAsRemoteProcedureCall(&rpcApplyActorAnimation);
+        client.UnregisterAsRemoteProcedureCall(&rpcClearActorAnimations);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetActorFacingAngle);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetActorPos);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetActorHealth);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetPlayerAttachedObject);
+        client.UnregisterAsRemoteProcedureCall(&rpcCreateExplosion);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetFightingStyle);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetPlayerWantedLevel);
         client.UnregisterAsRemoteProcedureCall(&rpcSetCheckpoint);
         client.UnregisterAsRemoteProcedureCall(&rpcTogglePlayerSpectating);
         client.UnregisterAsRemoteProcedureCall(&rpcRemovePlayerMapIcon);
@@ -2230,6 +2295,189 @@ struct SampIOSSession::Impl {
         serverActors.erase(it);
     }
 
+    void handleApplyActorAnimation(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t actorId = 0;
+        uint8_t libLen = 0, nameLen = 0;
+        if (!bs.Read(actorId) || !bs.Read(libLen) || libLen == 0 || libLen >= 64) return;
+        char lib[65] = {};
+        if (!bs.Read(lib, libLen)) return;
+        if (!bs.Read(nameLen) || nameLen == 0 || nameLen >= 64) return;
+        char name[65] = {};
+        if (!bs.Read(name, nameLen)) return;
+        float delta = 4.1f;
+        bool loop = false, lockX = false, lockY = false, freeze = false;
+        int32_t timeMs = 0;
+        if (!bs.Read(delta) || !bs.Read(loop) || !bs.Read(lockX) ||
+            !bs.Read(lockY) || !bs.Read(freeze) || !bs.Read(timeMs)) return;
+
+        auto it = serverActors.find(actorId);
+        if (it == serverActors.end()) return;
+        auto& st = it->second;
+        st.animLib = lib;
+        st.animName = name;
+        st.animDelta = delta;
+        st.animLoop = loop;
+        st.animLockX = lockX;
+        st.animLockY = lockY;
+        st.animFreeze = freeze;
+        st.animTime = timeMs;
+#if defined(__APPLE__)
+        if (st.ped) {
+            void* ped = st.ped;
+            st.hasPendingAnim = false;
+            runOnMainSync([&] {
+                GTAIOSMappedEngine::shared().applyPedAnimation(
+                    ped, lib, name, delta, loop, lockX, lockY, freeze, timeMs);
+            });
+        } else {
+            st.hasPendingAnim = true;
+        }
+#endif
+    }
+
+    void handleClearActorAnimations(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t actorId = 0;
+        if (!bs.Read(actorId)) return;
+        auto it = serverActors.find(actorId);
+        if (it == serverActors.end()) return;
+        it->second.hasPendingAnim = false;
+#if defined(__APPLE__)
+        if (it->second.ped) {
+            void* ped = it->second.ped;
+            runOnMainSync([ped] { GTAIOSMappedEngine::shared().clearPedAnimations(ped); });
+        }
+#endif
+    }
+
+    void handleSetActorFacingAngle(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t actorId = 0;
+        float angle = 0.0f;
+        if (!bs.Read(actorId) || !bs.Read(angle)) return;
+        auto it = serverActors.find(actorId);
+        if (it == serverActors.end()) return;
+        it->second.headingRadians = degreesToRadians(angle);
+#if defined(__APPLE__)
+        if (it->second.ped) {
+            void* ped = it->second.ped;
+            const float h = it->second.headingRadians;
+            runOnMainSync([ped, h] { GTAIOSMappedEngine::shared().setEntityHeadingRadians(ped, h, true); });
+        }
+#endif
+    }
+
+    void handleSetActorPos(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t actorId = 0;
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        if (!bs.Read(actorId) || !bs.Read(x) || !bs.Read(y) || !bs.Read(z)) return;
+        auto it = serverActors.find(actorId);
+        if (it == serverActors.end()) return;
+        it->second.x = x; it->second.y = y; it->second.z = z;
+#if defined(__APPLE__)
+        if (it->second.ped) {
+            void* ped = it->second.ped;
+            const GTAVec3 pos{x, y, z};
+            runOnMainSync([ped, pos] { GTAIOSMappedEngine::shared().setEntityPosition(ped, pos, true); });
+        }
+#endif
+    }
+
+    void handleSetActorHealth(RPCParameters* params) {
+        (void)params; // Server actors are invulnerable client-side in SA-MP 0.3.7
+    }
+
+    void handleSetPlayerAttachedObject(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t playerId = 0;
+        uint32_t slot = 0;
+        bool create = false;
+        if (!bs.Read(playerId) || !bs.Read(slot) || !bs.Read(create)) return;
+        if (slot >= 10) return;
+        const uint32_t key = (static_cast<uint32_t>(playerId) << 8) | (slot & 0xFFu);
+        auto it = attachedObjects.find(key);
+        if (it != attachedObjects.end()) {
+#if defined(__APPLE__)
+            if (it->second.object) {
+                void* obj = it->second.object;
+                it->second.object = nullptr;
+                runOnMainSync([obj] { GTAIOSMappedEngine::shared().destroyWorldObject(obj); });
+            }
+#endif
+            attachedObjects.erase(it);
+        }
+        if (!create) return;
+        uint32_t modelId = 0, boneId = 1;
+        float ox = 0, oy = 0, oz = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1;
+        uint32_t col1 = 0, col2 = 0;
+        if (!bs.Read(modelId) || !bs.Read(boneId) ||
+            !bs.Read(ox) || !bs.Read(oy) || !bs.Read(oz) ||
+            !bs.Read(rx) || !bs.Read(ry) || !bs.Read(rz) ||
+            !bs.Read(sx) || !bs.Read(sy) || !bs.Read(sz)) return;
+        bs.Read(col1);
+        bs.Read(col2);
+        if (modelId == 0 || modelId >= 20000) return;
+        AttachedObjectSlot ao{};
+        ao.modelId = static_cast<int32_t>(modelId);
+        ao.boneId = static_cast<int32_t>(boneId);
+        ao.ox = ox; ao.oy = oy; ao.oz = oz;
+        ao.rx = rx; ao.ry = ry; ao.rz = rz;
+        ao.pendingSpawn = true;
+        attachedObjects[key] = ao;
+    }
+
+    void handleCreateExplosion(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        float x = 0, y = 0, z = 0, radius = 0;
+        int32_t type = 0;
+        if (!bs.Read(x) || !bs.Read(y) || !bs.Read(z) || !bs.Read(type)) return;
+        bs.Read(radius);
+#if defined(__APPLE__)
+        runOnMainSync([x, y, z, type] {
+            GTAIOSMappedEngine::shared().createExplosion(x, y, z, type);
+        });
+#endif
+    }
+
+    void handleSetFightingStyle(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t playerId = 0;
+        uint8_t style = 4;
+        if (!bs.Read(playerId) || !bs.Read(style)) return;
+#if defined(__APPLE__)
+        if (playerId == localPlayerId) {
+            runOnMainSync([style] { GTAIOSMappedEngine::shared().setLocalFightingStyle(style); });
+        }
+#endif
+    }
+
+    void handleSetPlayerWantedLevel(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint8_t level = 0;
+        if (!bs.Read(level)) return;
+#if defined(__APPLE__)
+        runOnMainSync([level] { GTAIOSMappedEngine::shared().setPlayerWantedLevel(level); });
+#endif
+    }
+
     void handleCreate3DTextLabel(RPCParameters* params) {
         if (!params || !params->input) return;
         RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
@@ -2443,6 +2691,19 @@ struct SampIOSSession::Impl {
     }
 
     void removeRemotePlayer(uint16_t playerId) {
+        for (auto ait = attachedObjects.begin(); ait != attachedObjects.end(); ) {
+            if (static_cast<uint16_t>(ait->first >> 8) == playerId) {
+#if defined(__APPLE__)
+                if (ait->second.object) {
+                    void* obj = ait->second.object;
+                    runOnMainSync([obj] { GTAIOSMappedEngine::shared().destroyWorldObject(obj); });
+                }
+#endif
+                ait = attachedObjects.erase(ait);
+            } else {
+                ++ait;
+            }
+        }
         auto it = remotePeds.find(playerId);
         if (it == remotePeds.end()) return;
 #if defined(__APPLE__)
@@ -2464,6 +2725,7 @@ struct SampIOSSession::Impl {
         for (auto& entry : remoteVehicles) if (entry.second.vehicle) vehs.push_back(entry.second.vehicle);
         std::vector<void*> objs;
         for (auto& entry : worldObjects) if (entry.second.object) objs.push_back(entry.second.object);
+        for (auto& entry : attachedObjects) if (entry.second.object) objs.push_back(entry.second.object);
         std::vector<int32_t> pickups;
         for (auto& entry : scriptPickups) if (entry.second.handle) pickups.push_back(entry.second.handle);
         std::vector<int32_t> icons;
@@ -2488,6 +2750,7 @@ struct SampIOSSession::Impl {
         activeRaceCheckpointHandle = 0;
         scriptPickups.clear();
         serverActors.clear();
+        attachedObjects.clear();
         {
             std::lock_guard<std::mutex> lock(mutex);
             text3DLabelsMap.clear();
@@ -2971,6 +3234,18 @@ struct SampIOSSession::Impl {
             if (created) {
                 st.ped = created;
                 st.pendingSpawn = false;
+                if (st.hasPendingAnim && !st.animLib.empty() && !st.animName.empty()) {
+                    st.hasPendingAnim = false;
+                    const std::string lib = st.animLib;
+                    const std::string name = st.animName;
+                    const float delta = st.animDelta;
+                    const bool loop = st.animLoop, lx = st.animLockX, ly = st.animLockY, frz = st.animFreeze;
+                    const int tms = st.animTime;
+                    runOnMainSync([=] {
+                        GTAIOSMappedEngine::shared().applyPedAnimation(
+                            created, lib.c_str(), name.c_str(), delta, loop, lx, ly, frz, tms);
+                    });
+                }
             } else if (worldReady && ++st.spawnAttempts >= 3) {
                 st.pendingSpawn = false;
             }
@@ -3624,6 +3899,70 @@ struct SampIOSSession::Impl {
 #endif
     }
 
+    void pumpAttachedObjects() {
+#if defined(__APPLE__)
+        if (attachedObjects.empty()) return;
+        static auto boneOffset = [](int32_t boneId, float& bx, float& by, float& bz) {
+            // SA-MP bone IDs: 1=spine, 2=head, 3/4=upper arm, 5/6=hand, 7/8=thigh, 9/10=foot, 17=neck, 18=jaw
+            bx = 0.0f; by = 0.0f; bz = 0.12f;
+            switch (boneId) {
+                case 2: case 18: bz = 0.68f; break; // head / jaw
+                case 17:         bz = 0.50f; break; // neck
+                case 1:          bz = 0.16f; break; // spine / backpack
+                case 3:          bx = -0.22f; bz = 0.30f; break; // left upper arm
+                case 4:          bx =  0.22f; bz = 0.30f; break; // right upper arm
+                case 5:          bx = -0.24f; by = 0.18f; bz = 0.04f; break; // left hand
+                case 6:          bx =  0.24f; by = 0.18f; bz = 0.04f; break; // right hand
+                case 7:          bx = -0.12f; bz = -0.28f; break;
+                case 8:          bx =  0.12f; bz = -0.28f; break;
+                case 9:          bx = -0.12f; bz = -0.78f; break;
+                case 10:         bx =  0.12f; bz = -0.78f; break;
+                default: break;
+            }
+        };
+        runOnMainSync([&] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            if (!engine.isWorldRunning()) return;
+            GTAVec3 localPos{};
+            float localHeading = 0.0f;
+            const bool hasLocal = engine.findPlayerCoors(localPos, -1);
+            if (hasLocal) localHeading = engine.findPlayerHeadingRadians(-1);
+            for (auto& kv : attachedObjects) {
+                const uint16_t pid = static_cast<uint16_t>(kv.first >> 8);
+                auto& ao = kv.second;
+                GTAVec3 pPos{};
+                float pHead = 0.0f;
+                bool ok = false;
+                if (pid == localPlayerId) {
+                    ok = hasLocal;
+                    pPos = localPos;
+                    pHead = localHeading;
+                } else {
+                    auto rit = remotePeds.find(pid);
+                    if (rit != remotePeds.end() && rit->second.ped) {
+                        ok = engine.getEntityPosition(rit->second.ped, pPos);
+                        pHead = engine.getEntityHeadingRadians(rit->second.ped);
+                    }
+                }
+                if (!ok) continue;
+                float bx = 0, by = 0, bz = 0;
+                boneOffset(ao.boneId, bx, by, bz);
+                const float lx = bx + ao.ox;
+                const float ly = by + ao.oy;
+                const float c = std::cos(pHead), s = std::sin(pHead);
+                const GTAVec3 wPos{ pPos.x + lx * c - ly * s, pPos.y + lx * s + ly * c, pPos.z + bz + ao.oz };
+                const float headDeg = pHead * (180.0f / kPi);
+                if (!ao.object && ao.pendingSpawn) {
+                    ao.object = engine.createWorldObject(ao.modelId, wPos, ao.rx, ao.ry, headDeg + ao.rz);
+                    if (ao.object || ++ao.spawnAttempts >= 3) ao.pendingSpawn = false;
+                } else if (ao.object) {
+                    engine.setEntityTransformEuler(ao.object, wPos, ao.rx, ao.ry, headDeg + ao.rz, true);
+                }
+            }
+        });
+#endif
+    }
+
     void pumpGameplay(RakClient& client, std::chrono::steady_clock::time_point now) {
         pumpOutgoing(client);
         pumpDeferredWorldState();
@@ -3632,6 +3971,7 @@ struct SampIOSSession::Impl {
         pumpRemoteSpawns();
         pumpVehicles();
         pumpObjects();
+        pumpAttachedObjects();
         sendLocalOnFoot(client, now);
     }
 

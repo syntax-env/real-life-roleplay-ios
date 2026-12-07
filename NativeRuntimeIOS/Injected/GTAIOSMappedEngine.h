@@ -112,6 +112,9 @@ public:
     bool setDisplayRadar(bool show) const;
     bool setPlayerControllable(bool controllable) const;
     bool setPlayerInterior(int interiorId) const;
+    bool setPlayerWantedLevel(int level) const;
+    bool setLocalFightingStyle(int style) const;
+    bool createExplosion(float x, float y, float z, int type) const;
     bool setPlayerHealth(float health) const;
     bool restartIfWastedAt(float x, float y, float z, float angleDeg) const;
     bool setPlayerArmour(float armour) const;

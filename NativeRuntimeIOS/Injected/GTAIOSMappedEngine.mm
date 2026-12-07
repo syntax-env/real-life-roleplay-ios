@@ -1401,6 +1401,27 @@ bool GTAIOSMappedEngine::setPlayerInterior(int interiorId) const {
     return true;
 }
 
+bool GTAIOSMappedEngine::setPlayerWantedLevel(int level) const {
+    if (!isWorldRunning()) return false;
+    const int clamped = std::max(0, std::min(6, level));
+    runScriptCommand(0x010D, "ii", 0, clamped); // ALTER_WANTED_LEVEL
+    return true;
+}
+
+bool GTAIOSMappedEngine::setLocalFightingStyle(int style) const {
+    if (!isWorldRunning()) return false;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return false;
+    runScriptCommand(0x07FE, "iii", actor, style, 6); // GIVE_MELEE_ATTACK_TO_CHAR
+    return true;
+}
+
+bool GTAIOSMappedEngine::createExplosion(float x, float y, float z, int type) const {
+    if (!isWorldRunning()) return false;
+    runScriptCommand(0x020C, "fffi", (double)x, (double)y, (double)z, type); // ADD_EXPLOSION
+    return true;
+}
+
 bool GTAIOSMappedEngine::setPlayerHealth(float health) const {
     if (!isWorldRunning() || !std::isfinite(health)) return false;
     int32_t actor = getLocalPlayerActorHandle();
