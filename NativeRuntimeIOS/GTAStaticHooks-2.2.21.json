@@ -80,6 +80,12 @@
       "rva": "0x002C034C",
       "expected_bytes": ["0xFF", "0xC3", "0x01", "0xD1", "0xFC", "0x6F", "0x01", "0xA9"],
       "enabled": true
+    },
+    {
+      "name": "CPed::Render",
+      "rva": "0x00244F54",
+      "expected_bytes": ["0xFF", "0x03", "0x01", "0xD1", "0xF6", "0x57", "0x01", "0xA9"],
+      "enabled": true
     }
   ]
 }

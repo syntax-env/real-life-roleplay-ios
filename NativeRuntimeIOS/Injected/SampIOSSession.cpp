@@ -25,6 +25,7 @@
 #include "GTAIOSMappedEngine.h"
 #include "SampVoiceIOS.h"
 #include "RealLifeEffectsIOS.h"
+#include "PedClothesIOS.h"
 extern "C" void RLStartOmpCef(const char* host, uint16_t gamePort, int32_t playerId);
 extern "C" void RLStopOmpCef(void);
 extern "C" void RLShowGameText(const char* text, int durationMs);
@@ -2289,6 +2290,7 @@ struct SampIOSSession::Impl {
 #if defined(__APPLE__)
         if (it->second.ped) {
             void* ped = it->second.ped;
+            PedClothesIOS::shared().unbindPed(ped);
             runOnMainSync([ped] { GTAIOSMappedEngine::shared().destroyRemoteCivilianPed(ped); });
         }
 #endif
@@ -2711,8 +2713,10 @@ struct SampIOSSession::Impl {
 #if defined(__APPLE__)
         if (it->second.ped) {
             void* ped = it->second.ped;
+            PedClothesIOS::shared().unbindPed(ped);
             runOnMainSync([ped] { GTAIOSMappedEngine::shared().destroyRemoteCivilianPed(ped); });
         }
+        PedClothesIOS::shared().clearPlayer(playerId);
 #endif
         remotePeds.erase(it);
         updateGameplayStatus("Remote player left stream.");
@@ -2753,6 +2757,9 @@ struct SampIOSSession::Impl {
         scriptPickups.clear();
         serverActors.clear();
         attachedObjects.clear();
+#if defined(__APPLE__)
+        PedClothesIOS::shared().clearAll();
+#endif
         {
             std::lock_guard<std::mutex> lock(mutex);
             text3DLabelsMap.clear();
@@ -3232,6 +3239,7 @@ struct SampIOSSession::Impl {
             if (created) {
                 state.ped = created;
                 state.pendingSpawn = false;
+                PedClothesIOS::shared().bindPed(pair.first, created);
                 changed = true;
             } else if (worldReady && ++state.spawnAttempts >= 3) {
                 state.pendingSpawn = false;
@@ -3359,76 +3367,22 @@ struct SampIOSSession::Impl {
     void handlePedClothesPacket(const uint8_t* data, size_t length) {
 #if defined(__APPLE__)
         if (!data || length < 4 || data[0] != kPktPedClothes) return;
-        const uint8_t subId = data[1];
-        uint16_t rawPid = 0;
-        std::memcpy(&rawPid, data + 2, 2);
-        size_t pos = 4;
-
         uint16_t localId = kInvalidPlayerId;
         { std::lock_guard<std::mutex> lock(mutex); localId = current.localPlayerId; }
-        const bool isLocal = (rawPid == 0xFFFFu || rawPid == localId);
+        PedClothesIOS::shared().onPacket(data, length, localId);
 
-        auto readStr8 = [&](std::string& out) -> bool {
-            if (pos >= length) return false;
-            const uint8_t slen = data[pos++];
-            if (pos + slen > length) return false;
-            out.assign(reinterpret_cast<const char*>(data + pos), slen);
-            pos += slen;
-            return true;
-        };
-
-        switch (subId) {
-            case 1: { // SUB_SET_CJ_PART
-                if (pos + 1 > length) return;
-                const uint8_t bodyPart = data[pos++];
-                std::string tex, mdl;
-                if (!readStr8(tex) || !readStr8(mdl)) return;
-                const uint8_t rebuildNow = (pos < length) ? data[pos++] : 1;
-                if (isLocal) {
-                    runOnMainSync([tex, mdl, bodyPart, rebuildNow] {
-                        auto& engine = GTAIOSMappedEngine::shared();
-                        engine.setLocalPlayerClothes(tex.c_str(), mdl.c_str(), static_cast<int>(bodyPart));
-                        if (rebuildNow) engine.rebuildLocalPlayerModel();
-                    });
+        // Also update remote player base skin on SUB_SET_OUTFIT (7)
+        if (data[1] == 7 && length >= 10) {
+            uint16_t rawPid = 0;
+            std::memcpy(&rawPid, data + 2, 2);
+            const uint8_t genderMode = data[4];
+            if (rawPid != 0xFFFFu && rawPid != localId && (genderMode == 1 || genderMode == 2)) {
+                auto it = remotePeds.find(rawPid);
+                if (it != remotePeds.end()) {
+                    it->second.skin = (genderMode == 2) ? 298 : 0;
+                    it->second.pendingModelChange = true;
                 }
-                break;
             }
-            case 2: { // SUB_REBUILD_CJ
-                if (isLocal) {
-                    runOnMainSync([] { GTAIOSMappedEngine::shared().rebuildLocalPlayerModel(); });
-                }
-                break;
-            }
-            case 5: { // SUB_RESET_ALL
-                if (isLocal) {
-                    runOnMainSync([] { GTAIOSMappedEngine::shared().rebuildLocalPlayerModel(); });
-                }
-                break;
-            }
-            case 7: { // SUB_SET_OUTFIT (matches Android OutfitProtocol / PedClothesProtocol)
-                if (pos + 6 > length) return;
-                const uint8_t genderMode = data[pos++]; // 0=off, 1=male, 2=female
-                const uint8_t skinTone = data[pos++];
-                (void)skinTone;
-                pos += 4; // hairColorRGBA
-                // Female custom base uses skin 298 (catalina.dff in reallife.img); male uses CJ (0)
-                if (genderMode == 2 || genderMode == 1) {
-                    const int targetBaseSkin = (genderMode == 2) ? 298 : 0;
-                    if (isLocal) {
-                        pendingLocalModel = targetBaseSkin;
-                        pendingLocalModelAttempts = 0;
-                    } else {
-                        auto it = remotePeds.find(rawPid);
-                        if (it != remotePeds.end()) {
-                            it->second.skin = targetBaseSkin;
-                            it->second.pendingModelChange = true;
-                        }
-                    }
-                }
-                break;
-            }
-            default:
-                break;
         }
 #else
         (void)data; (void)length;

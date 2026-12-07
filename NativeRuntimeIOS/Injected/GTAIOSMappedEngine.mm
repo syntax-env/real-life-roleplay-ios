@@ -9,6 +9,7 @@
 #include <limits>
 #include "GTAIOSMappedEngine.h"
 #include "GTAIOSStaticHooks.h"
+#include "PedClothesIOS.h"
 
 namespace zonaapple {
 namespace {
@@ -95,6 +96,7 @@ constexpr uintptr_t kMobileMenuAddItemRVA       = 0x001E1150; // BaseSettingsScr
 constexpr uintptr_t kTexDbLoadRVA               = 0x002C034C; // TextureDatabaseRuntime::Load(const char*, bool, int)
 constexpr uintptr_t kTexDbGetRVA                = 0x002C0760; // TextureDatabaseRuntime::GetDatabase(const char*)
 constexpr uintptr_t kTexDbRegisterRVA           = 0x002BF208; // TextureDatabaseRuntime::Register(void*)
+constexpr uintptr_t kTexDbGetTextureRVA         = 0x002BF374; // TextureDatabaseRuntime::GetTexture(const char*)
 
 // Entity / CPlaceable / CVehicle fields confirmed from ARM64 read/write paths.
 constexpr size_t kSimplePosXOffset    = 0x08;
@@ -1039,6 +1041,15 @@ using TexDbLoadFn = void* (*)(const char*, bool, int);
 static TexDbLoadFn gOrigTexDbLoad = nullptr;
 static bool gCustomTexDbsLoaded = false;
 
+using PedRenderFn = void (*)(void*);
+static PedRenderFn gOrigPedRender = nullptr;
+
+static void RLHookPedRender(void* ped) {
+    PedClothesIOS::shared().onPedRenderPre(ped);
+    if (gOrigPedRender) gOrigPedRender(ped);
+    PedClothesIOS::shared().onPedRenderPost(ped);
+}
+
 static void* RLHookTexDbLoad(const char* name, bool fullLoad, int format) {
     void* res = gOrigTexDbLoad ? gOrigTexDbLoad(name, fullLoad, format) : nullptr;
     if (!gCustomTexDbsLoaded && name && strcasecmp(name, "gta3") == 0) {
@@ -1111,6 +1122,9 @@ bool GTAIOSMappedEngine::installModelLimitAdjusterHooks() const {
     hooks.install("TextureDatabaseRuntime::Load",
                   reinterpret_cast<void*>(&RLHookTexDbLoad),
                   reinterpret_cast<void**>(&gOrigTexDbLoad));
+    hooks.install("CPed::Render",
+                  reinterpret_cast<void*>(&RLHookPedRender),
+                  reinterpret_cast<void**>(&gOrigPedRender));
     return pedOk;
 }
 
@@ -1837,6 +1851,14 @@ bool GTAIOSMappedEngine::loadCustomTextureDatabase(const char* name) const {
         }
     }
     return false;
+}
+
+void* GTAIOSMappedEngine::getTextureByName(const char* name) const {
+    if (!name || !name[0]) return nullptr;
+    const uintptr_t base = imageBase();
+    if (!base) return nullptr;
+    using GetTexFn = void* (*)(const char*);
+    return reinterpret_cast<GetTexFn>(base + kTexDbGetTextureRVA)(name);
 }
 
 bool GTAIOSMappedEngine::putLocalPlayerInVehicleHandle(int32_t vehHandle, int seatId) const {
