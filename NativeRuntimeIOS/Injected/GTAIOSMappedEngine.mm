@@ -977,23 +977,6 @@ static void* RLHookAddClumpModel(int modelId) {
 using DisplayScreenCtorFn = void* (*)(void*);
 static DisplayScreenCtorFn gOrigDisplaySettingsScreenCtor = nullptr;
 
-using TexDbLoadFn = void* (*)(const char*, bool, int);
-static TexDbLoadFn gOrigTexDbLoad = nullptr;
-static bool gCustomTexDbsLoaded = false;
-
-static void* RLHookTexDbLoad(const char* name, bool fullLoad, int format) {
-    void* res = gOrigTexDbLoad ? gOrigTexDbLoad(name, fullLoad, format) : nullptr;
-    // Load custom "reallife" and "samp" TextureDatabases on GTA's own game/GL thread
-    // right after GTA finishes loading "gta3" (never from UIKit main thread!).
-    if (!gCustomTexDbsLoaded && name && strcasecmp(name, "gta3") == 0) {
-        gCustomTexDbsLoaded = true;
-        auto& eng = GTAIOSMappedEngine::shared();
-        eng.loadCustomTextureDatabase("reallife");
-        eng.loadCustomTextureDatabase("samp");
-    }
-    return res;
-}
-
 static void* RLHookDisplaySettingsScreenCtor(void* screen) {
     void* result = gOrigDisplaySettingsScreenCtor ? gOrigDisplaySettingsScreenCtor(screen) : screen;
     const uintptr_t base = gLimitHookGtasaBase;
@@ -1052,9 +1035,6 @@ bool GTAIOSMappedEngine::installModelLimitAdjusterHooks() const {
     hooks.install("DisplaySettingsScreen::ctor",
                   reinterpret_cast<void*>(&RLHookDisplaySettingsScreenCtor),
                   reinterpret_cast<void**>(&gOrigDisplaySettingsScreenCtor));
-    hooks.install("TextureDatabaseRuntime::Load",
-                  reinterpret_cast<void*>(&RLHookTexDbLoad),
-                  reinterpret_cast<void**>(&gOrigTexDbLoad));
     return pedOk;
 }
 
@@ -1598,9 +1578,10 @@ bool GTAIOSMappedEngine::loadCustomTextureDatabase(const char* name) const {
     const uintptr_t base = imageBase();
     if (!base) return false;
     using GetFn = void* (*)(const char*);
+    using LoadFn = void* (*)(const char*, bool, int);
     using RegFn = void (*)(void*);
     auto getDb = reinterpret_cast<GetFn>(base + kTexDbGetRVA);
-    auto loadDb = gOrigTexDbLoad ? gOrigTexDbLoad : reinterpret_cast<TexDbLoadFn>(base + kTexDbLoadRVA);
+    auto loadDb = reinterpret_cast<LoadFn>(base + kTexDbLoadRVA);
     auto regDb = reinterpret_cast<RegFn>(base + kTexDbRegisterRVA);
     if (void* existing = getDb(name)) {
         regDb(existing);
