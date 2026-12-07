@@ -1737,10 +1737,14 @@ bool GTAIOSMappedEngine::loadCustomTextureDatabase(const char* name) const {
         return true;
     };
 
+    // GTA:SA iOS v2.2.21 LoadTOC (0x2bdb5c) jump table at 0x46672a skips case 0 (DF_UNC)
+    // and returns immediately without opening .dat/.toc, causing SortEntries (0x2bfa48)
+    // to SIGSEGV with toc == NULL. Only DF_PVR (4, texdb/<name>/<name>.pvr.{tmb,dat,toc})
+    // is supported by GTA:SA iOS (note: individual records inside .pvr.{tmb,dat} can use
+    // either PVRTC or uncompressed RGBA8888 0x1401).
     struct FmtCandidate { const char* ext; int fmt; };
     static const FmtCandidate kCandidates[] = {
         { "pvr", 4 }, // DF_PVR
-        { "unc", 0 }, // DF_UNC
     };
     for (const auto& cand : kCandidates) {
         if (!hasValidTriplet([NSString stringWithUTF8String:cand.ext])) continue;
