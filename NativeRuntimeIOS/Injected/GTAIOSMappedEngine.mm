@@ -119,12 +119,12 @@ constexpr uintptr_t kRwRasterSetFromImageRVA    = 0x002AF018;
 constexpr uintptr_t kRwRasterDestroyRVA         = 0x002AF0E0;
 constexpr uintptr_t kRwTextureCreateRVA         = 0x002B04E8;
 constexpr uintptr_t kRwTextureSetNameRVA        = 0x002B0574;
-constexpr uintptr_t kRwTextureDestroyRVA        = 0x002B0468;
+constexpr uintptr_t kRwTextureDestroyRVA        = 0x002B03EC; // RwTextureDestroy(RwTexture*)
 constexpr uintptr_t kGetFirstSkinnedAtomicRVA   = 0x00319328;
 constexpr uintptr_t kRpSkinAtomicSetHierRVA     = 0x0029DD10; // RpSkinAtomicSetHAnimHierarchy(RpAtomic*, RpHAnimHierarchy*)
 constexpr uintptr_t kRpSkinAtomicGetHierRVA     = 0x0029DD24; // RpSkinAtomicGetHAnimHierarchy(RpAtomic*)
 constexpr uintptr_t kRpSkinGeomGetSkinRVA       = 0x0029DD38; // RpSkinGeometryGetSkin(RpGeometry*)
-constexpr uintptr_t kRwObjHasFrameSetFrameRVA   = 0x002B2120;
+constexpr uintptr_t kRwObjHasFrameSetFrameRVA   = 0x002B2124; // _rwObjectHasFrameSetFrame (0x2B2120 was prev func's BL ___stack_chk_fail!)
 constexpr uintptr_t kMobileMenuResumeGameFnRVA  = 0x001EC924; // Native resume after CMobileMenu teardown (inits CTouchInterface & CPad)
 constexpr uintptr_t kHudWantsToDrawRVA          = 0x00725368; // CHud::m_Wants_To_Draw_Hud (verified via opcode 0x0826)
 
