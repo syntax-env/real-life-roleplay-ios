@@ -78,12 +78,31 @@ jobs:
         run: |
           set -euxo pipefail
           mkdir -p "$RUNNER_TEMP/gta-input"
-          gh release download "$GTA_RELEASE_TAG" \
-            --repo "$GITHUB_REPOSITORY" \
-            --pattern "$GTA_ASSET_NAME" \
-            --dir "$RUNNER_TEMP/gta-input"
-          test -f "$RUNNER_TEMP/gta-input/$GTA_ASSET_NAME"
-          ls -lh "$RUNNER_TEMP/gta-input/$GTA_ASSET_NAME"
+          OUT_IPA="$RUNNER_TEMP/gta-input/$GTA_ASSET_NAME"
+          ASSET_URL="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GTA_RELEASE_TAG" \
+            --jq ".assets[] | select(.name == \"$GTA_ASSET_NAME\") | .url")"
+          for attempt in 1 2 3 4 5; do
+            if [ -n "$ASSET_URL" ]; then
+              if curl -fSL -C - --retry 5 --retry-delay 5 --connect-timeout 30 --speed-time 60 --speed-limit 1024 \
+                -H "Authorization: Bearer $GH_TOKEN" \
+                -H "Accept: application/octet-stream" \
+                -o "$OUT_IPA" "$ASSET_URL"; then
+                break
+              fi
+            else
+              if gh release download "$GTA_RELEASE_TAG" \
+                --repo "$GITHUB_REPOSITORY" \
+                --pattern "$GTA_ASSET_NAME" \
+                --clobber \
+                --dir "$RUNNER_TEMP/gta-input"; then
+                break
+              fi
+            fi
+            echo "Download attempt $attempt failed, retrying in 5s..."
+            sleep 5
+          done
+          test -f "$OUT_IPA"
+          ls -lh "$OUT_IPA"
 
       - name: Extract and verify GTA iOS 2.2.21
         env:
