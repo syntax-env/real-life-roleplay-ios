@@ -1223,8 +1223,6 @@ static void RLSetOpenALMasterGain(float gain) {
             if (!strongSelf.loadingSceneApplied) {
                 engine.dismissMobileMenuScreens();
                 strongSelf.loadingSceneApplied = YES;
-                engine.loadCustomTextureDatabase("reallife");
-                engine.loadCustomTextureDatabase("samp");
                 if (!strongSelf.serverCameraTookOver) {
                     engine.applySampLoadingScene();
                 }

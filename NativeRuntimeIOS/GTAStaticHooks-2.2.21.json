@@ -74,6 +74,12 @@
       "rva": "0x001E7D7C",
       "expected_bytes": ["0xF6", "0x57", "0xBD", "0xA9", "0xF4", "0x4F", "0x01", "0xA9"],
       "enabled": true
+    },
+    {
+      "name": "TextureDatabaseRuntime::Load",
+      "rva": "0x002C034C",
+      "expected_bytes": ["0xFF", "0xC3", "0x01", "0xD1", "0xFC", "0x6F", "0x01", "0xA9"],
+      "enabled": true
     }
   ]
 }
