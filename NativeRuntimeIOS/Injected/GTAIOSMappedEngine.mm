@@ -848,7 +848,12 @@ void* GTAIOSMappedEngine::createWorldObject(int modelId, const GTAVec3& position
         !std::isfinite(rxDeg) || !std::isfinite(ryDeg) || !std::isfinite(rzDeg)) return nullptr;
     // Never let CWorld::Add overflow CPools::ms_pPtrNodeDoubleLinkPool (returns NULL -> SIGSEGV at gtasa+0x1607e0).
     if (!hasFreePtrNodeDoubleLinks(imageBase(), 128)) return nullptr;
-    if (!prepareModel(modelId, 8)) return nullptr;
+    // Stream world object models asynchronously (avoid synchronous 0x038B LOAD_ALL_MODELS_NOW
+    // on UIKit main thread which races with QuartzCore/CdStreamThread during bulk connect storms).
+    if (!isModelLoaded(modelId)) {
+        requestModel(modelId, 8);
+        return nullptr;
+    }
     if (!hasValidColModel(imageBase(), modelId)) return nullptr;
 
     using NewFn = void* (*)(size_t);

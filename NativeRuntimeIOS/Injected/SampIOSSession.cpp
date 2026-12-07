@@ -3081,6 +3081,9 @@ struct SampIOSSession::Impl {
 
     void pumpVehicles() {
 #if defined(__APPLE__)
+        bool spawned = false;
+        { std::lock_guard<std::mutex> lock(mutex); spawned = current.localSpawned; }
+        if (!spawned) return;
         int spawnedThisTick = 0;
         for (auto& pair : remoteVehicles) {
             auto& st = pair.second;
@@ -3112,11 +3115,24 @@ struct SampIOSSession::Impl {
 
     void pumpObjects() {
 #if defined(__APPLE__)
+        bool spawned = false;
+        { std::lock_guard<std::mutex> lock(mutex); spawned = current.localSpawned; }
+        if (!spawned) return;
+        GTAVec3 localPos{};
+        bool hasLocal = false;
+        runOnMainSync([&] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            if (engine.isWorldRunning()) hasLocal = engine.findPlayerCoors(-1, localPos);
+        });
+        if (!hasLocal) return;
         int spawnedThisTick = 0;
         for (auto& pair : worldObjects) {
             auto& st = pair.second;
             if (!st.pendingSpawn || st.object) continue;
-            if (spawnedThisTick >= 16) break;
+            if (spawnedThisTick >= 2) break;
+            const float dx = st.x - localPos.x;
+            const float dy = st.y - localPos.y;
+            if (dx * dx + dy * dy > 150.0f * 150.0f) continue;
             void* created = nullptr;
             bool worldReady = false;
             const int model = st.modelId;
@@ -3132,7 +3148,7 @@ struct SampIOSSession::Impl {
             if (created) {
                 st.object = created;
                 st.pendingSpawn = false;
-            } else if (++st.spawnAttempts >= 3) {
+            } else if (++st.spawnAttempts >= 25) {
                 st.pendingSpawn = false;
             }
         }
@@ -3904,6 +3920,9 @@ struct SampIOSSession::Impl {
     void pumpAttachedObjects() {
 #if defined(__APPLE__)
         if (attachedObjects.empty()) return;
+        bool spawned = false;
+        { std::lock_guard<std::mutex> lock(mutex); spawned = current.localSpawned; }
+        if (!spawned) return;
         static auto boneOffset = [](int32_t boneId, float& bx, float& by, float& bz) {
             // SA-MP bone IDs: 1=spine, 2=head, 3/4=upper arm, 5/6=hand, 7/8=thigh, 9/10=foot, 17=neck, 18=jaw
             bx = 0.0f; by = 0.0f; bz = 0.12f;
