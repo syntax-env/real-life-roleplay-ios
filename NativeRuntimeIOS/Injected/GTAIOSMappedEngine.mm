@@ -10,6 +10,7 @@
 #include "GTAIOSMappedEngine.h"
 #include "GTAIOSStaticHooks.h"
 #include "PedClothesIOS.h"
+#include "RealLifeEffectsIOS.h"
 
 namespace zonaapple {
 namespace {
@@ -97,6 +98,12 @@ constexpr uintptr_t kTexDbLoadRVA               = 0x002C034C; // TextureDatabase
 constexpr uintptr_t kTexDbGetRVA                = 0x002C0760; // TextureDatabaseRuntime::GetDatabase(const char*)
 constexpr uintptr_t kTexDbRegisterRVA           = 0x002BF208; // TextureDatabaseRuntime::Register(void*)
 constexpr uintptr_t kTexDbGetTextureRVA         = 0x002BF374; // TextureDatabaseRuntime::GetTexture(const char*)
+// RenderWare 3.6 3D immediate-mode & state RVAs (verified in GTA SA iOS 2.2.21)
+constexpr uintptr_t kRwRenderStateSetRVA        = 0x002B77BC; // RwRenderStateSet(RwRenderState, void*)
+constexpr uintptr_t kRwIm3DTransformRVA         = 0x002B2184; // RwIm3DTransform(verts, numVerts, ltm, flags)
+constexpr uintptr_t kRwIm3DRenderPrimitiveRVA   = 0x002B2498; // RwIm3DRenderPrimitive(RwPrimitiveType)
+constexpr uintptr_t kRwIm3DEndRVA               = 0x002B226C; // RwIm3DEnd()
+constexpr uintptr_t kDefinedStateRVA            = 0x0031917C; // DefinedState()
 
 // Entity / CPlaceable / CVehicle fields confirmed from ARM64 read/write paths.
 constexpr size_t kSimplePosXOffset    = 0x08;
@@ -1050,6 +1057,16 @@ static void RLHookPedRender(void* ped) {
     PedClothesIOS::shared().onPedRenderPost(ped);
 }
 
+using RenderSceneFn = void (*)(int);
+static RenderSceneFn gOrigRenderScene = nullptr;
+
+static void RLHookRenderScene(int flag) {
+    if (gOrigRenderScene) gOrigRenderScene(flag);
+    if (flag != 0) {
+        RealLifeEffectsIOS::shared().renderZoneDomes3D();
+    }
+}
+
 static void* RLHookTexDbLoad(const char* name, bool fullLoad, int format) {
     void* res = gOrigTexDbLoad ? gOrigTexDbLoad(name, fullLoad, format) : nullptr;
     if (!gCustomTexDbsLoaded && name && strcasecmp(name, "gta3") == 0) {
@@ -1125,6 +1142,9 @@ bool GTAIOSMappedEngine::installModelLimitAdjusterHooks() const {
     hooks.install("CPed::Render",
                   reinterpret_cast<void*>(&RLHookPedRender),
                   reinterpret_cast<void**>(&gOrigPedRender));
+    hooks.install("RenderScene",
+                  reinterpret_cast<void*>(&RLHookRenderScene),
+                  reinterpret_cast<void**>(&gOrigRenderScene));
     return pedOk;
 }
 
@@ -1673,6 +1693,10 @@ bool GTAIOSMappedEngine::givePedWeapon(void* ped, int weaponId, int ammo) const 
 
 bool GTAIOSMappedEngine::setLocalPlayerClothes(const char* texName, const char* modelName, int bodyPart) const {
     if (!isWorldRunning() || bodyPart < 0 || bodyPart >= 18) return false;
+    void* ped = findPlayerPed(-1);
+    if (!ped) return false;
+    const int16_t modelIndex = *reinterpret_cast<const int16_t*>(bytes(ped) + 0x32);
+    if (modelIndex != 0) return false; // Only CJ (skin 0) supports GIVE_PLAYER_CLOTHES
     const char* tex = (texName && texName[0]) ? texName : "";
     const char* mdl = (modelName && modelName[0]) ? modelName : "";
     // GIVE_PLAYER_CLOTHES (0x0784 "issi"): player 0, texture, model, bodyPart
@@ -1682,6 +1706,10 @@ bool GTAIOSMappedEngine::setLocalPlayerClothes(const char* texName, const char* 
 
 bool GTAIOSMappedEngine::rebuildLocalPlayerModel() const {
     if (!isWorldRunning()) return false;
+    void* ped = findPlayerPed(-1);
+    if (!ped) return false;
+    const int16_t modelIndex = *reinterpret_cast<const int16_t*>(bytes(ped) + 0x32);
+    if (modelIndex != 0) return false; // Never call BUILD_PLAYER_MODEL on non-CJ skins (reverts skin to CJ!)
     // BUILD_PLAYER_MODEL (0x070D "i"): rebuilds CJ's RW clump with updated clothing
     runScriptCommand(0x070D, "i", 0);
     return true;
@@ -1859,6 +1887,41 @@ void* GTAIOSMappedEngine::getTextureByName(const char* name) const {
     if (!base) return nullptr;
     using GetTexFn = void* (*)(const char*);
     return reinterpret_cast<GetTexFn>(base + kTexDbGetTextureRVA)(name);
+}
+
+void GTAIOSMappedEngine::rwDefinedState() const {
+    const uintptr_t base = imageBase();
+    if (!base) return;
+    using Fn = void (*)();
+    reinterpret_cast<Fn>(base + kDefinedStateRVA)();
+}
+
+void GTAIOSMappedEngine::rwRenderStateSet(uint32_t state, void* value) const {
+    const uintptr_t base = imageBase();
+    if (!base) return;
+    using Fn = int (*)(uint32_t, void*);
+    reinterpret_cast<Fn>(base + kRwRenderStateSetRVA)(state, value);
+}
+
+void* GTAIOSMappedEngine::rwIm3DTransform(void* verts, uint32_t numVerts, void* ltm, uint32_t flags) const {
+    const uintptr_t base = imageBase();
+    if (!base || !verts || numVerts == 0) return nullptr;
+    using Fn = void* (*)(void*, uint32_t, void*, uint32_t);
+    return reinterpret_cast<Fn>(base + kRwIm3DTransformRVA)(verts, numVerts, ltm, flags);
+}
+
+void GTAIOSMappedEngine::rwIm3DRenderPrimitive(uint32_t primType) const {
+    const uintptr_t base = imageBase();
+    if (!base) return;
+    using Fn = int (*)(uint32_t);
+    reinterpret_cast<Fn>(base + kRwIm3DRenderPrimitiveRVA)(primType);
+}
+
+void GTAIOSMappedEngine::rwIm3DEnd() const {
+    const uintptr_t base = imageBase();
+    if (!base) return;
+    using Fn = int (*)();
+    reinterpret_cast<Fn>(base + kRwIm3DEndRVA)();
 }
 
 bool GTAIOSMappedEngine::putLocalPlayerInVehicleHandle(int32_t vehHandle, int seatId) const {

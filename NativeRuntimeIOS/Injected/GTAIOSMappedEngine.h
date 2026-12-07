@@ -140,6 +140,12 @@ public:
     bool rebuildLocalPlayerModel() const;
     bool loadCustomTextureDatabase(const char* name) const;
     void* getTextureByName(const char* name) const;
+    // RenderWare 3D immediate-mode & state helpers (call only from GTA render thread inside RenderScene)
+    void rwDefinedState() const;
+    void rwRenderStateSet(uint32_t state, void* value) const;
+    void* rwIm3DTransform(void* verts, uint32_t numVerts, void* ltm, uint32_t flags) const;
+    void rwIm3DRenderPrimitive(uint32_t primType) const;
+    void rwIm3DEnd() const;
     bool putLocalPlayerInVehicleHandle(int32_t vehHandle, int seatId) const;
     bool removeLocalPlayerFromVehicle(float x, float y, float z) const;
     int32_t createScriptPickup(int modelId, int type, float x, float y, float z) const;

@@ -21,6 +21,9 @@ public:
     void onKillFxPacket(const uint8_t* data, size_t length);
     void clearAll();
 
+    // True 3D depth-tested RenderWare ZoneDome pass (called from GTA RenderScene hook)
+    void renderZoneDomes3D();
+
 #ifdef __OBJC__
     // Called on main thread at 60/120 FPS from CADisplayLink
     void renderOverlay(UIView* hostLayer,

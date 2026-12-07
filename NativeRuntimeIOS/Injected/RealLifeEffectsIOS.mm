@@ -108,9 +108,288 @@ struct KillWorldBurst {
 
 std::mutex gFxMutex;
 std::array<ZoneState, kMaxZones> gZones{};
+GTAVec3 gLastCamPos{0.0f, 0.0f, 0.0f};
+bool gHasLastCamPos = false;
 KillBannerState gBanner{};
 std::array<KillWorldBurst, kMaxBursts> gBursts{};
 size_t gNextBurstSlot = 0;
+
+// ============================================================================
+// 1:1 Port of Android/PC 3D RenderWare ZoneDome (Geodesic Sphere + Cylinder + BaseRing)
+// ============================================================================
+struct RwIm3DVertexIOS {
+    float x, y, z;
+    float nx, ny, nz;
+    uint32_t color;
+    float u, v;
+};
+static_assert(sizeof(RwIm3DVertexIOS) == 36, "RwIm3DVertexIOS must be 36 bytes");
+
+constexpr uint32_t kRwStateTextureRaster     = 1;
+constexpr uint32_t kRwStateZTestEnable       = 6;
+constexpr uint32_t kRwStateShadeMode         = 7;
+constexpr uint32_t kRwStateZWriteEnable      = 8;
+constexpr uint32_t kRwStateSrcBlend          = 10;
+constexpr uint32_t kRwStateDestBlend         = 11;
+constexpr uint32_t kRwStateVertexAlphaEnable = 12;
+constexpr uint32_t kRwStateFogEnable         = 14;
+constexpr uint32_t kRwStateCullMode          = 20;
+
+constexpr uintptr_t kRwShadeModeGouraud      = 2;
+constexpr uintptr_t kRwBlendOne              = 2;
+constexpr uintptr_t kRwBlendSrcAlpha         = 5;
+constexpr uintptr_t kRwBlendInvSrcAlpha      = 6;
+constexpr uintptr_t kRwCullBack              = 2;
+constexpr uintptr_t kRwCullFront             = 3;
+constexpr uint32_t  kRwIm3DVertexRGBA        = 0x04;
+constexpr uint32_t  kRwPrimTypeTriList       = 3;
+
+constexpr uint8_t kZoneStyleDome             = 0;
+constexpr uint8_t kZoneStyleCylinder         = 1;
+constexpr uint8_t kZoneStyleSphere           = 2;
+constexpr uint8_t kZoneStyleDomePulse        = 3;
+constexpr uint8_t kZoneStyleCylinderPulse    = 4;
+
+constexpr uint8_t kZoneFlagAdditive          = 0x01;
+constexpr uint8_t kZoneFlagDoubleSided       = 0x02;
+constexpr uint8_t kZoneFlagBaseRing          = 0x04;
+constexpr uint8_t kZoneFlagFadeTop           = 0x08;
+
+struct UnitVec3 { float x, y, z; };
+struct UnitTri { UnitVec3 a, b, c; };
+
+inline UnitVec3 normalizeUnit(const UnitVec3& v) {
+    const float len = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    if (len < 1e-6f) return { 0.0f, 0.0f, 1.0f };
+    const float inv = 1.0f / len;
+    return { v.x * inv, v.y * inv, v.z * inv };
+}
+
+inline UnitVec3 midpointOnSphere(const UnitVec3& p, const UnitVec3& q) {
+    return normalizeUnit({ p.x + q.x, p.y + q.y, p.z + q.z });
+}
+
+inline UnitVec3 crossUnit(const UnitVec3& u, const UnitVec3& v) {
+    return { u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x };
+}
+
+inline float dotUnit(const UnitVec3& u, const UnitVec3& v) {
+    return u.x * v.x + u.y * v.y + u.z * v.z;
+}
+
+const std::vector<UnitTri>& getGeodesicUnitSphere() {
+    static const std::vector<UnitTri> sTris = []() {
+        const UnitVec3 px{ 1.0f, 0.0f, 0.0f }, nx{ -1.0f, 0.0f, 0.0f };
+        const UnitVec3 py{ 0.0f, 1.0f, 0.0f }, ny{ 0.0f, -1.0f, 0.0f };
+        const UnitVec3 pz{ 0.0f, 0.0f, 1.0f }, nz{ 0.0f, 0.0f, -1.0f };
+        std::vector<UnitTri> cur = {
+            { px, py, pz }, { py, nx, pz }, { nx, ny, pz }, { ny, px, pz },
+            { py, px, nz }, { nx, py, nz }, { ny, nx, nz }, { px, ny, nz },
+        };
+        for (int iter = 0; iter < 4; ++iter) {
+            std::vector<UnitTri> next;
+            next.reserve(cur.size() * 4);
+            for (const UnitTri& t : cur) {
+                const UnitVec3 ab = midpointOnSphere(t.a, t.b);
+                const UnitVec3 bc = midpointOnSphere(t.b, t.c);
+                const UnitVec3 ca = midpointOnSphere(t.c, t.a);
+                next.push_back({ t.a, ab, ca });
+                next.push_back({ t.b, bc, ab });
+                next.push_back({ t.c, ca, bc });
+                next.push_back({ ab, bc, ca });
+            }
+            cur.swap(next);
+        }
+        for (UnitTri& t : cur) {
+            const UnitVec3 e1{ t.b.x - t.a.x, t.b.y - t.a.y, t.b.z - t.a.z };
+            const UnitVec3 e2{ t.c.x - t.a.x, t.c.y - t.a.y, t.c.z - t.a.z };
+            const UnitVec3 c{ t.a.x + t.b.x + t.c.x, t.a.y + t.b.y + t.c.y, t.a.z + t.b.z + t.c.z };
+            if (dotUnit(crossUnit(e1, e2), c) < 0.0f) std::swap(t.b, t.c);
+        }
+        return cur;
+    }();
+    return sTris;
+}
+
+inline uint8_t clampByte(float v) {
+    if (v <= 0.0f) return 0;
+    if (v >= 255.0f) return 255;
+    return static_cast<uint8_t>(v + 0.5f);
+}
+
+inline uint32_t packRwColor(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+    // OpenGL ES2 RenderWare reads vertex color bytes [R, G, B, A] -> 0xAABBGGRR
+    return (static_cast<uint32_t>(a) << 24) |
+           (static_cast<uint32_t>(b) << 16) |
+           (static_cast<uint32_t>(g) << 8)  |
+           static_cast<uint32_t>(r);
+}
+
+inline uint32_t computeDomeVertexColor(uint32_t colorRGBA, float heightFrac, uint8_t flags,
+                                       bool isPulse, float pulsePhase) {
+    const float r = static_cast<float>((colorRGBA >> 24) & 0xFFu);
+    const float g = static_cast<float>((colorRGBA >> 16) & 0xFFu);
+    const float b = static_cast<float>((colorRGBA >> 8)  & 0xFFu);
+    float a       = static_cast<float>( colorRGBA        & 0xFFu);
+
+    const float tNorm = std::max(0.0f, std::min(1.0f, heightFrac));
+    const bool additive = (flags & kZoneFlagAdditive) != 0;
+    if (additive) a *= 0.45f;
+
+    float alphaScale = 1.0f;
+    if (flags & kZoneFlagFadeTop) alphaScale = 1.0f - 0.65f * tNorm;
+
+    float hotMix = 0.0f;
+    if (isPulse) {
+        const float d = tNorm - pulsePhase;
+        const float band = std::exp(-(d * d) / 0.010f);
+        alphaScale += 0.25f * band;
+        hotMix = 0.18f * band;
+    }
+
+    const float outR = r + (255.0f - r) * hotMix;
+    const float outG = g + (255.0f - g) * hotMix;
+    const float outB = b + (255.0f - b) * hotMix;
+    const float outA = std::min(a * alphaScale, additive ? 120.0f : 210.0f);
+    return packRwColor(clampByte(outR), clampByte(outG), clampByte(outB), clampByte(outA));
+}
+
+void flushIm3DTriBatch(const GTAIOSMappedEngine& eng, RwIm3DVertexIOS* verts, int vCount) {
+    if (vCount < 3) return;
+    if (eng.rwIm3DTransform(verts, static_cast<uint32_t>(vCount), nullptr, kRwIm3DVertexRGBA)) {
+        eng.rwIm3DRenderPrimitive(kRwPrimTypeTriList);
+        eng.rwIm3DEnd();
+    }
+}
+
+void renderGeodesicDome3D(const GTAIOSMappedEngine& eng, const ZoneState& zn,
+                          float curRadius, float domeHeight,
+                          float pulsePhase, bool isPulse, bool fullSphere) {
+    constexpr int kMaxBatchVerts = 96 * 3;
+    static RwIm3DVertexIOS sVerts[kMaxBatchVerts];
+    const auto& unitTris = getGeodesicUnitSphere();
+    const float minUnitZ = fullSphere ? -1.1f : -0.35f;
+
+    int vCount = 0;
+    for (const UnitTri& t : unitTris) {
+        if (t.a.z < minUnitZ && t.b.z < minUnitZ && t.c.z < minUnitZ) continue;
+        const UnitVec3 pts[3] = { t.a, t.b, t.c };
+        for (int k = 0; k < 3; ++k) {
+            const UnitVec3& u = pts[k];
+            const float hFrac = fullSphere ? std::fabs(u.z) : std::max(0.0f, u.z);
+            RwIm3DVertexIOS& v = sVerts[vCount++];
+            v.x = zn.x + u.x * curRadius;
+            v.y = zn.y + u.y * curRadius;
+            v.z = zn.z + u.z * domeHeight;
+            v.nx = u.x; v.ny = u.y; v.nz = u.z;
+            v.color = computeDomeVertexColor(zn.colorRGBA, hFrac, zn.flags, isPulse, pulsePhase);
+            v.u = 0.0f; v.v = 0.0f;
+        }
+        if (vCount >= kMaxBatchVerts) {
+            flushIm3DTriBatch(eng, sVerts, vCount);
+            vCount = 0;
+        }
+    }
+    if (vCount > 0) flushIm3DTriBatch(eng, sVerts, vCount);
+}
+
+void renderSmoothCylinder3D(const GTAIOSMappedEngine& eng, const ZoneState& zn,
+                            float curRadius, float cylHeight,
+                            float pulsePhase, bool isPulse) {
+    constexpr int kSlices = 64;
+    constexpr int kRings  = 12;
+    constexpr int kMaxBatchVerts = 288;
+    static RwIm3DVertexIOS sVerts[kMaxBatchVerts];
+
+    const float zBase = zn.z - 2.0f;
+    const float totalH = cylHeight + 2.0f;
+
+    int vCount = 0;
+    for (int ring = 0; ring < kRings; ++ring) {
+        const float v0 = static_cast<float>(ring) / static_cast<float>(kRings);
+        const float v1 = static_cast<float>(ring + 1) / static_cast<float>(kRings);
+        const float z0 = zBase + totalH * v0;
+        const float z1 = zBase + totalH * v1;
+        const uint32_t col0 = computeDomeVertexColor(zn.colorRGBA, v0, zn.flags, isPulse, pulsePhase);
+        const uint32_t col1 = computeDomeVertexColor(zn.colorRGBA, v1, zn.flags, isPulse, pulsePhase);
+
+        for (int s = 0; s < kSlices; ++s) {
+            const float t0 = (static_cast<float>(s) / static_cast<float>(kSlices)) * kTwoPi;
+            const float t1 = (static_cast<float>(s + 1) / static_cast<float>(kSlices)) * kTwoPi;
+            const float c0 = std::cos(t0), s0 = std::sin(t0);
+            const float c1 = std::cos(t1), s1 = std::sin(t1);
+            const float x0 = zn.x + curRadius * c0, y0 = zn.y + curRadius * s0;
+            const float x1 = zn.x + curRadius * c1, y1 = zn.y + curRadius * s1;
+
+            auto pushV = [&](float x, float y, float z, float nx, float ny, uint32_t col) {
+                RwIm3DVertexIOS& v = sVerts[vCount++];
+                v.x = x; v.y = y; v.z = z;
+                v.nx = nx; v.ny = ny; v.nz = 0.0f;
+                v.color = col; v.u = 0.0f; v.v = 0.0f;
+            };
+            pushV(x0, y0, z0, c0, s0, col0);
+            pushV(x1, y1, z0, c1, s1, col0);
+            pushV(x0, y0, z1, c0, s0, col1);
+            pushV(x1, y1, z0, c1, s1, col0);
+            pushV(x1, y1, z1, c1, s1, col1);
+            pushV(x0, y0, z1, c0, s0, col1);
+
+            if (vCount + 6 > kMaxBatchVerts) {
+                flushIm3DTriBatch(eng, sVerts, vCount);
+                vCount = 0;
+            }
+        }
+    }
+    if (vCount > 0) flushIm3DTriBatch(eng, sVerts, vCount);
+}
+
+void renderBaseRing3D(const GTAIOSMappedEngine& eng, const ZoneState& zn, float curRadius) {
+    constexpr int kSlices = 64;
+    constexpr int kMaxBatchVerts = 288;
+    static RwIm3DVertexIOS sVerts[kMaxBatchVerts];
+
+    const uint8_t r = static_cast<uint8_t>((zn.colorRGBA >> 24) & 0xFFu);
+    const uint8_t g = static_cast<uint8_t>((zn.colorRGBA >> 16) & 0xFFu);
+    const uint8_t b = static_cast<uint8_t>((zn.colorRGBA >> 8)  & 0xFFu);
+    const float   a = static_cast<float>(   zn.colorRGBA        & 0xFFu);
+
+    const uint32_t colBot = packRwColor(
+        clampByte(r + (255.0f - r) * 0.20f),
+        clampByte(g + (255.0f - g) * 0.20f),
+        clampByte(b + (255.0f - b) * 0.20f),
+        clampByte(std::min(a * 1.15f, 180.0f)));
+    const uint32_t colTop = packRwColor(r, g, b, 0);
+
+    const float z0 = zn.z - 0.15f;
+    const float z1 = zn.z + 0.75f;
+
+    int vCount = 0;
+    for (int s = 0; s < kSlices; ++s) {
+        const float t0 = (static_cast<float>(s) / static_cast<float>(kSlices)) * kTwoPi;
+        const float t1 = (static_cast<float>(s + 1) / static_cast<float>(kSlices)) * kTwoPi;
+        const float x0 = zn.x + curRadius * std::cos(t0), y0 = zn.y + curRadius * std::sin(t0);
+        const float x1 = zn.x + curRadius * std::cos(t1), y1 = zn.y + curRadius * std::sin(t1);
+
+        auto pushV = [&](float x, float y, float z, uint32_t col) {
+            RwIm3DVertexIOS& v = sVerts[vCount++];
+            v.x = x; v.y = y; v.z = z;
+            v.nx = 0.0f; v.ny = 0.0f; v.nz = 1.0f;
+            v.color = col; v.u = 0.0f; v.v = 0.0f;
+        };
+        pushV(x0, y0, z0, colBot);
+        pushV(x1, y1, z0, colBot);
+        pushV(x0, y0, z1, colTop);
+        pushV(x1, y1, z0, colBot);
+        pushV(x1, y1, z1, colTop);
+        pushV(x0, y0, z1, colTop);
+
+        if (vCount + 6 > kMaxBatchVerts) {
+            flushIm3DTriBatch(eng, sVerts, vCount);
+            vCount = 0;
+        }
+    }
+    if (vCount > 0) flushIm3DTriBatch(eng, sVerts, vCount);
+}
 
 // UIKit / CoreAnimation overlay views (main thread only)
 CAShapeLayer* gDomeFillLowerLayer = nil;
@@ -469,6 +748,107 @@ void RealLifeEffectsIOS::clearAll() {
     });
 }
 
+void RealLifeEffectsIOS::renderZoneDomes3D() {
+    std::array<ZoneState, kMaxZones> snapshot{};
+    bool anyActive = false;
+    GTAVec3 camPos{0.0f, 0.0f, 0.0f};
+    bool hasCam = false;
+    {
+        std::lock_guard<std::mutex> lock(gFxMutex);
+        for (size_t i = 0; i < gZones.size(); ++i) {
+            if (gZones[i].active) {
+                snapshot[i] = gZones[i];
+                anyActive = true;
+            }
+        }
+        camPos = gLastCamPos;
+        hasCam = gHasLastCamPos;
+    }
+    if (!anyActive) return;
+
+    auto& eng = GTAIOSMappedEngine::shared();
+    if (!eng.isWorldRunning()) return;
+
+    const double now = nowSeconds();
+    bool stateInitialized = false;
+
+    for (const ZoneState& zn : snapshot) {
+        if (!zn.active) continue;
+
+        float curRadius = zn.radius;
+        if (zn.shrinkDuration > 0.001f) {
+            float t = static_cast<float>((now - zn.shrinkStartSec) / zn.shrinkDuration);
+            t = std::max(0.0f, std::min(1.0f, t));
+            curRadius = zn.startRadius + (zn.targetRadius - zn.startRadius) * t;
+        } else {
+            curRadius = zn.targetRadius;
+        }
+
+        if (curRadius < 0.1f || (zn.colorRGBA & 0xFFu) == 0) continue;
+
+        if (hasCam) {
+            const float ddx = camPos.x - zn.x;
+            const float ddy = camPos.y - zn.y;
+            const float maxDrawDist = curRadius + 450.0f;
+            if (ddx * ddx + ddy * ddy > maxDrawDist * maxDrawDist) continue;
+        }
+
+        if (!stateInitialized) {
+            eng.rwDefinedState();
+            eng.rwRenderStateSet(kRwStateTextureRaster,     nullptr);
+            eng.rwRenderStateSet(kRwStateZTestEnable,       reinterpret_cast<void*>(static_cast<uintptr_t>(1)));
+            eng.rwRenderStateSet(kRwStateZWriteEnable,      reinterpret_cast<void*>(static_cast<uintptr_t>(0)));
+            eng.rwRenderStateSet(kRwStateVertexAlphaEnable, reinterpret_cast<void*>(static_cast<uintptr_t>(1)));
+            eng.rwRenderStateSet(kRwStateShadeMode,         reinterpret_cast<void*>(kRwShadeModeGouraud));
+            eng.rwRenderStateSet(kRwStateFogEnable,         reinterpret_cast<void*>(static_cast<uintptr_t>(0)));
+            eng.rwRenderStateSet(kRwStateSrcBlend,          reinterpret_cast<void*>(kRwBlendSrcAlpha));
+            stateInitialized = true;
+        }
+
+        const float domeHeight = (zn.height > 0.01f) ? zn.height : curRadius;
+        const bool additive    = (zn.flags & kZoneFlagAdditive) != 0;
+        const bool doubleSided = (zn.flags & kZoneFlagDoubleSided) != 0;
+        const bool isCylinder  = (zn.style == kZoneStyleCylinder || zn.style == kZoneStyleCylinderPulse);
+        const bool isSphere    = (zn.style == kZoneStyleSphere);
+        const bool isPulse     = (zn.style == kZoneStyleDomePulse || zn.style == kZoneStyleCylinderPulse) &&
+                                 zn.pulseSpeed > 0.001f;
+
+        float pulsePhase = -1.0f;
+        if (isPulse) {
+            pulsePhase = std::fmod(static_cast<float>(now) * zn.pulseSpeed * 0.42f, 1.45f) - 0.22f;
+        }
+
+        bool camInside = false;
+        if (doubleSided && hasCam) {
+            const float dx = (camPos.x - zn.x) / curRadius;
+            const float dy = (camPos.y - zn.y) / curRadius;
+            if (isCylinder) {
+                camInside = (dx * dx + dy * dy) <= 1.0f;
+            } else {
+                const float dz = (camPos.z - zn.z) / domeHeight;
+                camInside = (dx * dx + dy * dy + dz * dz) <= 1.0f;
+            }
+        }
+
+        eng.rwRenderStateSet(kRwStateCullMode,  reinterpret_cast<void*>(camInside ? kRwCullFront : kRwCullBack));
+        eng.rwRenderStateSet(kRwStateDestBlend, reinterpret_cast<void*>(additive ? kRwBlendOne : kRwBlendInvSrcAlpha));
+
+        if (isCylinder) {
+            renderSmoothCylinder3D(eng, zn, curRadius, domeHeight, pulsePhase, isPulse);
+        } else {
+            renderGeodesicDome3D(eng, zn, curRadius, domeHeight, pulsePhase, isPulse, isSphere);
+        }
+
+        if ((zn.flags & kZoneFlagBaseRing) && !isSphere) {
+            renderBaseRing3D(eng, zn, curRadius);
+        }
+    }
+
+    if (stateInitialized) {
+        eng.rwDefinedState();
+    }
+}
+
 void RealLifeEffectsIOS::renderOverlay(UIView* hostLayer,
                                        const GTAVec3& camPos,
                                        const GTAVec3& camLook,
@@ -526,15 +906,13 @@ void RealLifeEffectsIOS::renderOverlay(UIView* hostLayer,
     }
 
     // Snapshot state
-    std::vector<ZoneState> activeZones;
     KillBannerState banner{};
     std::vector<KillWorldBurst> activeBursts;
     const double now = nowSeconds();
     {
         std::lock_guard<std::mutex> lock(gFxMutex);
-        for (const auto& zn : gZones) {
-            if (zn.active) activeZones.push_back(zn);
-        }
+        gLastCamPos = camPos;
+        gHasLastCamPos = true;
         if (gBanner.active) {
             if (now - gBanner.startSec >= gBanner.durationSec) {
                 gBanner.active = false;
@@ -572,91 +950,11 @@ void RealLifeEffectsIOS::renderOverlay(UIView* hostLayer,
     cam.tanHalfH = 0.7002075f;
     cam.tanHalfV = cam.tanHalfH / std::max(0.5f, static_cast<float>(bounds.width / bounds.height));
 
-    // --- 1. Render ZoneDomes (smooth single-pass glass dome matching PC & Android) ---
-    if (activeZones.empty()) {
-        gDomeFillLowerLayer.path = nil;
-        gDomeFillMidLayer.path = nil;
-        gDomeFillUpperLayer.path = nil;
-        gDomeStrokeLayer.path = nil;
-    } else {
-        CGMutablePathRef strokePath = CGPathCreateMutable();
-        CGMutablePathRef fillPath   = CGPathCreateMutable();
-        uint32_t primaryCol = activeZones[0].colorRGBA;
-        float primaryPulse = 1.0f;
-        for (const auto& zn : activeZones) {
-            float curR = zn.radius;
-            if (zn.shrinkDuration > 0.001f) {
-                float t = std::max(0.0f, std::min(1.0f, static_cast<float>((now - zn.shrinkStartSec) / zn.shrinkDuration)));
-                curR = zn.startRadius + (zn.targetRadius - zn.startRadius) * t;
-            }
-            if (curR < 0.25f) continue;
-            const bool isPulse = (zn.style == 3 || zn.style == 4);
-            const float pulse = isPulse ? (0.82f + 0.18f * std::sin(static_cast<float>(now) * zn.pulseSpeed * 3.0f)) : 1.0f;
-            primaryCol = zn.colorRGBA;
-            primaryPulse = pulse;
-
-            const bool isCyl = (zn.style == 1 || zn.style == 4);
-            const bool isSphere = (zn.style == 2);
-            const bool wantWire = (zn.flags & 0x10) != 0; // FLAG_WIRE_GRID
-            const float domeH = (zn.height > 0.5f) ? zn.height : curR;
-
-            // Single unified same-winding mesh -> CAShapeLayer renders one seamless translucent
-            // glass forcefield with zero internal seams, zero band steps, and zero holes.
-            const int kRings = 12;
-            const int kSlices = 48;
-            const float minAng = isSphere ? (-kPi * 0.5f) : -0.15f;
-            const float maxAng = kPi * 0.5f;
-            for (int r = 0; r < kRings; ++r) {
-                const float f0 = static_cast<float>(r) / static_cast<float>(kRings);
-                const float f1 = static_cast<float>(r + 1) / static_cast<float>(kRings);
-                const float ang0 = minAng + f0 * (maxAng - minAng);
-                const float ang1 = minAng + f1 * (maxAng - minAng);
-                const float z0 = isCyl ? (zn.z - 2.0f + (domeH + 2.0f) * f0) : (zn.z + domeH * std::sin(ang0));
-                const float z1 = isCyl ? (zn.z - 2.0f + (domeH + 2.0f) * f1) : (zn.z + domeH * std::sin(ang1));
-                const float r0 = isCyl ? curR : (curR * std::cos(ang0));
-                const float r1 = isCyl ? curR : (curR * std::cos(ang1));
-                for (int s = 0; s < kSlices; ++s) {
-                    const float t0 = (static_cast<float>(s) / static_cast<float>(kSlices)) * kTwoPi;
-                    const float t1 = (static_cast<float>(s + 1) / static_cast<float>(kSlices)) * kTwoPi;
-                    const float c0 = std::cos(t0), s0 = std::sin(t0);
-                    const float c1 = std::cos(t1), s1 = std::sin(t1);
-                    addClippedQuadToPath(
-                        fillPath, cam,
-                        { zn.x + r0 * c0, zn.y + r0 * s0, z0 },
-                        { zn.x + r0 * c1, zn.y + r0 * s1, z0 },
-                        { zn.x + r1 * c1, zn.y + r1 * s1, z1 },
-                        { zn.x + r1 * c0, zn.y + r1 * s0, z1 });
-                }
-            }
-
-            // Subtle ground base ring (matches PC & Android clean dome edge)
-            addWorldRingToPath(strokePath, cam, zn.x, zn.y, zn.z - 0.15f, curR, 64);
-
-            if (wantWire) {
-                for (int r = 1; r <= 3; ++r) {
-                    const float frac = static_cast<float>(r) / 4.0f;
-                    const float ringZ = isCyl ? (zn.z + domeH * frac) : (zn.z + domeH * std::sin(frac * (kPi * 0.5f)));
-                    const float ringR = isCyl ? curR : (curR * std::cos(frac * (kPi * 0.5f)));
-                    addWorldRingToPath(strokePath, cam, zn.x, zn.y, ringZ, ringR, 40);
-                }
-            }
-        }
-        const float serverAlpha = static_cast<float>(primaryCol & 0xFFu) / 255.0f;
-        const float fillA = std::max(0.22f, std::min(0.42f, serverAlpha > 0.05f ? serverAlpha : 0.30f)) * primaryPulse;
-        gDomeFillLowerLayer.fillRule = kCAFillRuleNonZero;
-        gDomeFillLowerLayer.fillColor = colorFromRGBA(primaryCol, fillA).CGColor;
-        gDomeFillLowerLayer.path = fillPath;
-        gDomeFillMidLayer.path = nil;
-        gDomeFillUpperLayer.path = nil;
-
-        gDomeStrokeLayer.lineWidth = 1.4;
-        gDomeStrokeLayer.strokeColor = colorFromRGBA(primaryCol, 0.45f * primaryPulse).CGColor;
-        gDomeStrokeLayer.shadowOpacity = 0.0;
-        gDomeStrokeLayer.path = strokePath;
-
-        CGPathRelease(strokePath);
-        CGPathRelease(fillPath);
-    }
+    // --- 1. ZoneDomes are now rendered in true depth-tested 3D via RenderWare (renderZoneDomes3D) ---
+    gDomeFillLowerLayer.path = nil;
+    gDomeFillMidLayer.path = nil;
+    gDomeFillUpperLayer.path = nil;
+    gDomeStrokeLayer.path = nil;
 
     // --- 2. Render KillFx 3D World Bursts ---
     if (activeBursts.empty()) {

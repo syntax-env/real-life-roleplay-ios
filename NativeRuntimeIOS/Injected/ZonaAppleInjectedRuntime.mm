@@ -215,11 +215,6 @@ static BOOL RLIsBikeModel(int modelId) {
 @property(nonatomic, strong) UIView *topRightCapsule;
 @property(nonatomic, strong) UIButton *micButton;
 
-// Bottom-right dynamic Vehicle Speedometer (auto-shown in vehicle)
-@property(nonatomic, strong) UIView *speedoCard;
-@property(nonatomic, strong) UIImageView *speedoVehicleIcon;
-@property(nonatomic, strong) UILabel *speedoValueLabel;
-@property(nonatomic, strong) UIProgressView *speedoHpBar;
 
 // Quick Connection / Settings Modal
 @property(nonatomic, strong) UIView *panel;
@@ -721,45 +716,7 @@ static BOOL RLIsBikeModel(int modelId) {
     self.micButton.hidden = YES;
     [window addSubview:self.micButton];
 
-    // --- 4. Dynamic Bottom-Right Vehicle Speedometer (Newthings-iOS Assets) ---
-    self.speedoCard = [UIView new];
-    self.speedoCard.backgroundColor = [UIColor colorWithRed:0.04 green:0.07 blue:0.14 alpha:0.82];
-    self.speedoCard.layer.cornerRadius = 14;
-    self.speedoCard.layer.borderWidth = 1;
-    self.speedoCard.layer.borderColor = [UIColor colorWithRed:0.20 green:0.60 blue:1.0 alpha:0.45].CGColor;
-    self.speedoCard.hidden = YES;
-    self.speedoCard.translatesAutoresizingMaskIntoConstraints = NO;
-    self.speedoCard.layer.zPosition = 9997;
-    [window addSubview:self.speedoCard];
-
-    self.speedoVehicleIcon = [[UIImageView alloc] initWithImage:RLAssetImage(@"HUD", @"speedo_car.png")];
-    self.speedoVehicleIcon.contentMode = UIViewContentModeScaleAspectFit;
-    self.speedoVehicleIcon.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.speedoCard addSubview:self.speedoVehicleIcon];
-
-    self.speedoValueLabel = [UILabel new];
-    self.speedoValueLabel.text = @"0 KM/H";
-    self.speedoValueLabel.textColor = UIColor.whiteColor;
-    self.speedoValueLabel.font = RLDisplayFont(17);
-    self.speedoValueLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.speedoCard addSubview:self.speedoValueLabel];
-
-    self.speedoHpBar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
-    self.speedoHpBar.progressTintColor = [UIColor colorWithRed:0.18 green:0.86 blue:0.54 alpha:1.0];
-    self.speedoHpBar.trackTintColor = [UIColor colorWithWhite:1.0 alpha:0.18];
-    self.speedoHpBar.progress = 1.0f;
-    self.speedoHpBar.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.speedoCard addSubview:self.speedoHpBar];
-
-    UIButton *engBtn   = [self hudIconButton:@"speedo_power.png" fallbackSymbol:@"power" action:@selector(handleSpeedoEngineTap)];
-    UIButton *lightBtn = [self hudIconButton:@"speedo_lights.png" fallbackSymbol:@"lightbulb.fill" action:@selector(handleSpeedoLightsTap)];
-    UIButton *lockBtn  = [self hudIconButton:@"speedo_lock.png" fallbackSymbol:@"lock.fill" action:@selector(handleSpeedoLockTap)];
-    UIStackView *speedoBtns = [[UIStackView alloc] initWithArrangedSubviews:@[engBtn, lightBtn, lockBtn]];
-    speedoBtns.axis = UILayoutConstraintAxisHorizontal;
-    speedoBtns.spacing = 6;
-    speedoBtns.distribution = UIStackViewDistributionFillEqually;
-    speedoBtns.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.speedoCard addSubview:speedoBtns];
+    // Native bottom-right speedometer removed (server provides CEF speedometer).
 
     // --- 5. Chat / Command Input Bar ---
     self.chatInputBar = [UIView new];
@@ -993,26 +950,6 @@ static BOOL RLIsBikeModel(int modelId) {
         [self.textDrawCancelButton.widthAnchor constraintEqualToConstant:150],
         [self.textDrawCancelButton.heightAnchor constraintEqualToConstant:30],
 
-        // Speedometer bottom-right
-        [self.speedoCard.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-14],
-        [self.speedoCard.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-14],
-        [self.speedoCard.widthAnchor constraintEqualToConstant:176],
-        [self.speedoCard.heightAnchor constraintEqualToConstant:78],
-        [self.speedoVehicleIcon.leadingAnchor constraintEqualToAnchor:self.speedoCard.leadingAnchor constant:10],
-        [self.speedoVehicleIcon.topAnchor constraintEqualToAnchor:self.speedoCard.topAnchor constant:8],
-        [self.speedoVehicleIcon.widthAnchor constraintEqualToConstant:44],
-        [self.speedoVehicleIcon.heightAnchor constraintEqualToConstant:34],
-        [self.speedoValueLabel.leadingAnchor constraintEqualToAnchor:self.speedoVehicleIcon.trailingAnchor constant:8],
-        [self.speedoValueLabel.trailingAnchor constraintEqualToAnchor:self.speedoCard.trailingAnchor constant:-10],
-        [self.speedoValueLabel.topAnchor constraintEqualToAnchor:self.speedoCard.topAnchor constant:8],
-        [self.speedoHpBar.leadingAnchor constraintEqualToAnchor:self.speedoValueLabel.leadingAnchor],
-        [self.speedoHpBar.trailingAnchor constraintEqualToAnchor:self.speedoCard.trailingAnchor constant:-10],
-        [self.speedoHpBar.topAnchor constraintEqualToAnchor:self.speedoValueLabel.bottomAnchor constant:4],
-        [speedoBtns.leadingAnchor constraintEqualToAnchor:self.speedoCard.leadingAnchor constant:10],
-        [speedoBtns.trailingAnchor constraintEqualToAnchor:self.speedoCard.trailingAnchor constant:-10],
-        [speedoBtns.bottomAnchor constraintEqualToAnchor:self.speedoCard.bottomAnchor constant:-5],
-        [speedoBtns.heightAnchor constraintEqualToConstant:26],
-
         // GameText banner
         [self.gameTextLabel.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
         [self.gameTextLabel.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor constant:-28],
@@ -1154,14 +1091,11 @@ static BOOL RLIsBikeModel(int modelId) {
     if (menuOpen) {
         self.killFeedLabel.hidden = YES;
         self.speakerListLabel.hidden = YES;
-        self.speedoCard.hidden = YES;
         self.gameTextLabel.hidden = YES;
         self.textDrawCancelButton.hidden = YES;
     } else {
         self.killFeedLabel.hidden = (self.killFeedLines.count == 0);
         self.speakerListLabel.hidden = (self.speakerListLabel.text.length == 0);
-        const BOOL inVeh = (_session && _session->running() && _session->telemetry().inVehicle && spawned) ? YES : NO;
-        self.speedoCard.hidden = !inVeh;
     }
 }
 
@@ -1259,7 +1193,6 @@ static void RLSetOpenALMasterGain(float gain) {
         ZonaAppleRuntimeUI *strongSelf = weakSelf;
         if (!strongSelf || !strongSelf->_session) { [t invalidate]; return; }
         if (!strongSelf->_session->running()) {
-            strongSelf.speedoCard.hidden = YES;
             return;
         }
         const auto tel = strongSelf->_session->telemetry();
@@ -1293,25 +1226,10 @@ static void RLSetOpenALMasterGain(float gain) {
         }
         if (strongSelf.pauseMenuHiddenActive) {
             strongSelf.micButton.hidden = YES;
-            strongSelf.speedoCard.hidden = YES;
             strongSelf.speakerListLabel.hidden = YES;
             return;
         }
         strongSelf.micButton.hidden = !tel.spawned;
-        if (tel.inVehicle && tel.spawned) {
-            strongSelf.speedoCard.hidden = NO;
-            int kmh = (int)std::lround(std::max(0.0f, tel.speedKmh));
-            strongSelf.speedoValueLabel.text = [NSString stringWithFormat:@"%d KM/H", kmh];
-            float hpNorm = std::max(0.0f, std::min(1.0f, (tel.vehicleHealth - 250.0f) / 750.0f));
-            strongSelf.speedoHpBar.progress = hpNorm;
-            strongSelf.speedoHpBar.progressTintColor = hpNorm > 0.45f
-                ? [UIColor colorWithRed:0.18 green:0.86 blue:0.54 alpha:1.0]
-                : [UIColor colorWithRed:0.96 green:0.32 blue:0.26 alpha:1.0];
-            UIImage *vImg = RLAssetImage(@"HUD", RLIsBikeModel(tel.vehicleModelId) ? @"speedo_motor.png" : @"speedo_car.png");
-            if (vImg) strongSelf.speedoVehicleIcon.image = vImg;
-        } else {
-            strongSelf.speedoCard.hidden = YES;
-        }
     }];
 }
 

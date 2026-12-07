@@ -320,6 +320,8 @@ void PedClothesIOS::onPacket(const uint8_t* data, size_t length, uint16_t localP
                 std::lock_guard<std::mutex> lock(gClothesMutex);
                 resetPlayerState(gPlayers[targetPid]);
             }
+            // Only rebuild CJ model if local ped is actually CJ (modelIndex == 0);
+            // guarded inside rebuildLocalPlayerModel().
             if (isLocal) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     GTAIOSMappedEngine::shared().rebuildLocalPlayerModel();
@@ -368,15 +370,6 @@ void PedClothesIOS::onPacket(const uint8_t* data, size_t length, uint16_t localP
                 std::lock_guard<std::mutex> lock(gClothesMutex);
                 gPlayers[targetPid].outfit = next;
                 recomputeHasAny(gPlayers[targetPid]);
-            }
-            if (isLocal && next.isActive()) {
-                const int targetSkin = (next.genderMode == 2) ? 298 : 0;
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    auto& eng = GTAIOSMappedEngine::shared();
-                    if (void* ped = eng.findPlayerPed(-1)) {
-                        eng.changePedModel(ped, targetSkin, 8);
-                    }
-                });
             }
             break;
         }

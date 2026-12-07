@@ -108,6 +108,7 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *logicalFocusedBrowsers;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSString *> *browserUrls;
 @property(nonatomic, assign) BOOL allBrowsersSuppressed;
+@property(nonatomic, assign) BOOL needsFullRebuildOnActive;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *loadedBrowsers;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSMutableArray<NSString *> *> *pendingScripts;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSMutableArray<NSString *> *> *lastEventOrder;
@@ -130,6 +131,10 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
         instance.logicalHiddenBrowsers = [NSMutableSet new];
         instance.logicalFocusedBrowsers = [NSMutableSet new];
         instance.browserUrls = [NSMutableDictionary new];
+        [[NSNotificationCenter defaultCenter] addObserver:instance
+                                                 selector:@selector(handleAppDidEnterBackground)
+                                                     name:UIApplicationDidEnterBackgroundNotification
+                                                   object:nil];
         [[NSNotificationCenter defaultCenter] addObserver:instance
                                                  selector:@selector(handleAppDidBecomeActive)
                                                      name:UIApplicationDidBecomeActiveNotification
@@ -270,80 +275,84 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
     }
 }
 
+- (WKWebView *)attachFreshWebViewSync:(NSInteger)browserId url:(NSString *)url focused:(BOOL)focused hidden:(BOOL)hidden inWindow:(UIWindow *)host {
+    WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
+    cfg.allowsInlineMediaPlayback = YES;
+    if (@available(iOS 10.0, *)) {
+        cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
+    }
+    if (@available(iOS 11.0, *)) {
+        [cfg setURLSchemeHandler:self.schemeHandler forURLScheme:@"rlcef"];
+    }
+    if (@available(iOS 13.0, *)) {
+        cfg.defaultWebpagePreferences.preferredContentMode = WKContentModeMobile;
+    }
+
+    WKUserContentController *ucc = [WKUserContentController new];
+    [ucc addScriptMessageHandler:self name:@"rlCef"];
+    WKUserScript *bootstrap = [[WKUserScript alloc] initWithSource:[self cefBridgeBootstrapJS:browserId]
+                                                     injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                                  forMainFrameOnly:NO];
+    [ucc addUserScript:bootstrap];
+    NSString *viewportJS =
+        @"(function(){"
+        @"var head=document.head||document.documentElement;if(!head)return;"
+        @"var vp=document.querySelector('meta[name=\"viewport\"]');"
+        @"if(!vp){vp=document.createElement('meta');vp.name='viewport';head.appendChild(vp);}"
+        @"vp.content='width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';"
+        @"document.documentElement.style.webkitTextSizeAdjust='100%';"
+        @"})();";
+    WKUserScript *vpScript = [[WKUserScript alloc] initWithSource:viewportJS
+                                                    injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
+                                                 forMainFrameOnly:YES];
+    [ucc addUserScript:vpScript];
+    cfg.userContentController = ucc;
+
+    WKWebView *wv = [[WKWebView alloc] initWithFrame:host.bounds configuration:cfg];
+    wv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    wv.opaque = NO;
+    wv.backgroundColor = UIColor.clearColor;
+    wv.scrollView.backgroundColor = UIColor.clearColor;
+    wv.scrollView.bounces = NO;
+    wv.scrollView.scrollEnabled = NO;
+    wv.scrollView.minimumZoomScale = 1.0;
+    wv.scrollView.maximumZoomScale = 1.0;
+    wv.scrollView.zoomScale = 1.0;
+    if (@available(iOS 11.0, *)) {
+        wv.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    }
+    wv.navigationDelegate = self;
+    wv.hidden = hidden;
+    wv.alpha = self.allBrowsersSuppressed ? 0.0 : 1.0;
+    wv.userInteractionEnabled = focused && !hidden && !self.allBrowsersSuppressed;
+    wv.tag = 94000 + browserId;
+
+    [host addSubview:wv];
+    self.browsers[@(browserId)] = wv;
+    [self updateZOrderForBrowserSync:browserId webView:wv];
+    [self.loadedBrowsers removeObject:@(browserId)];
+    [self loadUrlIntoWebView:wv rawUrl:url];
+    return wv;
+}
+
 - (void)createBrowser:(NSInteger)browserId url:(NSString *)url focused:(BOOL)focused hidden:(BOOL)hidden inWindow:(UIWindow *)window {
     dispatch_async(dispatch_get_main_queue(), ^{
         [self destroyBrowserSync:browserId];
         UIWindow *host = [self resolveHostWindow:window];
         if (!host) return;
 
-        WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
-        cfg.allowsInlineMediaPlayback = YES;
-        if (@available(iOS 10.0, *)) {
-            cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
-        }
-        if (@available(iOS 11.0, *)) {
-            [cfg setURLSchemeHandler:self.schemeHandler forURLScheme:@"rlcef"];
-        }
-        if (@available(iOS 13.0, *)) {
-            cfg.defaultWebpagePreferences.preferredContentMode = WKContentModeMobile;
-        }
-
-        WKUserContentController *ucc = [WKUserContentController new];
-        [ucc addScriptMessageHandler:self name:@"rlCef"];
-        WKUserScript *bootstrap = [[WKUserScript alloc] initWithSource:[self cefBridgeBootstrapJS:browserId]
-                                                         injectionTime:WKUserScriptInjectionTimeAtDocumentStart
-                                                      forMainFrameOnly:NO];
-        [ucc addUserScript:bootstrap];
-        NSString *viewportJS =
-            @"(function(){"
-            @"var head=document.head||document.documentElement;if(!head)return;"
-            @"var vp=document.querySelector('meta[name=\"viewport\"]');"
-            @"if(!vp){vp=document.createElement('meta');vp.name='viewport';head.appendChild(vp);}"
-            @"vp.content='width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';"
-            @"document.documentElement.style.webkitTextSizeAdjust='100%';"
-            @"})();";
-        WKUserScript *vpScript = [[WKUserScript alloc] initWithSource:viewportJS
-                                                        injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
-                                                     forMainFrameOnly:YES];
-        [ucc addUserScript:vpScript];
-        cfg.userContentController = ucc;
-
-        WKWebView *wv = [[WKWebView alloc] initWithFrame:host.bounds configuration:cfg];
-        wv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        wv.opaque = NO;
-        wv.backgroundColor = UIColor.clearColor;
-        wv.scrollView.backgroundColor = UIColor.clearColor;
-        wv.scrollView.bounces = NO;
-        wv.scrollView.scrollEnabled = NO;
-        wv.scrollView.minimumZoomScale = 1.0;
-        wv.scrollView.maximumZoomScale = 1.0;
-        wv.scrollView.zoomScale = 1.0;
-        if (@available(iOS 11.0, *)) {
-            wv.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
-        }
-        wv.navigationDelegate = self;
         if (hidden) [self.logicalHiddenBrowsers addObject:@(browserId)];
         else [self.logicalHiddenBrowsers removeObject:@(browserId)];
         if (focused) [self.logicalFocusedBrowsers addObject:@(browserId)];
         else [self.logicalFocusedBrowsers removeObject:@(browserId)];
         self.browserUrls[@(browserId)] = url ?: @"";
-        wv.hidden = hidden;
-        wv.alpha = self.allBrowsersSuppressed ? 0.0 : 1.0;
-        wv.userInteractionEnabled = focused && !hidden && !self.allBrowsersSuppressed;
-        wv.layer.zPosition = (focused && !hidden) ? 10010.0 : 9985.0;
-        wv.tag = 94000 + browserId;
-
-        [host addSubview:wv];
-        if (focused && !hidden) [host bringSubviewToFront:wv];
-        self.browsers[@(browserId)] = wv;
         self.browserLayers[@(browserId)] = @(0);
-        [self.loadedBrowsers removeObject:@(browserId)];
         self.pendingScripts[@(browserId)] = [NSMutableArray new];
         self.lastEventOrder[@(browserId)] = [NSMutableArray new];
         self.lastEventScripts[@(browserId)] = [NSMutableDictionary new];
         [self.needsEventReplay removeObject:@(browserId)];
 
-        [self loadUrlIntoWebView:wv rawUrl:url];
+        [self attachFreshWebViewSync:browserId url:url focused:focused hidden:hidden inWindow:host];
     });
 }
 
@@ -490,7 +499,43 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
     });
 }
 
+- (void)handleAppDidEnterBackground {
+    self.needsFullRebuildOnActive = YES;
+}
+
+- (void)rebuildAllBrowsersAfterBackgroundOnMain {
+    UIWindow *host = [self resolveHostWindow:nil];
+    if (!host) return;
+    NSArray<NSNumber *> *keys = self.browsers.allKeys.copy;
+    for (NSNumber *key in keys) {
+        WKWebView *oldWv = self.browsers[key];
+        NSString *savedUrl = self.browserUrls[key];
+        if (!oldWv || !savedUrl.length) continue;
+        // Detach evicted WKWebView (iOS purges CALayerHost IOSurfaces on backgrounding
+        // even when document.readyState still returns "complete") and attach a fresh one
+        // while preserving all cached CEF state events for automatic replay.
+        [oldWv.configuration.userContentController removeScriptMessageHandlerForName:@"rlCef"];
+        oldWv.navigationDelegate = nil;
+        [oldWv stopLoading];
+        [oldWv removeFromSuperview];
+        BOOL hidden = [self.logicalHiddenBrowsers containsObject:key];
+        BOOL focused = [self.logicalFocusedBrowsers containsObject:key];
+        [self.needsEventReplay addObject:key];
+        [self attachFreshWebViewSync:key.integerValue url:savedUrl focused:focused hidden:hidden inWindow:host];
+    }
+}
+
 - (void)handleAppDidBecomeActive {
+    BOOL shouldRebuild = self.needsFullRebuildOnActive;
+    self.needsFullRebuildOnActive = NO;
+    if (shouldRebuild) {
+        // Wait briefly for GTA:SA's EAGLView resume & landscape rotation to finish,
+        // then cleanly recreate each active WKWebView from local VFS and replay state events.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.20 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self rebuildAllBrowsersAfterBackgroundOnMain];
+        });
+        return;
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
         for (NSNumber *key in self.browsers) {
             WKWebView *wv = self.browsers[key];
@@ -508,8 +553,6 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
             [self updateZOrderForBrowserSync:key.integerValue webView:wv];
         }
     });
-    // Wait briefly for iOS to resume suspended WebContent processes before probing,
-    // so we don't falsely reload a healthy HUD WebView on app foreground.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self probeAndRecoverWebViewsOnMain];
     });
@@ -586,6 +629,12 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
     webView.scrollView.zoomScale = 1.0;
     NSInteger browserId = webView.tag - 94000;
     NSNumber *k = @(browserId);
+    BOOL logicallyHidden = [self.logicalHiddenBrowsers containsObject:k];
+    BOOL logicallyFocused = [self.logicalFocusedBrowsers containsObject:k];
+    webView.hidden = logicallyHidden;
+    webView.alpha = self.allBrowsersSuppressed ? 0.0 : 1.0;
+    webView.userInteractionEnabled = (!self.allBrowsersSuppressed && !logicallyHidden && logicallyFocused);
+    [self updateZOrderForBrowserSync:browserId webView:webView];
     [self.loadedBrowsers addObject:k];
     if ([self.needsEventReplay containsObject:k]) {
         [self.needsEventReplay removeObject:k];
