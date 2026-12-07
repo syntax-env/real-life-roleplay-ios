@@ -1587,10 +1587,43 @@ bool GTAIOSMappedEngine::loadCustomTextureDatabase(const char* name) const {
         regDb(existing);
         return true;
     }
-    // Try iOS PVR (6), Default (0), UNC (4), DXT (2), ETC (3) formats
-    static const int kFormats[] = { 6, 0, 4, 2, 3 };
-    for (int fmt : kFormats) {
-        void* db = loadDb(name, false, fmt);
+
+    // GTA:SA iOS TextureDatabaseRuntime::Load crashes with SIGSEGV fault=0x0 at gtasa+0x2bfc00
+    // if <name>.<fmt>.tmb is missing when <name>.txt exists. Verify both .tmb and .dat exist
+    // before invoking Load for that format.
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSURL *docs = [[fm URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
+    NSURL *gd = [docs URLByAppendingPathComponent:@"gamedata" isDirectory:YES];
+    NSString *nsName = [NSString stringWithUTF8String:name];
+    auto hasPair = [&](NSString *ext) -> bool {
+        NSArray<NSString *> *tmbPaths = @[
+            [NSString stringWithFormat:@"texdb/%@/%@.%@.tmb", nsName, nsName, ext],
+            [NSString stringWithFormat:@"texdb/%@.%@.tmb", nsName, ext]
+        ];
+        NSArray<NSString *> *datPaths = @[
+            [NSString stringWithFormat:@"texdb/%@/%@.%@.dat", nsName, nsName, ext],
+            [NSString stringWithFormat:@"texdb/%@.%@.dat", nsName, ext]
+        ];
+        bool okTmb = false, okDat = false;
+        for (NSString *p in tmbPaths) {
+            if ([fm fileExistsAtPath:[gd URLByAppendingPathComponent:p].path]) { okTmb = true; break; }
+        }
+        for (NSString *p in datPaths) {
+            if ([fm fileExistsAtPath:[gd URLByAppendingPathComponent:p].path]) { okDat = true; break; }
+        }
+        return okTmb && okDat;
+    };
+
+    struct FmtCandidate { const char* ext; int fmt; };
+    static const FmtCandidate kCandidates[] = {
+        { "pvr", 6 },
+        { "unc", 4 },
+        { "dxt", 2 },
+        { "etc", 3 },
+    };
+    for (const auto& cand : kCandidates) {
+        if (!hasPair([NSString stringWithUTF8String:cand.ext])) continue;
+        void* db = loadDb(name, false, cand.fmt);
         if (db) {
             regDb(db);
             return true;
