@@ -140,6 +140,7 @@ constexpr int kRpcSetPlayerWantedLevel = 133;
 constexpr uint8_t kPktVehicleSync = 200;
 constexpr uint8_t kPktAimSync = 203;
 constexpr uint8_t kPktBulletSync = 206;
+constexpr uint8_t kPktUnoccupiedSync = 209;
 constexpr uint8_t kPktPassengerSync = 211;
 constexpr uint8_t kPktSpectatorSync = 212;
 constexpr uint8_t kPktCef = 220;
@@ -329,6 +330,9 @@ struct SampIOSSession::Impl {
         bool pendingSpawn = true;
         bool pendingModelChange = false;
         int spawnAttempts = 0;
+        uint16_t inVehicleId = 0;
+        uint8_t seatId = 0;
+        bool seatedInVehicle = false;
         std::string chatBubble;
         uint32_t chatBubbleColor = 0xFFFFFFFF;
         float chatBubbleDistance = 30.0f;
@@ -345,6 +349,10 @@ struct SampIOSSession::Impl {
         float ryDeg = 0.0f;
         float rzDeg = 0.0f;
         float headingRadians = 0.0f;
+        float qw = 1.0f, qx = 0.0f, qy = 0.0f, qz = 0.0f;
+        float vx = 0.0f, vy = 0.0f, vz = 0.0f;
+        int64_t lastSyncMs = 0;
+        bool hasQuatSync = false;
         int color1 = 0;
         int color2 = 0;
         float health = 1000.0f;
@@ -2842,30 +2850,104 @@ struct SampIOSSession::Impl {
         bool hasHp = bs.Read(carHp);
 
         if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return;
+        if (!std::isfinite(vx) || !std::isfinite(vy) || !std::isfinite(vz)) { vx = vy = vz = 0.0f; }
         auto it = remoteVehicles.find(vehId);
         if (it == remoteVehicles.end()) return;
-        const float yaw = quaternionYaw(qw, qx, qy, qz);
+        const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        const float upX = 2.0f * (qx * qy + qz * qw);
+        const float upY = -qx * qx + qy * qy - qz * qz + qw * qw;
+        const float yaw = std::atan2(-upX, upY);
         it->second.x = x; it->second.y = y; it->second.z = z;
+        it->second.qw = qw; it->second.qx = qx; it->second.qy = qy; it->second.qz = qz;
+        it->second.vx = vx; it->second.vy = vy; it->second.vz = vz;
         it->second.headingRadians = yaw;
+        it->second.lastSyncMs = nowMs;
+        it->second.hasQuatSync = true;
         if (hasHp) it->second.health = static_cast<float>(carHp);
 #if defined(__APPLE__)
-        if (it->second.vehicle) {
-            void* veh = it->second.vehicle;
-            const float hp = it->second.health;
-            runOnMainSync([veh, x, y, z, yaw, hp, hasHp] {
-                auto& engine = GTAIOSMappedEngine::shared();
-                engine.setEntityTransform(veh, {x, y, z}, yaw, true);
-                if (hasHp) engine.setVehicleHealth(veh, hp);
-            });
-        } else {
-            it->second.pendingSpawn = true;
-        }
+        void* veh = it->second.vehicle;
+        void* driverPed = nullptr;
+        bool needSeatDriver = false;
         auto pit = remotePeds.find(playerId);
         if (pit != remotePeds.end()) {
             pit->second.x = x;
             pit->second.y = y;
             pit->second.z = z;
             pit->second.headingRadians = yaw;
+            pit->second.lastSyncMs = nowMs;
+            if (pit->second.inVehicleId != vehId || pit->second.seatId != 0 || !pit->second.seatedInVehicle) {
+                pit->second.inVehicleId = vehId;
+                pit->second.seatId = 0;
+                pit->second.seatedInVehicle = false;
+                needSeatDriver = (pit->second.ped != nullptr && veh != nullptr);
+            }
+            driverPed = pit->second.ped;
+            if (!driverPed) pit->second.pendingSpawn = true;
+        }
+        if (veh) {
+            const float hp = it->second.health;
+            bool seatedOk = false;
+            runOnMainSync([veh, driverPed, needSeatDriver, x, y, z, qw, qx, qy, qz, vx, vy, vz, hp, hasHp, &seatedOk] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                if (needSeatDriver && driverPed) {
+                    seatedOk = engine.putPedInVehicle(driverPed, veh, 0);
+                }
+                engine.setEntityTransformQuat(veh, {x, y, z}, qw, qx, qy, qz, true);
+                engine.setPhysicalMoveSpeed(veh, vx, vy, vz);
+                if (hasHp) engine.setVehicleHealth(veh, hp);
+            });
+            if (needSeatDriver && seatedOk && pit != remotePeds.end()) {
+                pit->second.seatedInVehicle = true;
+            }
+        } else {
+            it->second.pendingSpawn = true;
+        }
+#endif
+    }
+
+    void handleUnoccupiedSync(Packet* packet) {
+        if (!packet || !packet->data || packet->length < 68) return;
+        RakNet::BitStream bs(packet->data, packet->length, false);
+        if (packet->data[0] == ID_TIMESTAMP) {
+            if (packet->length <= 5) return;
+            bs.IgnoreBits(40);
+        }
+        uint8_t pktId = 0;
+        uint16_t playerId = 0, vehId = 0;
+        uint8_t seatId = 0;
+        float rollX = 1.0f, rollY = 0.0f, rollZ = 0.0f;
+        float dirX = 0.0f, dirY = 1.0f, dirZ = 0.0f;
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        float vx = 0.0f, vy = 0.0f, vz = 0.0f;
+        float tx = 0.0f, ty = 0.0f, tz = 0.0f;
+        float carHp = 1000.0f;
+        if (!bs.Read(pktId) || pktId != kPktUnoccupiedSync || !bs.Read(playerId)) return;
+        if (!bs.Read(vehId) || !bs.Read(seatId) ||
+            !bs.Read(rollX) || !bs.Read(rollY) || !bs.Read(rollZ) ||
+            !bs.Read(dirX) || !bs.Read(dirY) || !bs.Read(dirZ) ||
+            !bs.Read(x) || !bs.Read(y) || !bs.Read(z) ||
+            !bs.Read(vx) || !bs.Read(vy) || !bs.Read(vz) ||
+            !bs.Read(tx) || !bs.Read(ty) || !bs.Read(tz) ||
+            !bs.Read(carHp)) return;
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return;
+        auto it = remoteVehicles.find(vehId);
+        if (it == remoteVehicles.end()) return;
+        const float yaw = std::atan2(-dirX, dirY);
+        it->second.x = x; it->second.y = y; it->second.z = z;
+        it->second.vx = vx; it->second.vy = vy; it->second.vz = vz;
+        it->second.headingRadians = yaw;
+        it->second.health = carHp;
+        it->second.hasQuatSync = false;
+#if defined(__APPLE__)
+        if (it->second.vehicle) {
+            void* veh = it->second.vehicle;
+            runOnMainSync([veh, x, y, z, yaw, vx, vy, vz, carHp] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                engine.setEntityTransform(veh, {x, y, z}, yaw, true);
+                engine.setPhysicalMoveSpeed(veh, vx, vy, vz);
+                engine.setVehicleHealth(veh, carHp);
+            });
         }
 #endif
     }
@@ -2885,8 +2967,24 @@ struct SampIOSSession::Impl {
         auto it = remotePeds.find(playerId);
         if (it == remotePeds.end()) return;
         it->second.x = ps.x; it->second.y = ps.y; it->second.z = ps.z;
+        const uint8_t seat = static_cast<uint8_t>(ps.seatFlags & 0x3Fu);
+        const uint8_t effectiveSeat = seat > 0 ? seat : 1;
 #if defined(__APPLE__)
-        if (it->second.ped && std::isfinite(ps.x) && std::isfinite(ps.y) && std::isfinite(ps.z)) {
+        void* veh = nullptr;
+        auto vit = remoteVehicles.find(ps.vehicleId);
+        if (vit != remoteVehicles.end()) veh = vit->second.vehicle;
+        const bool needSeat = (it->second.inVehicleId != ps.vehicleId || it->second.seatId != effectiveSeat || !it->second.seatedInVehicle);
+        it->second.inVehicleId = ps.vehicleId;
+        it->second.seatId = effectiveSeat;
+        if (needSeat) it->second.seatedInVehicle = false;
+        if (it->second.ped && veh && needSeat) {
+            void* ped = it->second.ped;
+            bool seatedOk = false;
+            runOnMainSync([ped, veh, effectiveSeat, &seatedOk] {
+                seatedOk = GTAIOSMappedEngine::shared().putPedInVehicle(ped, veh, static_cast<int>(effectiveSeat));
+            });
+            if (seatedOk) it->second.seatedInVehicle = true;
+        } else if (it->second.ped && !veh && std::isfinite(ps.x) && std::isfinite(ps.y) && std::isfinite(ps.z)) {
             void* ped = it->second.ped;
             const GTAVec3 pos{ps.x, ps.y, ps.z};
             runOnMainSync([ped, pos] {
@@ -3115,6 +3213,69 @@ struct SampIOSSession::Impl {
                 st.pendingSpawn = false;
             } else if (++st.spawnAttempts >= 40) {
                 st.pendingSpawn = false;
+            }
+        }
+        // Smooth dead-reckoning interpolation for actively driven remote vehicles +
+        // deferred driver/passenger seating when ped & vehicle finish spawning.
+        const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        struct InterpVeh {
+            void* veh;
+            GTAVec3 pos;
+            float qw, qx, qy, qz;
+            float vx, vy, vz;
+        };
+        std::vector<InterpVeh> toInterp;
+        for (auto& pair : remoteVehicles) {
+            auto& st = pair.second;
+            if (!st.vehicle || !st.hasQuatSync || st.lastSyncMs <= 0) continue;
+            const int64_t ageMs = nowMs - st.lastSyncMs;
+            if (ageMs <= 12 || ageMs > 320) continue;
+            // GTA:SA velocity is units per 20ms physics frame (50 Hz)
+            const float frames = static_cast<float>(ageMs) * 0.05f;
+            const float speedSq = st.vx * st.vx + st.vy * st.vy + st.vz * st.vz;
+            if (speedSq < 0.0001f) continue;
+            toInterp.push_back({
+                st.vehicle,
+                { st.x + st.vx * frames, st.y + st.vy * frames, st.z + st.vz * frames },
+                st.qw, st.qx, st.qy, st.qz,
+                st.vx, st.vy, st.vz
+            });
+        }
+        struct PendingSeat {
+            uint16_t pid;
+            void* ped;
+            void* veh;
+            int seat;
+        };
+        std::vector<PendingSeat> toSeat;
+        for (auto& pp : remotePeds) {
+            auto& ps = pp.second;
+            if (ps.ped && ps.inVehicleId != 0 && !ps.seatedInVehicle) {
+                auto vit = remoteVehicles.find(ps.inVehicleId);
+                if (vit != remoteVehicles.end() && vit->second.vehicle) {
+                    toSeat.push_back({ pp.first, ps.ped, vit->second.vehicle, static_cast<int>(ps.seatId) });
+                }
+            }
+        }
+        if (!toInterp.empty() || !toSeat.empty()) {
+            std::vector<uint16_t> seatedPids;
+            runOnMainSync([&] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                if (!engine.isWorldRunning()) return;
+                for (const auto& s : toSeat) {
+                    if (engine.putPedInVehicle(s.ped, s.veh, s.seat)) {
+                        seatedPids.push_back(s.pid);
+                    }
+                }
+                for (const auto& iv : toInterp) {
+                    engine.setEntityTransformQuat(iv.veh, iv.pos, iv.qw, iv.qx, iv.qy, iv.qz, true);
+                    engine.setPhysicalMoveSpeed(iv.veh, iv.vx, iv.vy, iv.vz);
+                }
+            });
+            for (uint16_t pid : seatedPids) {
+                auto pit = remotePeds.find(pid);
+                if (pit != remotePeds.end()) pit->second.seatedInVehicle = true;
             }
         }
 #endif
@@ -3493,8 +3654,18 @@ struct SampIOSSession::Impl {
             it->second.lastAnimChangeMs = nowMs;
         }
 
-        runOnMainSync([ped, pos, heading, currentWeapon, weaponChanged, applyLocomotionAnim, targetMode] {
+        const bool wasInVehicle = (it->second.inVehicleId != 0 || it->second.seatedInVehicle);
+        if (wasInVehicle) {
+            it->second.inVehicleId = 0;
+            it->second.seatId = 0;
+            it->second.seatedInVehicle = false;
+        }
+
+        runOnMainSync([ped, pos, heading, currentWeapon, weaponChanged, applyLocomotionAnim, targetMode, wasInVehicle] {
             auto& engine = GTAIOSMappedEngine::shared();
+            if (wasInVehicle) {
+                engine.removePedFromVehicle(ped, pos.x, pos.y, pos.z);
+            }
             engine.setEntityTransform(ped, pos, heading, true);
             if (weaponChanged && currentWeapon >= 0 && currentWeapon <= 46) {
                 engine.givePedWeapon(ped, currentWeapon, 9999);
@@ -4081,6 +4252,8 @@ struct SampIOSSession::Impl {
                     handlePlayerSync(packet);
                 } else if (id == kPktVehicleSync) {
                     handleVehicleSync(packet);
+                } else if (id == kPktUnoccupiedSync) {
+                    handleUnoccupiedSync(packet);
                 } else if (id == kPktPassengerSync) {
                     handlePassengerSync(packet);
                 } else if (id == kPktSampVoice) {

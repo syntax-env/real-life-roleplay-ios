@@ -55,6 +55,10 @@ public:
     bool setEntityTransformEuler(void* entity, const GTAVec3& position,
                                  float rxDeg, float ryDeg, float rzDeg,
                                  bool updateWorld = true) const;
+    bool setEntityTransformQuat(void* entity, const GTAVec3& position,
+                                float qw, float qx, float qy, float qz,
+                                bool updateWorld = true) const;
+    bool setPhysicalMoveSpeed(void* entity, float vx, float vy, float vz) const;
 
     // Runtime multiplayer bridge: remote peds, vehicles (all 11 classes), and world objects.
     void* createRemoteCivilianPed(int model, int pedType, const GTAVec3& position,
@@ -168,6 +172,8 @@ public:
     void  rpAtomicSetFrame(void* atomic, void* frame) const;
     bool putLocalPlayerInVehicleHandle(int32_t vehHandle, int seatId) const;
     bool removeLocalPlayerFromVehicle(float x, float y, float z) const;
+    bool putPedInVehicle(void* ped, void* vehicle, int seatId) const;
+    bool removePedFromVehicle(void* ped, float x, float y, float z) const;
     int32_t createScriptPickup(int modelId, int type, float x, float y, float z) const;
     bool destroyScriptPickup(int32_t handle) const;
     int32_t createScriptCheckpoint(int type, float x, float y, float z, float nx, float ny, float nz, float radius) const;

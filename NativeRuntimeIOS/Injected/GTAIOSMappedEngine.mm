@@ -592,6 +592,55 @@ bool GTAIOSMappedEngine::setEntityTransformEuler(void* entity, const GTAVec3& po
     return !updateWorld || syncEntityRenderAndSectors(entity);
 }
 
+bool GTAIOSMappedEngine::setEntityTransformQuat(void* entity, const GTAVec3& position,
+                                                float qw, float qx, float qy, float qz,
+                                                bool updateWorld) const {
+    const auto st = validate();
+    if (!st.entityCoreReady || !entity ||
+        !std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z) ||
+        !std::isfinite(qw) || !std::isfinite(qx) || !std::isfinite(qy) || !std::isfinite(qz)) {
+        return false;
+    }
+    const float norm = std::sqrt(qw * qw + qx * qx + qy * qy + qz * qz);
+    if (norm < 1e-5f) { qw = 1.0f; qx = qy = qz = 0.0f; }
+    else { const float inv = 1.0f / norm; qw *= inv; qx *= inv; qy *= inv; qz *= inv; }
+
+    void* matrix = readPointer(entity, kMatrixPtrOffset);
+    if (matrix) {
+        // Exact PC/Android SA-MP CQuaternion::GetMatrix(RwMatrix*) layout
+        const float sqw = qw * qw, sqx = qx * qx, sqy = qy * qy, sqz = qz * qz;
+        writeFloat(matrix, 0x00,  sqx - sqy - sqz + sqw);
+        writeFloat(matrix, 0x04,  2.0f * (qx * qy - qz * qw));
+        writeFloat(matrix, 0x08,  2.0f * (qx * qz + qy * qw));
+        writeFloat(matrix, 0x10,  2.0f * (qx * qy + qz * qw));
+        writeFloat(matrix, 0x14, -sqx + sqy - sqz + sqw);
+        writeFloat(matrix, 0x18,  2.0f * (qy * qz - qx * qw));
+        writeFloat(matrix, 0x20,  2.0f * (qx * qz - qy * qw));
+        writeFloat(matrix, 0x24,  2.0f * (qy * qz + qx * qw));
+        writeFloat(matrix, 0x28, -sqx - sqy + sqz + sqw);
+        writeFloat(matrix, kMatrixPosXOffset, position.x);
+        writeFloat(matrix, kMatrixPosYOffset, position.y);
+        writeFloat(matrix, kMatrixPosZOffset, position.z);
+    } else {
+        const float upX = 2.0f * (qx * qy + qz * qw);
+        const float upY = -qx * qx + qy * qy - qz * qz + qw * qw;
+        writeFloat(entity, kSimplePosXOffset, position.x);
+        writeFloat(entity, kSimplePosYOffset, position.y);
+        writeFloat(entity, kSimplePosZOffset, position.z);
+        writeFloat(entity, kSimpleHeadingOffset, std::atan2(-upX, upY));
+    }
+    return !updateWorld || syncEntityRenderAndSectors(entity);
+}
+
+bool GTAIOSMappedEngine::setPhysicalMoveSpeed(void* entity, float vx, float vy, float vz) const {
+    if (!entity || !std::isfinite(vx) || !std::isfinite(vy) || !std::isfinite(vz)) return false;
+    // CPhysical::m_vecMoveSpeed at +0x6C on ARM64 (sizeof(CEntity) = 0x60 + 0x0C physical header)
+    writeFloat(entity, 0x6C, vx);
+    writeFloat(entity, 0x70, vy);
+    writeFloat(entity, 0x74, vz);
+    return true;
+}
+
 bool GTAIOSMappedEngine::setEntityPosition(void* entity, const GTAVec3& position, bool updateWorld) const {
     return setEntityTransform(entity, position, getEntityHeadingRadians(entity), updateWorld);
 }
@@ -2101,6 +2150,27 @@ bool GTAIOSMappedEngine::removeLocalPlayerFromVehicle(float x, float y, float z)
     int32_t actor = getLocalPlayerActorHandle();
     if (!actor) return false;
     runScriptCommand(0x0362, "ifff", actor, (double)x, (double)y, (double)z);
+    return true;
+}
+
+bool GTAIOSMappedEngine::putPedInVehicle(void* ped, void* vehicle, int seatId) const {
+    if (!isWorldRunning() || !ped || !vehicle) return false;
+    const int32_t actor = getPedHandle(ped);
+    const int32_t vehHandle = getVehicleHandle(vehicle);
+    if (!actor || !vehHandle) return false;
+    if (seatId <= 0) {
+        runScriptCommand(0x036A, "ii", actor, vehHandle); // WARP_CHAR_INTO_CAR
+    } else {
+        runScriptCommand(0x0430, "iii", actor, vehHandle, seatId - 1); // WARP_CHAR_INTO_CAR_AS_PASSENGER
+    }
+    return true;
+}
+
+bool GTAIOSMappedEngine::removePedFromVehicle(void* ped, float x, float y, float z) const {
+    if (!isWorldRunning() || !ped) return false;
+    const int32_t actor = getPedHandle(ped);
+    if (!actor) return false;
+    runScriptCommand(0x0362, "ifff", actor, (double)x, (double)y, (double)z); // WARP_CHAR_FROM_CAR_TO_COORD
     return true;
 }
 
