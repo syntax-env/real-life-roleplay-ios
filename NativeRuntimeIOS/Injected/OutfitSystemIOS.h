@@ -9,16 +9,16 @@ constexpr uint8_t kGenderOff    = 0;
 constexpr uint8_t kGenderMale   = 1;
 constexpr uint8_t kGenderFemale = 2;
 
-constexpr uint8_t kSlotTop        = 0;
-constexpr uint8_t kSlotUndershirt = 1;
-constexpr uint8_t kSlotLegs       = 2;
-constexpr uint8_t kSlotFeet       = 3;
-constexpr uint8_t kSlotGlasses    = 4;
-constexpr uint8_t kSlotMask       = 5;
-constexpr uint8_t kSlotBag        = 6;
-constexpr uint8_t kSlotNecklace   = 7;
-constexpr uint8_t kSlotHair       = 8;
-constexpr uint8_t kSlotHead       = 9;
+constexpr uint8_t kSlotHead       = 0;
+constexpr uint8_t kSlotHair       = 1;
+constexpr uint8_t kSlotTop        = 2;
+constexpr uint8_t kSlotUndershirt = 3;
+constexpr uint8_t kSlotLegs       = 4;
+constexpr uint8_t kSlotFeet       = 5;
+constexpr uint8_t kSlotGlasses    = 6;
+constexpr uint8_t kSlotMask       = 7;
+constexpr uint8_t kSlotBag        = 8;
+constexpr uint8_t kSlotNecklace   = 9;
 constexpr uint8_t kSlotCount      = 10;
 constexpr uint8_t kTattooCount    = 6;
 } // namespace OutfitProtocolIOS
