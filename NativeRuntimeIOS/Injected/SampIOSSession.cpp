@@ -2461,7 +2461,9 @@ struct SampIOSSession::Impl {
         uint8_t style = 4;
         if (!bs.Read(playerId) || !bs.Read(style)) return;
 #if defined(__APPLE__)
-        if (playerId == localPlayerId) {
+        uint16_t localId = kInvalidPlayerId;
+        { std::lock_guard<std::mutex> lock(mutex); localId = current.localPlayerId; }
+        if (playerId == localId) {
             runOnMainSync([style] { GTAIOSMappedEngine::shared().setLocalFightingStyle(style); });
         }
 #endif
@@ -3920,20 +3922,22 @@ struct SampIOSSession::Impl {
                 default: break;
             }
         };
+        uint16_t localId = kInvalidPlayerId;
+        { std::lock_guard<std::mutex> lock(mutex); localId = current.localPlayerId; }
         runOnMainSync([&] {
             auto& engine = GTAIOSMappedEngine::shared();
             if (!engine.isWorldRunning()) return;
             GTAVec3 localPos{};
             float localHeading = 0.0f;
-            const bool hasLocal = engine.findPlayerCoors(localPos, -1);
-            if (hasLocal) localHeading = engine.findPlayerHeadingRadians(-1);
+            const bool hasLocal = engine.findPlayerCoors(-1, localPos);
+            if (hasLocal) localHeading = engine.findPlayerHeading(-1);
             for (auto& kv : attachedObjects) {
                 const uint16_t pid = static_cast<uint16_t>(kv.first >> 8);
                 auto& ao = kv.second;
                 GTAVec3 pPos{};
                 float pHead = 0.0f;
                 bool ok = false;
-                if (pid == localPlayerId) {
+                if (pid == localId) {
                     ok = hasLocal;
                     pPos = localPos;
                     pHead = localHeading;
