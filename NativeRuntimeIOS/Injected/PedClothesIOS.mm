@@ -26,6 +26,7 @@ constexpr uint8_t kSubSetModularPart     = 4;
 constexpr uint8_t kSubResetAll           = 5;
 constexpr uint8_t kSubSetMatWhitelist    = 6;
 constexpr uint8_t kSubSetOutfit          = 7;
+constexpr uint8_t kSubSetFaceMakeup      = 8;
 
 constexpr uint8_t kMatFlagTexture        = 0x01;
 constexpr uint8_t kMatFlagColor          = 0x02;
@@ -383,9 +384,30 @@ void PedClothesIOS::onPacket(const uint8_t* data, size_t length, uint16_t localP
             }
             {
                 std::lock_guard<std::mutex> lock(gClothesMutex);
+                for (uint8_t m = 0; m < OutfitProtocolIOS::kMakeupCount; ++m) {
+                    next.makeup[m] = gPlayers[targetPid].outfit.makeup[m];
+                }
                 gPlayers[targetPid].outfit = next;
                 recomputeHasAny(gPlayers[targetPid]);
             }
+            break;
+        }
+
+        case kSubSetFaceMakeup: {
+            std::lock_guard<std::mutex> lock(gClothesMutex);
+            auto& st = gPlayers[targetPid];
+            for (uint8_t m = 0; m < OutfitProtocolIOS::kMakeupCount; ++m) {
+                if (pos + 7 > length) break;
+                uint16_t itemId = 0;
+                uint32_t colorRGBA = 0xFFFFFFFFu;
+                std::memcpy(&itemId, data + pos, 2); pos += 2;
+                std::memcpy(&colorRGBA, data + pos, 4); pos += 4;
+                const uint8_t opacity = data[pos++];
+                st.outfit.makeup[m].itemId    = itemId;
+                st.outfit.makeup[m].colorRGBA = colorRGBA;
+                st.outfit.makeup[m].opacity   = opacity;
+            }
+            recomputeHasAny(st);
             break;
         }
 

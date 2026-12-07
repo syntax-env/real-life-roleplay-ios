@@ -21,11 +21,25 @@ constexpr uint8_t kSlotBag        = 8;
 constexpr uint8_t kSlotNecklace   = 9;
 constexpr uint8_t kSlotCount      = 10;
 constexpr uint8_t kTattooCount    = 6;
+
+constexpr uint8_t kMakeupBlush     = 0;
+constexpr uint8_t kMakeupEyeshadow = 1;
+constexpr uint8_t kMakeupEyebrows  = 2;
+constexpr uint8_t kMakeupEyecolor  = 3;
+constexpr uint8_t kMakeupLipstick  = 4;
+constexpr uint8_t kMakeupBeard     = 5;
+constexpr uint8_t kMakeupCount     = 6;
 } // namespace OutfitProtocolIOS
 
 struct OutfitSlotValueIOS {
     uint16_t itemId = 0;
     uint8_t colorIdx = 0;
+};
+
+struct FaceMakeupLayerIOS {
+    uint16_t itemId = 0;
+    uint32_t colorRGBA = 0xFFFFFFFFu;
+    uint8_t opacity = 255;
 };
 
 struct PlayerOutfitStateIOS {
@@ -34,6 +48,7 @@ struct PlayerOutfitStateIOS {
     uint32_t hairColorRGBA = 0xFFFFFFFFu;
     OutfitSlotValueIOS slots[OutfitProtocolIOS::kSlotCount]{};
     uint16_t tattoos[OutfitProtocolIOS::kTattooCount]{};
+    FaceMakeupLayerIOS makeup[OutfitProtocolIOS::kMakeupCount]{};
 
     bool isActive() const {
         return genderMode == OutfitProtocolIOS::kGenderMale ||
@@ -43,6 +58,13 @@ struct PlayerOutfitStateIOS {
     bool hasAnyTattoo() const {
         for (uint8_t i = 0; i < OutfitProtocolIOS::kTattooCount; ++i) {
             if (tattoos[i] != 0) return true;
+        }
+        return false;
+    }
+
+    bool hasAnyMakeup() const {
+        for (uint8_t i = 0; i < OutfitProtocolIOS::kMakeupCount; ++i) {
+            if (makeup[i].itemId != 0 && makeup[i].opacity > 0) return true;
         }
         return false;
     }

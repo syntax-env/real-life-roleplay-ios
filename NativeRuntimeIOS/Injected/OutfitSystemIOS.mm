@@ -542,7 +542,82 @@ struct TattooSpec {
     uint8_t texType = 0;
     bool isFemale = false;
     const uint16_t* tattooIds = nullptr;
+    const FaceMakeupLayerIOS* makeupLayers = nullptr;
 };
+
+void compositeOfmMakeupOnFace(std::vector<uint8_t>& dstRgba, int dstW, int dstH,
+                              uint8_t layerIdx, const FaceMakeupLayerIOS& layer) {
+    if (layer.itemId == 0 || layer.opacity == 0 || layerIdx >= OutfitProtocolIOS::kMakeupCount) return;
+    static const char* kPfx[OutfitProtocolIOS::kMakeupCount] = {
+        "of_lay_blush_", "of_lay_eyeshadow_", "of_lay_eyebrows_",
+        "of_lay_eyecolor_", "of_lay_lipstick_", "of_lay_beard_"
+    };
+    char fname[64]{};
+    std::snprintf(fname, sizeof(fname), "face/%s%02u.ofm", kPfx[layerIdx], static_cast<unsigned>(layer.itemId));
+    std::vector<uint8_t> raw;
+    if (!readWholeFile(gOutfitRoot + fname, raw)) return;
+    if (raw.size() < 16 || std::memcmp(raw.data(), "OFM1", 4) != 0) return;
+
+    uint16_t cropX = 0, cropY = 0, cropW = 0, cropH = 0;
+    uint32_t fmt = 0;
+    std::memcpy(&cropX, raw.data() + 4, 2);
+    std::memcpy(&cropY, raw.data() + 6, 2);
+    std::memcpy(&cropW, raw.data() + 8, 2);
+    std::memcpy(&cropH, raw.data() + 10, 2);
+    std::memcpy(&fmt,   raw.data() + 12, 4);
+    if (cropW == 0 || cropH == 0 || cropW > 2048 || cropH > 2048) return;
+
+    const size_t bpp = (fmt == 0) ? 3u : (fmt == 1) ? 2u : (fmt == 2) ? 4u : 0u;
+    if (bpp == 0 || 16u + static_cast<size_t>(cropW) * static_cast<size_t>(cropH) * bpp > raw.size()) return;
+
+    const uint8_t* src = raw.data() + 16u;
+    const bool hasColor = (layer.colorRGBA != 0u);
+    const uint32_t tr = hasColor ? ((layer.colorRGBA >> 24) & 0xFFu) : 255u;
+    const uint32_t tg = hasColor ? ((layer.colorRGBA >> 16) & 0xFFu) : 255u;
+    const uint32_t tb = hasColor ? ((layer.colorRGBA >> 8)  & 0xFFu) : 255u;
+    const bool tintRgba = hasColor && (layer.colorRGBA != 0xFFFFFFFFu);
+    const uint32_t op = layer.opacity;
+
+    const float scaleX = static_cast<float>(dstW) / 1024.0f;
+    const float scaleY = static_cast<float>(dstH) / 1024.0f;
+    const int x0 = std::max(0, static_cast<int>(std::floor(cropX * scaleX)));
+    const int y0 = std::max(0, static_cast<int>(std::floor(cropY * scaleY)));
+    const int x1 = std::min(dstW, static_cast<int>(std::ceil((cropX + cropW) * scaleX)));
+    const int y1 = std::min(dstH, static_cast<int>(std::ceil((cropY + cropH) * scaleY)));
+    const float invScaleX = 1024.0f / static_cast<float>(dstW);
+    const float invScaleY = 1024.0f / static_cast<float>(dstH);
+
+    for (int py = y0; py < y1; ++py) {
+        const int sy = static_cast<int>((static_cast<float>(py) + 0.5f) * invScaleY) - static_cast<int>(cropY);
+        if (sy < 0 || sy >= static_cast<int>(cropH)) continue;
+        for (int px = x0; px < x1; ++px) {
+            const int sx = static_cast<int>((static_cast<float>(px) + 0.5f) * invScaleX) - static_cast<int>(cropX);
+            if (sx < 0 || sx >= static_cast<int>(cropW)) continue;
+            const uint8_t* sp = src + (static_cast<size_t>(sy) * cropW + static_cast<size_t>(sx)) * bpp;
+            uint32_t sr = 0, sg = 0, sb = 0, sa = 0;
+            if (fmt == 1) {
+                const uint32_t lum = sp[0];
+                sa = (sp[1] * op) / 255u;
+                sr = (lum * tr) / 255u;
+                sg = (lum * tg) / 255u;
+                sb = (lum * tb) / 255u;
+            } else if (fmt == 2) {
+                sa = (sp[3] * op) / 255u;
+                sr = tintRgba ? (sp[0] * tr) / 255u : sp[0];
+                sg = tintRgba ? (sp[1] * tg) / 255u : sp[1];
+                sb = tintRgba ? (sp[2] * tb) / 255u : sp[2];
+            } else {
+                sr = sp[0]; sg = sp[1]; sb = sp[2]; sa = op;
+            }
+            if (sa < 2u) continue;
+            uint8_t* dp = &dstRgba[(static_cast<size_t>(py) * static_cast<size_t>(dstW) + static_cast<size_t>(px)) * 4u];
+            const uint32_t invA = 255u - sa;
+            dp[0] = static_cast<uint8_t>((sr * sa + dp[0] * invA) / 255u);
+            dp[1] = static_cast<uint8_t>((sg * sa + dp[1] * invA) / 255u);
+            dp[2] = static_cast<uint8_t>((sb * sa + dp[2] * invA) / 255u);
+        }
+    }
+}
 
 std::unordered_map<uint16_t, TattooDef> gTattooDefs;
 bool gTattooDefsLoaded = false;
@@ -739,21 +814,45 @@ void* getCachedTdbTexture(const std::string& texName) {
 
 void* getCachedTattooedTexture(const std::string& baseName, const TattooSpec* spec) {
     if (baseName.empty()) return nullptr;
-    if (!spec || !spec->tattooIds) return getCachedTdbTexture(baseName);
-    ensureTattooDefsLoaded();
+    if (!spec) return getCachedTdbTexture(baseName);
     std::vector<const TattooDef*> activeTats;
-    for (uint8_t i = 0; i < OutfitProtocolIOS::kTattooCount; ++i) {
-        const uint16_t tid = spec->tattooIds[i];
-        if (!tid) continue;
-        auto it = gTattooDefs.find(tid);
-        if (it != gTattooDefs.end() && tattooAffectsTexType(spec->texType, it->second.zone)) {
-            activeTats.push_back(&it->second);
+    if (spec->tattooIds) {
+        ensureTattooDefsLoaded();
+        for (uint8_t i = 0; i < OutfitProtocolIOS::kTattooCount; ++i) {
+            const uint16_t tid = spec->tattooIds[i];
+            if (!tid) continue;
+            auto it = gTattooDefs.find(tid);
+            if (it != gTattooDefs.end() && tattooAffectsTexType(spec->texType, it->second.zone)) {
+                activeTats.push_back(&it->second);
+            }
         }
     }
-    if (activeTats.empty()) return getCachedTdbTexture(baseName);
+    bool hasMakeup = false;
+    if (spec->texType == 3 && spec->makeupLayers) {
+        for (uint8_t m = 0; m < OutfitProtocolIOS::kMakeupCount; ++m) {
+            if (spec->makeupLayers[m].itemId != 0 && spec->makeupLayers[m].opacity > 0) {
+                hasMakeup = true;
+                break;
+            }
+        }
+    }
+    if (activeTats.empty() && !hasMakeup) return getCachedTdbTexture(baseName);
 
     std::string key = "tat|" + toLowerStr(baseName) + "|" + (spec->isFemale ? "f" : "m") + "|" + std::to_string(spec->texType);
     for (const auto* td : activeTats) key += "_" + std::to_string(td->id);
+    if (hasMakeup) {
+        key += "|mk";
+        for (uint8_t m = 0; m < OutfitProtocolIOS::kMakeupCount; ++m) {
+            const auto& ml = spec->makeupLayers[m];
+            if (ml.itemId != 0 && ml.opacity > 0) {
+                char mbuf[32]{};
+                std::snprintf(mbuf, sizeof(mbuf), "_%u:%u:%x:%u",
+                              static_cast<unsigned>(m), static_cast<unsigned>(ml.itemId),
+                              ml.colorRGBA, static_cast<unsigned>(ml.opacity));
+                key += mbuf;
+            }
+        }
+    }
     auto it = gTexCache.find(key);
     if (it != gTexCache.end()) {
         gTexLru.splice(gTexLru.begin(), gTexLru, it->second.second);
@@ -772,6 +871,11 @@ void* getCachedTattooedTexture(const std::string& baseName, const TattooSpec* sp
     int w = 0, h = 0;
     void* tex = nullptr;
     if (decodeTdbToRGBA(baseName, rgba, w, h)) {
+        if (hasMakeup) {
+            for (uint8_t m = 0; m < OutfitProtocolIOS::kMakeupCount; ++m) {
+                compositeOfmMakeupOnFace(rgba, w, h, m, spec->makeupLayers[m]);
+            }
+        }
         for (const auto* td : activeTats) compositeTattooOnSkin(rgba, w, h, spec->texType, spec->isFemale, *td);
         tex = createRwTextureFromRGBA(rgba.data(), w, h, baseName.c_str());
     }
@@ -1096,11 +1200,12 @@ bool OutfitSystemIOS::renderOutfitOnPed(void* ped, const PlayerOutfitStateIOS& o
         ftSkinTex = std::string(pfx) + "ft_" + kToneNames[tone];
     }
 
-    const bool hasTat = outfit.hasAnyTattoo();
-    const TattooSpec tatHead{ 3, isFemale, outfit.tattoos };
-    const TattooSpec tatUp  { 0, isFemale, outfit.tattoos };
-    const TattooSpec tatLo  { 1, isFemale, outfit.tattoos };
-    const TattooSpec tatFt  { 2, isFemale, outfit.tattoos };
+    const bool hasTat    = outfit.hasAnyTattoo();
+    const bool hasMakeup = outfit.hasAnyMakeup();
+    const TattooSpec tatHead{ 3, isFemale, hasTat ? outfit.tattoos : nullptr, hasMakeup ? outfit.makeup : nullptr };
+    const TattooSpec tatUp  { 0, isFemale, outfit.tattoos, nullptr };
+    const TattooSpec tatLo  { 1, isFemale, outfit.tattoos, nullptr };
+    const TattooSpec tatFt  { 2, isFemale, outfit.tattoos, nullptr };
 
     bool renderedAny = false;
 
@@ -1114,7 +1219,7 @@ bool OutfitSystemIOS::renderOutfitOnPed(void* ped, const PlayerOutfitStateIOS& o
             headTex = isFemale ? "of_fbody_head" : "of_body_head";
             if (outfit.skinTone >= 1 && outfit.skinTone <= 6) headTint = kGenericHeadToneTint[outfit.skinTone];
         }
-        renderedAny |= renderLayer(headDff, headTex, hierarchy, pedFrame, false, false, headTint, hasTat ? &tatHead : nullptr);
+        renderedAny |= renderLayer(headDff, headTex, hierarchy, pedFrame, false, false, headTint, (hasTat || hasMakeup) ? &tatHead : nullptr);
     }
 
     // 2. Upper Body
