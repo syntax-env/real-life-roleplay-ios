@@ -57,7 +57,7 @@ constexpr size_t kMatTextureOffset      = 0x00; // RwTexture*
 constexpr size_t kMatColorOffset        = 0x08; // RwRGBA { r, g, b, a }
 constexpr size_t kRwImageStrideOffset   = 0x10; // int32_t stride
 constexpr size_t kRwImagePixelsOffset   = 0x18; // uint8_t* cpPixels
-constexpr size_t kRwTexFilterOffset     = 0x18; // uint32_t filterAddressing
+constexpr size_t kRwTexFilterOffset     = 0x60; // uint32_t filterAddressing (after raster+dict+lInDict+name[32]+mask[32])
 
 struct RwRGBA { uint8_t r, g, b, a; };
 struct RwMemoryIOS { uint8_t* start; uint32_t length; };
@@ -159,6 +159,24 @@ bool fileExists(const std::string& path) {
 
 bool readWholeFile(const std::string& path, std::vector<uint8_t>& out) {
     FILE* f = fopen(path.c_str(), "rb");
+    if (!f) {
+        // Case-insensitive filename fallback for iOS APFS (e.g. mixed-case .tdb/.dff assets)
+        const size_t slash = path.find_last_of('/');
+        if (slash != std::string::npos && slash + 1 < path.size()) {
+            NSString* dir = [NSString stringWithUTF8String:path.substr(0, slash).c_str()];
+            NSString* want = [NSString stringWithUTF8String:path.substr(slash + 1).c_str()];
+            if (dir.length > 0 && want.length > 0) {
+                NSArray<NSString*>* items = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil];
+                for (NSString* item in items) {
+                    if ([item caseInsensitiveCompare:want] == NSOrderedSame) {
+                        NSString* resolved = [dir stringByAppendingPathComponent:item];
+                        f = fopen(resolved.UTF8String, "rb");
+                        break;
+                    }
+                }
+            }
+        }
+    }
     if (!f) return false;
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);

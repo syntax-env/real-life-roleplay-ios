@@ -323,7 +323,7 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
     }
     wv.navigationDelegate = self;
     wv.hidden = hidden;
-    wv.alpha = self.allBrowsersSuppressed ? 0.0 : 1.0;
+    wv.alpha = 1.0;
     wv.userInteractionEnabled = focused && !hidden && !self.allBrowsersSuppressed;
     wv.tag = 94000 + browserId;
 
@@ -397,13 +397,22 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
 
 - (void)updateZOrderForBrowserSync:(NSInteger)browserId webView:(WKWebView *)wv {
     if (!wv) return;
+    if (self.allBrowsersSuppressed) {
+        // Hide behind GTA's fullscreen opaque EAGLView while keeping alpha=1.0 and hidden=NO
+        // so iOS WebKit never evicts WKCompositingView GPU tiles when opening/closing the Map/Pause menu.
+        wv.layer.zPosition = -1000.0;
+        if (wv.superview) {
+            [wv.superview sendSubviewToBack:wv];
+        }
+        return;
+    }
     NSInteger layer = self.browserLayers[@(browserId)].integerValue;
     BOOL interactive = (!wv.hidden && wv.userInteractionEnabled);
     CGFloat base = interactive ? 10010.0 : 9985.0;
     CGFloat z = base + (CGFloat)layer;
     if (z > 19000.0) z = 19000.0;
     wv.layer.zPosition = z;
-    if (interactive && wv.superview) {
+    if (wv.superview) {
         [wv.superview bringSubviewToFront:wv];
     }
 }
@@ -415,7 +424,7 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
         WKWebView *wv = self.browsers[@(browserId)];
         if (wv) {
             wv.hidden = hidden;
-            wv.alpha = self.allBrowsersSuppressed ? 0.0 : 1.0;
+            wv.alpha = 1.0;
             BOOL logicallyFocused = [self.logicalFocusedBrowsers containsObject:@(browserId)];
             wv.userInteractionEnabled = (!hidden && !self.allBrowsersSuppressed && logicallyFocused);
             [self updateZOrderForBrowserSync:browserId webView:wv];
@@ -455,10 +464,11 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
             if (!wv) continue;
             BOOL logicallyHidden = [self.logicalHiddenBrowsers containsObject:key];
             BOOL logicallyFocused = [self.logicalFocusedBrowsers containsObject:key];
-            // Use alpha=0 instead of hidden=YES during pause-menu suppression so iOS WebKit
-            // does not tear down GPU compositor tiles and come back blank on Resume.
+            // Never set alpha=0 or hidden=YES during pause/map suppression (that causes iOS WebKit
+            // to evict CALayerHost tiles and come back blank); updateZOrderForBrowserSync tucks
+            // the WKWebView behind GTA's opaque EAGLView at zPosition=-1000 instead.
             wv.hidden = logicallyHidden;
-            wv.alpha = suppressed ? 0.0 : 1.0;
+            wv.alpha = 1.0;
             wv.userInteractionEnabled = (!suppressed && !logicallyHidden && logicallyFocused);
             if (!suppressed && wv.superview) {
                 [wv setNeedsLayout];
@@ -561,7 +571,7 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
             BOOL logicallyHidden = [self.logicalHiddenBrowsers containsObject:key];
             BOOL logicallyFocused = [self.logicalFocusedBrowsers containsObject:key];
             wv.hidden = logicallyHidden;
-            wv.alpha = self.allBrowsersSuppressed ? 0.0 : 1.0;
+            wv.alpha = 1.0;
             wv.userInteractionEnabled = (!self.allBrowsersSuppressed && !logicallyHidden && logicallyFocused);
             [self updateZOrderForBrowserSync:key.integerValue webView:wv];
         }
@@ -656,7 +666,7 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
     BOOL logicallyHidden = [self.logicalHiddenBrowsers containsObject:k];
     BOOL logicallyFocused = [self.logicalFocusedBrowsers containsObject:k];
     webView.hidden = logicallyHidden;
-    webView.alpha = self.allBrowsersSuppressed ? 0.0 : 1.0;
+    webView.alpha = 1.0;
     webView.userInteractionEnabled = (!self.allBrowsersSuppressed && !logicallyHidden && logicallyFocused);
     [self updateZOrderForBrowserSync:browserId webView:webView];
     [self.loadedBrowsers addObject:k];
