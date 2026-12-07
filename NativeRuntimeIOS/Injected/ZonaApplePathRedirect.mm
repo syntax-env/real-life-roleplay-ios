@@ -474,14 +474,24 @@ static void ZAEnsureReallifeEntriesInGtaDat(NSURL *root) {
     if (!gtaDatPath) return;
     NSString *content = [NSString stringWithContentsOfFile:gtaDatPath encoding:NSUTF8StringEncoding error:nil];
     if (!content) return;
-    NSString *lower = content.lowercaseString;
-    NSMutableString *updated = [content mutableCopy];
     BOOL changed = NO;
+
+    // Strip any COLFILE line referencing reallife.col: GTA:SA Mobile's CFileLoader::LoadCollisionFile
+    // crashes with SIGSEGV fault=0x18 (gtasa+0x14667c) on custom COLFILE entries in gta.dat.
+    NSMutableArray<NSString *> *filteredLines = [NSMutableArray array];
+    for (NSString *line in [content componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        if ([line.lowercaseString containsString:@"reallife.col"]) {
+            changed = YES;
+            continue;
+        }
+        [filteredLines addObject:line];
+    }
+    NSMutableString *updated = [[filteredLines componentsJoinedByString:@"\n"] mutableCopy];
+    NSString *lower = updated.lowercaseString;
 
     BOOL hasImg = ZAResolveCaseInsensitive(root, @"texdb/reallife.img") != nil ||
                   ZAResolveCaseInsensitive(root, @"texdb/reallife/reallife.img") != nil;
     BOOL hasIde = ZAResolveCaseInsensitive(root, @"SAMP/reallife.ide") != nil;
-    BOOL hasCol = ZAResolveCaseInsensitive(root, @"SAMP/reallife.col") != nil;
 
     if (hasImg && ![lower containsString:@"reallife.img"]) {
         [updated appendString:@"\nIMG TEXDB\\REALLIFE.IMG\n"];
@@ -489,10 +499,6 @@ static void ZAEnsureReallifeEntriesInGtaDat(NSURL *root) {
     }
     if (hasIde && ![lower containsString:@"reallife.ide"]) {
         [updated appendString:@"\nIDE SAMP\\REALLIFE.IDE\n"];
-        changed = YES;
-    }
-    if (hasCol && ![lower containsString:@"reallife.col"]) {
-        [updated appendString:@"\nCOLFILE 0 SAMP\\REALLIFE.COL\n"];
         changed = YES;
     }
     if (changed) {
