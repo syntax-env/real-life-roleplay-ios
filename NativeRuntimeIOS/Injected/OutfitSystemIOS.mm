@@ -596,8 +596,9 @@ void compositeOfmMakeupOnFace(std::vector<uint8_t>& dstRgba, int dstW, int dstH,
             const uint8_t* sp = src + (static_cast<size_t>(sy) * cropW + static_cast<size_t>(sx)) * bpp;
             uint32_t sr = 0, sg = 0, sb = 0, sa = 0;
             if (fmt == 1) {
-                const uint32_t lum = sp[0];
-                sa = (sp[1] * op) / 255u;
+                // OFM1 fmt=1 is AL (byte 0 = alpha, byte 1 = luminance)
+                sa = (sp[0] * op) / 255u;
+                const uint32_t lum = sp[1];
                 sr = (lum * tr) / 255u;
                 sg = (lum * tg) / 255u;
                 sb = (lum * tb) / 255u;
