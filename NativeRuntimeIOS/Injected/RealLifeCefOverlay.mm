@@ -104,6 +104,8 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
 @interface RealLifeCefOverlay () <WKScriptMessageHandler, WKNavigationDelegate>
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, WKWebView *> *browsers;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *browserLayers;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *browserFocusOrder;
+@property(nonatomic, assign) NSUInteger focusSequence;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *logicalHiddenBrowsers;
 @property(nonatomic, strong) NSMutableSet<NSNumber *> *logicalFocusedBrowsers;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSString *> *browserUrls;
@@ -128,6 +130,8 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
         instance = [RealLifeCefOverlay new];
         instance.browsers = [NSMutableDictionary new];
         instance.browserLayers = [NSMutableDictionary new];
+        instance.browserFocusOrder = [NSMutableDictionary new];
+        instance.focusSequence = 0;
         instance.logicalHiddenBrowsers = [NSMutableSet new];
         instance.logicalFocusedBrowsers = [NSMutableSet new];
         instance.browserUrls = [NSMutableDictionary new];
@@ -335,7 +339,7 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
         [wv.bottomAnchor constraintEqualToAnchor:host.bottomAnchor]
     ]];
     self.browsers[@(browserId)] = wv;
-    [self updateZOrderForBrowserSync:browserId webView:wv];
+    [self restackAllBrowsersSync];
     [self.loadedBrowsers removeObject:@(browserId)];
     [self loadUrlIntoWebView:wv rawUrl:url];
     return wv;
@@ -349,8 +353,13 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
 
         if (hidden) [self.logicalHiddenBrowsers addObject:@(browserId)];
         else [self.logicalHiddenBrowsers removeObject:@(browserId)];
-        if (focused) [self.logicalFocusedBrowsers addObject:@(browserId)];
-        else [self.logicalFocusedBrowsers removeObject:@(browserId)];
+        if (focused) {
+            [self.logicalFocusedBrowsers addObject:@(browserId)];
+            self.browserFocusOrder[@(browserId)] = @(++self.focusSequence);
+        } else {
+            [self.logicalFocusedBrowsers removeObject:@(browserId)];
+            [self.browserFocusOrder removeObjectForKey:@(browserId)];
+        }
         self.browserUrls[@(browserId)] = url ?: @"";
         self.browserLayers[@(browserId)] = @(0);
         self.pendingScripts[@(browserId)] = [NSMutableArray new];
@@ -370,6 +379,7 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
     [wv removeFromSuperview];
     [self.browsers removeObjectForKey:@(browserId)];
     [self.browserLayers removeObjectForKey:@(browserId)];
+    [self.browserFocusOrder removeObjectForKey:@(browserId)];
     [self.logicalHiddenBrowsers removeObject:@(browserId)];
     [self.logicalFocusedBrowsers removeObject:@(browserId)];
     [self.browserUrls removeObjectForKey:@(browserId)];
@@ -395,25 +405,56 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
     });
 }
 
-- (void)updateZOrderForBrowserSync:(NSInteger)browserId webView:(WKWebView *)wv {
-    if (!wv) return;
+- (void)restackAllBrowsersSync {
+    if (self.browsers.count == 0) return;
+
     if (self.allBrowsersSuppressed) {
-        // Hide behind GTA's fullscreen opaque EAGLView while keeping alpha=1.0 and hidden=NO
-        // so iOS WebKit never evicts WKCompositingView GPU tiles when opening/closing the Map/Pause menu.
-        wv.layer.zPosition = -1000.0;
-        if (wv.superview) {
-            [wv.superview sendSubviewToBack:wv];
+        // Hide visually behind GTA's opaque EAGLView via CALayer.zPosition while keeping
+        // alpha=1.0, hidden=NO, and NEVER calling sendSubviewToBack: (reparenting a WKWebView
+        // behind UIWindow.rootViewController.view breaks WKContentView hit-testing on iOS
+        // when returning from the Map/Pause menu).
+        for (NSNumber *key in self.browsers) {
+            WKWebView *wv = self.browsers[key];
+            if (!wv) continue;
+            wv.userInteractionEnabled = NO;
+            wv.layer.zPosition = -1000.0;
         }
         return;
     }
-    NSInteger layer = self.browserLayers[@(browserId)].integerValue;
-    BOOL interactive = (!wv.hidden && wv.userInteractionEnabled);
-    CGFloat base = interactive ? 10010.0 : 9985.0;
-    CGFloat z = base + (CGFloat)layer;
-    if (z > 19000.0) z = 19000.0;
-    wv.layer.zPosition = z;
-    if (wv.superview) {
-        [wv.superview bringSubviewToFront:wv];
+
+    // Sort deterministically: non-interactive (HUD) first, then interactive (Binco/Inventory/etc.)
+    // sorted by (layer, focusOrder, browserId) so the topmost interactive CEF is always at the
+    // very front of hostWindow.subviews for UIKit hitTest:withEvent:.
+    NSArray<NSNumber *> *sortedKeys = [self.browsers.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
+        WKWebView *wa = self.browsers[a];
+        WKWebView *wb = self.browsers[b];
+        BOOL ia = (wa && !wa.hidden && wa.userInteractionEnabled);
+        BOOL ib = (wb && !wb.hidden && wb.userInteractionEnabled);
+        if (ia != ib) return ia ? NSOrderedDescending : NSOrderedAscending;
+        NSInteger la = self.browserLayers[a].integerValue;
+        NSInteger lb = self.browserLayers[b].integerValue;
+        if (la != lb) return (la < lb) ? NSOrderedAscending : NSOrderedDescending;
+        NSUInteger fa = self.browserFocusOrder[a].unsignedIntegerValue;
+        NSUInteger fb = self.browserFocusOrder[b].unsignedIntegerValue;
+        if (fa != fb) return (fa < fb) ? NSOrderedAscending : NSOrderedDescending;
+        return [a compare:b];
+    }];
+
+    for (NSNumber *key in sortedKeys) {
+        WKWebView *wv = self.browsers[key];
+        if (!wv) continue;
+        NSInteger layer = self.browserLayers[key].integerValue;
+        BOOL interactive = (!wv.hidden && wv.userInteractionEnabled);
+        CGFloat base = interactive ? 10010.0 : 9985.0;
+        CGFloat z = base + (CGFloat)layer;
+        if (z > 19000.0) z = 19000.0;
+        wv.layer.zPosition = z;
+        // Only bring interactive browsers to front of UIWindow.subviews so non-interactive HUD
+        // WebViews never get pushed in front of clickable CEFs or native HUD buttons.
+        if (interactive && wv.superview) {
+            wv.scrollView.userInteractionEnabled = YES;
+            [wv.superview bringSubviewToFront:wv];
+        }
     }
 }
 
@@ -427,7 +468,7 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
             wv.alpha = 1.0;
             BOOL logicallyFocused = [self.logicalFocusedBrowsers containsObject:@(browserId)];
             wv.userInteractionEnabled = (!hidden && !self.allBrowsersSuppressed && logicallyFocused);
-            [self updateZOrderForBrowserSync:browserId webView:wv];
+            [self restackAllBrowsersSync];
         }
     });
 }
@@ -455,46 +496,66 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
     }
 }
 
+- (void)applyAllBrowsersSuppressedOnMain:(BOOL)suppressed {
+    if (self.allBrowsersSuppressed == suppressed) return;
+    self.allBrowsersSuppressed = suppressed;
+    for (NSNumber *key in self.browsers) {
+        WKWebView *wv = self.browsers[key];
+        if (!wv) continue;
+        BOOL logicallyHidden = [self.logicalHiddenBrowsers containsObject:key];
+        BOOL logicallyFocused = [self.logicalFocusedBrowsers containsObject:key];
+        // Never set alpha=0 or hidden=YES during pause/map suppression (that causes iOS WebKit
+        // to evict CALayerHost tiles and come back blank); restackAllBrowsersSync tucks
+        // the WKWebView behind GTA's opaque EAGLView at zPosition=-1000 without sendSubviewToBack:.
+        wv.hidden = logicallyHidden;
+        wv.alpha = 1.0;
+        wv.userInteractionEnabled = (!suppressed && !logicallyHidden && logicallyFocused);
+        if (!suppressed && wv.superview) {
+            [wv setNeedsLayout];
+            [wv layoutIfNeeded];
+        }
+    }
+    [self restackAllBrowsersSync];
+    if (!suppressed && self.browsers.count > 0) {
+        if (self.needsFullRebuildOnActive) {
+            self.needsFullRebuildOnActive = NO;
+            [self rebuildAllBrowsersAfterBackgroundOnMain];
+        } else {
+            [self probeAndRecoverWebViewsOnMain];
+            // Re-assert subview stacking after GTA finishes its Map/Pause resume transition.
+            __weak RealLifeCefOverlay *weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                RealLifeCefOverlay *strongSelf = weakSelf;
+                if (!strongSelf || strongSelf.allBrowsersSuppressed) return;
+                [strongSelf restackAllBrowsersSync];
+            });
+        }
+    }
+}
+
 - (void)setAllBrowsersSuppressed:(BOOL)suppressed {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (self.allBrowsersSuppressed == suppressed) return;
-        self.allBrowsersSuppressed = suppressed;
-        for (NSNumber *key in self.browsers) {
-            WKWebView *wv = self.browsers[key];
-            if (!wv) continue;
-            BOOL logicallyHidden = [self.logicalHiddenBrowsers containsObject:key];
-            BOOL logicallyFocused = [self.logicalFocusedBrowsers containsObject:key];
-            // Never set alpha=0 or hidden=YES during pause/map suppression (that causes iOS WebKit
-            // to evict CALayerHost tiles and come back blank); updateZOrderForBrowserSync tucks
-            // the WKWebView behind GTA's opaque EAGLView at zPosition=-1000 instead.
-            wv.hidden = logicallyHidden;
-            wv.alpha = 1.0;
-            wv.userInteractionEnabled = (!suppressed && !logicallyHidden && logicallyFocused);
-            if (!suppressed && wv.superview) {
-                [wv setNeedsLayout];
-                [wv layoutIfNeeded];
-            }
-            [self updateZOrderForBrowserSync:key.integerValue webView:wv];
-        }
-        if (!suppressed && self.browsers.count > 0) {
-            if (self.needsFullRebuildOnActive) {
-                self.needsFullRebuildOnActive = NO;
-                [self rebuildAllBrowsersAfterBackgroundOnMain];
-            } else {
-                [self probeAndRecoverWebViewsOnMain];
-            }
-        }
-    });
+    if ([NSThread isMainThread]) {
+        [self applyAllBrowsersSuppressedOnMain:suppressed];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self applyAllBrowsersSuppressedOnMain:suppressed];
+        });
+    }
 }
 
 - (void)setBrowserFocused:(NSInteger)browserId focused:(BOOL)focused {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (focused) [self.logicalFocusedBrowsers addObject:@(browserId)];
-        else [self.logicalFocusedBrowsers removeObject:@(browserId)];
+        if (focused) {
+            [self.logicalFocusedBrowsers addObject:@(browserId)];
+            self.browserFocusOrder[@(browserId)] = @(++self.focusSequence);
+        } else {
+            [self.logicalFocusedBrowsers removeObject:@(browserId)];
+            [self.browserFocusOrder removeObjectForKey:@(browserId)];
+        }
         WKWebView *wv = self.browsers[@(browserId)];
         if (wv) {
             wv.userInteractionEnabled = focused && !wv.hidden && !self.allBrowsersSuppressed;
-            [self updateZOrderForBrowserSync:browserId webView:wv];
+            [self restackAllBrowsersSync];
         }
     });
 }
@@ -502,9 +563,8 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
 - (void)setBrowserLayer:(NSInteger)browserId layer:(NSInteger)layer {
     dispatch_async(dispatch_get_main_queue(), ^{
         self.browserLayers[@(browserId)] = @(layer);
-        WKWebView *wv = self.browsers[@(browserId)];
-        if (wv) {
-            [self updateZOrderForBrowserSync:browserId webView:wv];
+        if (self.browsers[@(browserId)]) {
+            [self restackAllBrowsersSync];
         }
     });
 }
@@ -573,8 +633,8 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
             wv.hidden = logicallyHidden;
             wv.alpha = 1.0;
             wv.userInteractionEnabled = (!self.allBrowsersSuppressed && !logicallyHidden && logicallyFocused);
-            [self updateZOrderForBrowserSync:key.integerValue webView:wv];
         }
+        [self restackAllBrowsersSync];
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self probeAndRecoverWebViewsOnMain];
@@ -668,7 +728,7 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
     webView.hidden = logicallyHidden;
     webView.alpha = 1.0;
     webView.userInteractionEnabled = (!self.allBrowsersSuppressed && !logicallyHidden && logicallyFocused);
-    [self updateZOrderForBrowserSync:browserId webView:webView];
+    [self restackAllBrowsersSync];
     [self.loadedBrowsers addObject:k];
     if ([self.needsEventReplay containsObject:k]) {
         [self.needsEventReplay removeObject:k];

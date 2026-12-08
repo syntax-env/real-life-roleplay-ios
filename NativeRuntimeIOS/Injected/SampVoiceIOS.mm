@@ -157,7 +157,12 @@ struct SampVoiceIOS::Impl {
     std::unordered_map<uint16_t, int64_t> activeSpeakerLastMs;
     float listenerX = 0.0f, listenerY = 0.0f, listenerZ = 0.0f;
 
-    // Audio playback & mic capture (AVAudioEngine)
+    // Audio playback & mic capture (AVAudioEngine — managed strictly on audioQueue, never main thread)
+    dispatch_queue_t audioQueue = nil;
+    bool audioSessionConfigured = false;
+    std::atomic<bool> playEngineRunning{false};
+    std::mutex playbackNodeMutex;
+
     AVAudioEngine* playEngine = nil;
     AVAudioPlayerNode* playerNode = nil;
     AVAudioFormat* pcmFloat48k = nil;
@@ -168,6 +173,12 @@ struct SampVoiceIOS::Impl {
     std::vector<int16_t> captureAccum;
     std::mutex captureMutex;
 
+    Impl() {
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
+            DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
+        audioQueue = dispatch_queue_create("com.reallife.sampvoice.audio", attr);
+    }
+
     void emitStatus(const std::string& msg) {
         StatusFn cb;
         {
@@ -177,8 +188,12 @@ struct SampVoiceIOS::Impl {
         if (cb) cb(msg);
     }
 
-    void ensureAudioSessionForPlayback() {
+    // Must be called ONLY on audioQueue (never on main thread, never while holding impl_->mutex).
+    void ensureAudioSessionOnAudioQueue() {
         AVAudioSession* session = [AVAudioSession sharedInstance];
+        if (audioSessionConfigured && [session.category isEqualToString:AVAudioSessionCategoryPlayAndRecord]) {
+            return;
+        }
         NSError* err = nil;
         [session setCategory:AVAudioSessionCategoryPlayAndRecord
                  withOptions:(AVAudioSessionCategoryOptionDefaultToSpeaker |
@@ -187,33 +202,52 @@ struct SampVoiceIOS::Impl {
                        error:&err];
         [session setPreferredSampleRate:48000.0 error:nil];
         [session setActive:YES error:&err];
+        audioSessionConfigured = (err == nil);
     }
 
     void ensurePlaybackEngine() {
-        if (playEngine && playerNode && playEngine.isRunning) return;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            std::lock_guard<std::mutex> lock(mutex);
+        if (playEngineRunning.load(std::memory_order_acquire)) return;
+        dispatch_async(audioQueue, ^{
             if (!running) return;
-            if (playEngine && playerNode && playEngine.isRunning) return;
-            ensureAudioSessionForPlayback();
-            if (!pcmFloat48k) {
-                pcmFloat48k = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
-                                                               sampleRate:48000.0
-                                                                 channels:1
-                                                              interleaved:NO];
+            if (playEngine && playerNode && playEngine.isRunning) {
+                playEngineRunning.store(true, std::memory_order_release);
+                return;
+            }
+            ensureAudioSessionOnAudioQueue();
+            AVAudioFormat* fmt = nil;
+            {
+                std::lock_guard<std::mutex> pl(playbackNodeMutex);
+                if (!pcmFloat48k) {
+                    pcmFloat48k = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
+                                                                   sampleRate:48000.0
+                                                                     channels:1
+                                                                  interleaved:NO];
+                }
+                fmt = pcmFloat48k;
             }
             if (!playEngine) {
-                playEngine = [AVAudioEngine new];
-                playerNode = [AVAudioPlayerNode new];
-                [playEngine attachNode:playerNode];
-                [playEngine connect:playerNode to:playEngine.mainMixerNode format:pcmFloat48k];
+                AVAudioEngine* eng = [AVAudioEngine new];
+                AVAudioPlayerNode* node = [AVAudioPlayerNode new];
+                [eng attachNode:node];
+                [eng connect:node to:eng.mainMixerNode format:fmt];
+                playEngine = eng;
+                std::lock_guard<std::mutex> pl(playbackNodeMutex);
+                playerNode = node;
             }
             NSError* err = nil;
             if (!playEngine.isRunning) {
                 [playEngine startAndReturnError:&err];
             }
-            if (playEngine.isRunning && !playerNode.isPlaying) {
-                [playerNode play];
+            if (playEngine.isRunning) {
+                AVAudioPlayerNode* node = nil;
+                {
+                    std::lock_guard<std::mutex> pl(playbackNodeMutex);
+                    node = playerNode;
+                }
+                if (node && !node.isPlaying) {
+                    [node play];
+                }
+                playEngineRunning.store(true, std::memory_order_release);
             }
         });
     }
@@ -221,11 +255,12 @@ struct SampVoiceIOS::Impl {
     void scheduleDecodedPcm(const int16_t* samples, int count, float gain = 1.0f) {
         if (!samples || count <= 0 || gain <= 0.005f) return;
         ensurePlaybackEngine();
+        if (!playEngineRunning.load(std::memory_order_acquire)) return;
         AVAudioPlayerNode* node = nil;
         AVAudioFormat* fmt = nil;
         {
-            std::lock_guard<std::mutex> lock(mutex);
-            if (!playEngine || !playEngine.isRunning || !playerNode || !pcmFloat48k) return;
+            std::lock_guard<std::mutex> pl(playbackNodeMutex);
+            if (!playerNode || !pcmFloat48k) return;
             node = playerNode;
             fmt = pcmFloat48k;
         }
@@ -246,41 +281,51 @@ struct SampVoiceIOS::Impl {
     }
 
     void startMicCapture() {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            AVAudioSession* session = [AVAudioSession sharedInstance];
-            [session requestRecordPermission:^(BOOL granted) {
-                if (!granted) {
-                    emitStatus("SampVoice: Microphone permission denied in iOS Settings.");
-                    talking = false;
-                    return;
-                }
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    startMicCaptureAuthorized();
-                });
-            }];
-        });
+        AVAudioSession* session = [AVAudioSession sharedInstance];
+        AVAudioSessionRecordPermission perm = session.recordPermission;
+        if (perm == AVAudioSessionRecordPermissionGranted) {
+            dispatch_async(audioQueue, ^{
+                startMicCaptureOnAudioQueue();
+            });
+            return;
+        }
+        if (perm == AVAudioSessionRecordPermissionDenied) {
+            emitStatus("SampVoice: Microphone permission denied in iOS Settings.");
+            talking = false;
+            return;
+        }
+        [session requestRecordPermission:^(BOOL granted) {
+            if (!granted) {
+                emitStatus("SampVoice: Microphone permission denied in iOS Settings.");
+                talking = false;
+                return;
+            }
+            dispatch_async(audioQueue, ^{
+                startMicCaptureOnAudioQueue();
+            });
+        }];
     }
 
-    void startMicCaptureAuthorized() {
-        std::lock_guard<std::mutex> lock(mutex);
+    // Must be called ONLY on audioQueue (never on main thread, never holding impl_->mutex).
+    void startMicCaptureOnAudioQueue() {
         if (!running || !connected || (!talking && !serverRecording)) return;
         if (recEngine && recEngine.isRunning) return;
 
-        ensureAudioSessionForPlayback();
+        ensureAudioSessionOnAudioQueue();
         if (!pcmInt16_48k) {
             pcmInt16_48k = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatInt16
                                                             sampleRate:48000.0
                                                               channels:1
                                                            interleaved:YES];
         }
-        recEngine = [AVAudioEngine new];
-        AVAudioInputNode* input = recEngine.inputNode;
+        AVAudioEngine* eng = [AVAudioEngine new];
+        AVAudioInputNode* input = eng.inputNode;
         AVAudioFormat* hwFmt = [input outputFormatForBus:0];
         if (!hwFmt || hwFmt.sampleRate <= 0 || hwFmt.channelCount == 0) {
-            recEngine = nil;
             return;
         }
-        recConverter = [[AVAudioConverter alloc] initFromFormat:hwFmt toFormat:pcmInt16_48k];
+        AVAudioConverter* conv = [[AVAudioConverter alloc] initFromFormat:hwFmt toFormat:pcmInt16_48k];
+        AVAudioFormat* outFmt = pcmInt16_48k;
         {
             std::lock_guard<std::mutex> cl(captureMutex);
             captureAccum.clear();
@@ -291,20 +336,20 @@ struct SampVoiceIOS::Impl {
             (void)when;
             if (!self->running || !self->connected || (!self->talking && !self->serverRecording)) return;
             if (self->serverMuted) return;
-            self->onMicBuffer(buffer);
+            self->onMicBuffer(buffer, conv, outFmt);
         }];
 
         NSError* err = nil;
-        if (![recEngine startAndReturnError:&err]) {
+        if (![eng startAndReturnError:&err]) {
             [input removeTapOnBus:0];
-            recEngine = nil;
-            recConverter = nil;
+            return;
         }
+        recEngine = eng;
+        recConverter = conv;
     }
 
     void stopMicCapture() {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            std::lock_guard<std::mutex> lock(mutex);
+        dispatch_async(audioQueue, ^{
             if (recEngine) {
                 [recEngine.inputNode removeTapOnBus:0];
                 [recEngine stop];
@@ -315,21 +360,24 @@ struct SampVoiceIOS::Impl {
                 std::lock_guard<std::mutex> cl(captureMutex);
                 captureAccum.clear();
             }
-            outPackId = 0;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                outPackId = 0;
+            }
         });
     }
 
-    void onMicBuffer(AVAudioPCMBuffer* inBuf) {
-        if (!inBuf || inBuf.frameLength == 0 || !recConverter || !pcmInt16_48k) return;
+    void onMicBuffer(AVAudioPCMBuffer* inBuf, AVAudioConverter* conv, AVAudioFormat* outFmt) {
+        if (!inBuf || inBuf.frameLength == 0 || !conv || !outFmt) return;
         const double ratio = 48000.0 / inBuf.format.sampleRate;
         const AVAudioFrameCount outCap = (AVAudioFrameCount)std::ceil(inBuf.frameLength * ratio) + 64;
-        AVAudioPCMBuffer* outBuf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:pcmInt16_48k
+        AVAudioPCMBuffer* outBuf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:outFmt
                                                                  frameCapacity:outCap];
         if (!outBuf) return;
 
         __block BOOL supplied = NO;
         NSError* convErr = nil;
-        [recConverter convertToBuffer:outBuf error:&convErr withInputFromBlock:^AVAudioBuffer*(AVAudioPacketCount inNumberOfPackets, AVAudioConverterInputStatus* outStatus) {
+        [conv convertToBuffer:outBuf error:&convErr withInputFromBlock:^AVAudioBuffer*(AVAudioPacketCount inNumberOfPackets, AVAudioConverterInputStatus* outStatus) {
             (void)inNumberOfPackets;
             if (supplied) {
                 *outStatus = AVAudioConverterInputStatus_NoDataNow;
@@ -494,12 +542,13 @@ struct SampVoiceIOS::Impl {
         activeSpeakerLastMs.clear();
     }
 
-    void stopAll() {
+    void stopAll(bool waitAudioQueue = false) {
         running = false;
         connected = false;
         talking = false;
         serverRecording = false;
         serverMuted = false;
+        playEngineRunning.store(false, std::memory_order_release);
 
         int sockToClose = -1;
         {
@@ -512,14 +561,32 @@ struct SampVoiceIOS::Impl {
         if (sockToClose >= 0) close(sockToClose);
         if (voiceThread.joinable()) voiceThread.join();
 
-        stopMicCapture();
-        dispatch_async(dispatch_get_main_queue(), ^{
-            std::lock_guard<std::mutex> lock(mutex);
-            if (playerNode) { [playerNode stop]; }
+        void (^teardownAudio)(void) = ^{
+            if (recEngine) {
+                [recEngine.inputNode removeTapOnBus:0];
+                [recEngine stop];
+                recEngine = nil;
+            }
+            recConverter = nil;
+            {
+                std::lock_guard<std::mutex> cl(captureMutex);
+                captureAccum.clear();
+            }
+            AVAudioPlayerNode* nodeToStop = nil;
+            {
+                std::lock_guard<std::mutex> pl(playbackNodeMutex);
+                nodeToStop = playerNode;
+                playerNode = nil;
+            }
+            if (nodeToStop) { [nodeToStop stop]; }
             if (playEngine) { [playEngine stop]; }
-            playerNode = nil;
             playEngine = nil;
-        });
+        };
+        if (waitAudioQueue) {
+            dispatch_sync(audioQueue, teardownAudio);
+        } else {
+            dispatch_async(audioQueue, teardownAudio);
+        }
 
         std::lock_guard<std::mutex> lock(mutex);
         destroyCodecsLocked();
@@ -532,7 +599,7 @@ SampVoiceIOS& SampVoiceIOS::shared() {
 }
 
 SampVoiceIOS::SampVoiceIOS() : impl_(new Impl()) {}
-SampVoiceIOS::~SampVoiceIOS() { impl_->stopAll(); delete impl_; }
+SampVoiceIOS::~SampVoiceIOS() { impl_->stopAll(true); delete impl_; }
 
 void SampVoiceIOS::setSendControlCallback(SendControlFn fn) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
