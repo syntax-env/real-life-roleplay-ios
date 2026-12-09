@@ -22,14 +22,6 @@
       "enabled": true
     },
     {
-      "name": "DisableDefaultAnimCallback",
-      "rva": "0x00895B8",
-      "kind": "bytes",
-      "expected_bytes": ["0xA0", "0x00", "0x00", "0xB4"],
-      "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
-      "enabled": true
-    },
-    {
       "name": "DisableSinglePlayerEntryExits",
       "rva": "0x000B4D90",
       "kind": "bytes",

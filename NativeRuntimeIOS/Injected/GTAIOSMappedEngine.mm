@@ -52,7 +52,8 @@ constexpr uintptr_t kRockstarLegalDoneFnRVA     = 0x0043AB30; // sets atomic<uin
 constexpr uintptr_t kRockstarInitialDoneFnRVA   = 0x0043AB44; // sets atomic<uint8_t> at +0x6771B9 = 1
 constexpr uintptr_t kMobileMenuRVA              = 0x00790DE8; // gMobileMenu
 constexpr uintptr_t kMobileMenuUnloadFnRVA      = 0x001DD534; // MobileMenu::Unload(this)
-constexpr uintptr_t kMobileMenuStartGameFlagRVA = 0x00790E55; // gMobileMenu (0x790DE8) + 0x6D
+constexpr uintptr_t kMobileMenuRestartFlagRVA   = 0x00790E54; // gMobileMenu (0x790DE8) + 0x6C (m_bWantToRestart / New Game)
+constexpr uintptr_t kMobileMenuLoadGameFlagRVA  = 0x00790E55; // gMobileMenu (0x790DE8) + 0x6D (m_bWantToLoad / Load Savegame)
 constexpr uintptr_t kScriptCommandTableRVA      = 0x0049AB08; // 27 x {fn, adj} CRunningScript::ProcessCommands* table
 constexpr uintptr_t kScriptBucket0FnRVA         = 0x000DD1B4; // ProcessCommands0To99 anchor
 constexpr uintptr_t kPtrNodeDoubleLinkPoolPtrRVA = 0x00734FC8; // CPools::ms_pPtrNodeDoubleLinkPool
@@ -1316,9 +1317,14 @@ bool GTAIOSMappedEngine::triggerSkipMainMenuToWorld() const {
         return false;
     }
     if (state == 8) {
-        // Set gMobileMenu.m_bStartGame = 1 so Case 8 transitions straight into Case 9
-        // (CGame::Initialise("DATA\\GTA.DAT")) -> Case 10 (live 3D Los Santos world).
-        *reinterpret_cast<uint8_t*>(base + kMobileMenuStartGameFlagRVA) = 1;
+        // Clear gMobileMenu.m_bWantToLoad (+0x6D) so GTA:SA never invokes
+        // CGenericGameStorage::GenericLoad() on top of SAMP/main.scm (which
+        // corrupts CWorld::Players[0].m_pPed and crashes in
+        // CColStore::LoadCollision -> FindPlayerVehicle).
+        // Set gMobileMenu.m_bWantToRestart (+0x6C) = 1 so DoGameState takes the
+        // clean New Game path into Case 9 (CGame::Initialise) -> Case 10 (InGame).
+        *reinterpret_cast<uint8_t*>(base + kMobileMenuLoadGameFlagRVA) = 0;
+        *reinterpret_cast<uint8_t*>(base + kMobileMenuRestartFlagRVA) = 1;
         return true;
     }
     return state == 10;
@@ -1359,6 +1365,7 @@ bool GTAIOSMappedEngine::dismissMobileMenuScreens() const {
             }
         }
     }
+    menu[0x6D] = 0; // m_bWantToLoad (never load SP savegame on top of SAMP/main.scm)
     menu[0x74] = 0; // m_bActive / pause flag (0x790E5C)
     return true;
 }
