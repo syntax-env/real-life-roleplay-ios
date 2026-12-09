@@ -2394,9 +2394,15 @@ bool GTAIOSMappedEngine::destroyScriptCheckpoint(int32_t handle) const {
 }
 
 int32_t GTAIOSMappedEngine::createScriptMapIcon(float x, float y, float z, int iconId) const {
-    if (!isWorldRunning()) return 0;
+    if (!isWorldRunning() || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return 0;
     int32_t handle = 0;
-    runScriptCommand(0x0570, "fffiv", (double)x, (double)y, (double)z, iconId, &handle);
+    if (iconId >= 1 && iconId <= 63) {
+        // ADD_SHORT_RANGE_SPRITE_BLIP_FOR_COORD (valid radar sprite IDs 1..63 only)
+        runScriptCommand(0x0570, "fffiv", (double)x, (double)y, (double)z, iconId, &handle);
+    } else {
+        // ADD_BLIP_FOR_COORD (standard square marker for iconId == 0 / out-of-range)
+        runScriptCommand(0x0167, "fffv", (double)x, (double)y, (double)z, &handle);
+    }
     return handle;
 }
 
