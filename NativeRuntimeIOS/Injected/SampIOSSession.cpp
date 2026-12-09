@@ -723,7 +723,7 @@ struct SampIOSSession::Impl {
     static void onRequestSpawn(RPCParameters* p) { if (auto* impl = active()) impl->handleRequestSpawn(p); }
     static void onWorldPlayerAdd(RPCParameters* p) { if (auto* impl = active()) impl->handleWorldPlayerAdd(p); }
     static void onWorldPlayerRemove(RPCParameters* p) { if (auto* impl = active()) impl->handleWorldPlayerRemove(p); }
-    static void onWorldPlayerDeath(RPCParameters* p) { if (auto* impl = active()) impl->handleWorldPlayerRemove(p); }
+    static void onWorldPlayerDeath(RPCParameters* p) { if (auto* impl = active()) impl->handleWorldPlayerDeath(p); }
     static void onWorldVehicleAdd(RPCParameters* p) { if (auto* impl = active()) impl->handleWorldVehicleAdd(p); }
     static void onWorldVehicleRemove(RPCParameters* p) { if (auto* impl = active()) impl->handleWorldVehicleRemove(p); }
     static void onCreateObject(RPCParameters* p) { if (auto* impl = active()) impl->handleCreateObject(p); }
@@ -2714,6 +2714,31 @@ struct SampIOSSession::Impl {
             textDrawSelectMode = enable;
         }
         emitTextDraws();
+    }
+
+    void handleWorldPlayerDeath(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t playerId = kInvalidPlayerId;
+        if (!bs.Read(playerId)) return;
+        auto it = remotePeds.find(playerId);
+        if (it == remotePeds.end()) return;
+
+        // RPC 166 is a death notification, not a stream removal. Keep the player
+        // in the pool so a later WorldPlayerAdd/respawn can reuse the same state.
+        it->second.health = 0.0f;
+        it->second.armour = 0.0f;
+        it->second.animMode = 0;
+        it->second.lastSyncMs = 0;
+#if defined(__APPLE__)
+        void* ped = it->second.ped;
+        if (ped) {
+            runOnMainSync([ped] {
+                GTAIOSMappedEngine::shared().clearPedAnimations(ped);
+            });
+        }
+#endif
     }
 
     void removeRemotePlayer(uint16_t playerId) {
