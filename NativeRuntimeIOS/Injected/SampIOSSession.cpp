@@ -233,6 +233,34 @@ struct PassengerSyncRaw {
     float z = 0.0f;
 };
 
+struct AimSyncRaw {
+    uint8_t cameraMode = 0;
+    float aimX = 0.0f;
+    float aimY = 0.0f;
+    float aimZ = 0.0f;
+    float aimPosX = 0.0f;
+    float aimPosY = 0.0f;
+    float aimPosZ = 0.0f;
+    float aimZAngle = 0.0f;
+    uint8_t cameraExtZoomAndWeaponState = 0;
+    uint8_t aspectRatio = 0;
+};
+
+struct BulletSyncRaw {
+    uint8_t hitType = 0;
+    uint16_t hitId = 0;
+    float originX = 0.0f;
+    float originY = 0.0f;
+    float originZ = 0.0f;
+    float hitX = 0.0f;
+    float hitY = 0.0f;
+    float hitZ = 0.0f;
+    float offsetX = 0.0f;
+    float offsetY = 0.0f;
+    float offsetZ = 0.0f;
+    uint8_t weaponId = 0;
+};
+
 struct TextDrawTransmitRaw {
     uint8_t flags = 0;
     float letterWidth = 0.4f;
@@ -270,6 +298,8 @@ static_assert(sizeof(SpawnInfoNet) == 46, "SA-MP spawn info layout changed");
 static_assert(sizeof(OnFootSyncRaw) == 68, "SA-MP on-foot layout changed");
 static_assert(sizeof(InCarSyncRaw) == 63, "SA-MP in-car layout changed");
 static_assert(sizeof(PassengerSyncRaw) == 24, "SA-MP passenger layout changed");
+static_assert(sizeof(AimSyncRaw) == 31, "SA-MP aim layout changed");
+static_assert(sizeof(BulletSyncRaw) == 40, "SA-MP bullet layout changed");
 static_assert(sizeof(SpectatorSyncRaw) == 18, "SA-MP spectator layout changed");
 static_assert(sizeof(TextDrawTransmitRaw) == 63, "SA-MP textdraw transmit layout changed");
 
@@ -322,6 +352,20 @@ struct SampIOSSession::Impl {
         float armour = 0.0f;
         uint8_t weapon = 0;
         uint8_t equippedWeapon = 0;
+        uint8_t aimCameraMode = 0;
+        float aimX = 0.0f, aimY = 0.0f, aimZ = 0.0f;
+        float aimPosX = 0.0f, aimPosY = 0.0f, aimPosZ = 0.0f;
+        float aimZAngle = 0.0f;
+        uint8_t aimZoom = 0;
+        uint8_t aimWeaponState = 0;
+        uint8_t aimAspectRatio = 0;
+        uint16_t lastBulletHitId = 0;
+        uint8_t lastBulletHitType = 0;
+        uint8_t lastBulletWeapon = 0;
+        float lastBulletOriginX = 0.0f, lastBulletOriginY = 0.0f, lastBulletOriginZ = 0.0f;
+        float lastBulletPosX = 0.0f, lastBulletPosY = 0.0f, lastBulletPosZ = 0.0f;
+        float lastBulletOffsetX = 0.0f, lastBulletOffsetY = 0.0f, lastBulletOffsetZ = 0.0f;
+        int64_t lastBulletMs = 0;
         uint8_t animMode = 0; // 0=idle, 1=walk, 2=run, 3=sprint, 4=crouch, 5=jump, 6=melee, 7=custom
         int64_t lastSyncMs = 0;
         int64_t lastAnimChangeMs = 0;
@@ -3616,6 +3660,81 @@ struct SampIOSSession::Impl {
 #endif
     }
 
+    void handleAimSync(Packet* packet) {
+        if (!packet || !packet->data) return;
+        const unsigned char* data = packet->data;
+        size_t offset = 0;
+        if (data[0] == ID_TIMESTAMP) {
+            if (packet->length < 5) return;
+            offset = 5;
+        }
+        if (packet->length < offset + 1 + 2 + sizeof(AimSyncRaw)) return;
+        if (data[offset] != kPktAimSync) return;
+
+        uint16_t playerId = 0;
+        std::memcpy(&playerId, data + offset + 1, sizeof(playerId));
+        AimSyncRaw aim{};
+        std::memcpy(&aim, data + offset + 3, sizeof(aim));
+        if (playerId == kInvalidPlayerId ||
+            !std::isfinite(aim.aimX) || !std::isfinite(aim.aimY) || !std::isfinite(aim.aimZ) ||
+            !std::isfinite(aim.aimPosX) || !std::isfinite(aim.aimPosY) || !std::isfinite(aim.aimPosZ) ||
+            !std::isfinite(aim.aimZAngle)) return;
+
+        auto it = remotePeds.find(playerId);
+        if (it == remotePeds.end()) return;
+        it->second.aimCameraMode = aim.cameraMode;
+        it->second.aimX = aim.aimX;
+        it->second.aimY = aim.aimY;
+        it->second.aimZ = aim.aimZ;
+        it->second.aimPosX = aim.aimPosX;
+        it->second.aimPosY = aim.aimPosY;
+        it->second.aimPosZ = aim.aimPosZ;
+        it->second.aimZAngle = aim.aimZAngle;
+        it->second.aimZoom = aim.cameraExtZoomAndWeaponState & 0x3F;
+        it->second.aimWeaponState = (aim.cameraExtZoomAndWeaponState >> 6) & 0x03;
+        it->second.aimAspectRatio = aim.aspectRatio;
+    }
+
+    void handleBulletSync(Packet* packet) {
+        if (!packet || !packet->data) return;
+        const unsigned char* data = packet->data;
+        size_t offset = 0;
+        if (data[0] == ID_TIMESTAMP) {
+            if (packet->length < 5) return;
+            offset = 5;
+        }
+        if (packet->length < offset + 1 + 2 + sizeof(BulletSyncRaw)) return;
+        if (data[offset] != kPktBulletSync) return;
+
+        uint16_t playerId = 0;
+        std::memcpy(&playerId, data + offset + 1, sizeof(playerId));
+        BulletSyncRaw bullet{};
+        std::memcpy(&bullet, data + offset + 3, sizeof(bullet));
+        if (playerId == kInvalidPlayerId ||
+            !std::isfinite(bullet.originX) || !std::isfinite(bullet.originY) ||
+            !std::isfinite(bullet.originZ) || !std::isfinite(bullet.hitX) ||
+            !std::isfinite(bullet.hitY) || !std::isfinite(bullet.hitZ) ||
+            !std::isfinite(bullet.offsetX) || !std::isfinite(bullet.offsetY) ||
+            !std::isfinite(bullet.offsetZ)) return;
+
+        auto it = remotePeds.find(playerId);
+        if (it == remotePeds.end()) return;
+        it->second.lastBulletHitId = bullet.hitId;
+        it->second.lastBulletHitType = bullet.hitType;
+        it->second.lastBulletWeapon = bullet.weaponId;
+        it->second.lastBulletOriginX = bullet.originX;
+        it->second.lastBulletOriginY = bullet.originY;
+        it->second.lastBulletOriginZ = bullet.originZ;
+        it->second.lastBulletPosX = bullet.hitX;
+        it->second.lastBulletPosY = bullet.hitY;
+        it->second.lastBulletPosZ = bullet.hitZ;
+        it->second.lastBulletOffsetX = bullet.offsetX;
+        it->second.lastBulletOffsetY = bullet.offsetY;
+        it->second.lastBulletOffsetZ = bullet.offsetZ;
+        it->second.lastBulletMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
     void handlePlayerSync(Packet* packet) {
         if (!packet || !packet->data || packet->length < 4) return;
         RakNet::BitStream bs(packet->data, packet->length, false);
@@ -4316,6 +4435,10 @@ struct SampIOSSession::Impl {
                             sent ? (std::string("ClientJoin ") + clientVer + " sent; waiting for InitGame.") : "Failed to send RPC_ClientJoin.", &client);
                 } else if (id == ID_PLAYER_SYNC) {
                     handlePlayerSync(packet);
+                } else if (id == kPktAimSync) {
+                    handleAimSync(packet);
+                } else if (id == kPktBulletSync) {
+                    handleBulletSync(packet);
                 } else if (id == kPktVehicleSync) {
                     handleVehicleSync(packet);
                 } else if (id == kPktUnoccupiedSync) {
