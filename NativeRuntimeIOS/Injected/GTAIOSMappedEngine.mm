@@ -10,6 +10,7 @@
 #include "GTAIOSMappedEngine.h"
 #include "GTAIOSStaticHooks.h"
 #include "PedClothesIOS.h"
+#include "WeaponSkinIOS.h"
 #include "RealLifeEffectsIOS.h"
 
 namespace zonaapple {
@@ -679,6 +680,34 @@ bool GTAIOSMappedEngine::setPhysicalMoveSpeed(void* entity, float vx, float vy, 
     return true;
 }
 
+bool GTAIOSMappedEngine::setEntityTransformEulerScaled(void* entity, const GTAVec3& position,
+                                                       float rxDeg, float ryDeg, float rzDeg,
+                                                       float scaleX, float scaleY, float scaleZ,
+                                                       bool updateWorld) const {
+    if (!setEntityTransformEuler(entity, position, rxDeg, ryDeg, rzDeg, false)) return false;
+    auto clampScale = [](float s) {
+        if (!std::isfinite(s) || s <= 0.05f) return 1.0f;
+        return std::max(0.05f, std::min(5.0f, s));
+    };
+    const float sx = clampScale(scaleX);
+    const float sy = clampScale(scaleY);
+    const float sz = clampScale(scaleZ);
+    void* matrix = readPointer(entity, kMatrixPtrOffset);
+    if (matrix && (std::fabs(sx - 1.0f) > 1e-3f || std::fabs(sy - 1.0f) > 1e-3f || std::fabs(sz - 1.0f) > 1e-3f)) {
+        writeFloat(matrix, 0x00, readFloat(matrix, 0x00) * sx);
+        writeFloat(matrix, 0x04, readFloat(matrix, 0x04) * sx);
+        writeFloat(matrix, 0x08, readFloat(matrix, 0x08) * sx);
+        writeFloat(matrix, 0x10, readFloat(matrix, 0x10) * sy);
+        writeFloat(matrix, 0x14, readFloat(matrix, 0x14) * sy);
+        writeFloat(matrix, 0x18, readFloat(matrix, 0x18) * sy);
+        writeFloat(matrix, 0x20, readFloat(matrix, 0x20) * sz);
+        writeFloat(matrix, 0x24, readFloat(matrix, 0x24) * sz);
+        writeFloat(matrix, 0x28, readFloat(matrix, 0x28) * sz);
+    }
+    if (updateWorld) syncEntityRenderAndSectors(entity);
+    return true;
+}
+
 bool GTAIOSMappedEngine::setPhysicalTurnSpeed(void* entity, float tx, float ty, float tz) const {
     if (!entity || !std::isfinite(tx) || !std::isfinite(ty) || !std::isfinite(tz)) return false;
     // CPhysical::m_vecTurnSpeed immediately follows m_vecMoveSpeed (+0x68..+0x70) at +0x74, +0x78, +0x7C.
@@ -686,6 +715,22 @@ bool GTAIOSMappedEngine::setPhysicalTurnSpeed(void* entity, float tx, float ty, 
     writeFloat(entity, 0x78, ty);
     writeFloat(entity, 0x7C, tz);
     return true;
+}
+
+bool GTAIOSMappedEngine::getPhysicalMoveSpeed(void* entity, GTAVec3& out) const {
+    if (!entity) return false;
+    out.x = readFloat(entity, 0x68);
+    out.y = readFloat(entity, 0x6C);
+    out.z = readFloat(entity, 0x70);
+    return std::isfinite(out.x) && std::isfinite(out.y) && std::isfinite(out.z);
+}
+
+bool GTAIOSMappedEngine::getPhysicalTurnSpeed(void* entity, GTAVec3& out) const {
+    if (!entity) return false;
+    out.x = readFloat(entity, 0x74);
+    out.y = readFloat(entity, 0x78);
+    out.z = readFloat(entity, 0x7C);
+    return std::isfinite(out.x) && std::isfinite(out.y) && std::isfinite(out.z);
 }
 
 bool GTAIOSMappedEngine::setEntityPosition(void* entity, const GTAVec3& position, bool updateWorld) const {
@@ -876,10 +921,35 @@ float GTAIOSMappedEngine::getVehicleSpeedMetersPerSec(int32_t vehHandle) const {
 }
 
 bool GTAIOSMappedEngine::setVehicleParams(int32_t vehHandle, int engine, int lights, int doorsLocked) const {
+    return setVehicleParamsEx(vehHandle, engine, lights, -1, doorsLocked, -1);
+}
+
+bool GTAIOSMappedEngine::setVehicleParamsEx(int32_t vehHandle, int engine, int lights, int alarm, int doorsLocked, int siren) const {
     if (!isWorldRunning() || !vehHandle) return false;
     if (engine >= 0) runScriptCommand(0x0918, "ii", vehHandle, engine ? 1 : 0);
     if (lights >= 0) runScriptCommand(0x067F, "ii", vehHandle, lights ? 2 : 1);
     if (doorsLocked >= 0) runScriptCommand(0x020A, "ii", vehHandle, doorsLocked ? 2 : 1);
+    if (siren >= 0) {
+        runScriptCommand(0x0397, "ii", vehHandle, siren ? 1 : 0); // SWITCH_CAR_SIREN
+    } else if (alarm >= 0) {
+        runScriptCommand(0x0397, "ii", vehHandle, alarm ? 1 : 0);
+    }
+    return true;
+}
+
+bool GTAIOSMappedEngine::setVehicleDamageStatus(int32_t vehHandle, uint32_t panels, uint32_t doors, uint8_t lights, uint8_t tires) const {
+    if (!isWorldRunning() || !vehHandle) return false;
+    if (panels == 0 && doors == 0 && lights == 0 && tires == 0) {
+        runScriptCommand(0x0A30, "i", vehHandle); // FIX_CAR
+        return true;
+    }
+    // SA-MP tire bits: bit0=RR(3), bit1=FR(1), bit2=RL(2), bit3=FL(0)
+    static constexpr int kWheelMap[4] = { 3, 1, 2, 0 };
+    for (int bit = 0; bit < 4; ++bit) {
+        if ((tires & (1u << bit)) != 0) {
+            runScriptCommand(0x04FE, "ii", vehHandle, kWheelMap[bit]); // BURST_CAR_TYRE
+        }
+    }
     return true;
 }
 
@@ -908,6 +978,32 @@ int GTAIOSMappedEngine::getLocalPlayerWeapon() const {
     int32_t weap = 0;
     runScriptCommand(0x0470, "iv", actor, &weap);
     return (weap >= 0 && weap <= 46) ? static_cast<int>(weap) : 0;
+}
+
+int GTAIOSMappedEngine::getLocalPlayerWeaponAmmo(int weaponId) const {
+    if (!isWorldRunning() || weaponId <= 0 || weaponId > 46) return 0;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return 0;
+    int32_t ammo = 0;
+    runScriptCommand(0x041A, "iiv", actor, weaponId, &ammo); // GET_AMMO_IN_CHAR_WEAPON
+    return ammo > 0 ? static_cast<int>(ammo) : 0;
+}
+
+bool GTAIOSMappedEngine::playBulletImpactEffect(float ox, float oy, float oz,
+                                                float hx, float hy, float hz,
+                                                int weaponId, uint8_t hitType) const {
+    (void)weaponId;
+    if (!isWorldRunning()) return false;
+    RealLifeEffectsIOS::shared().addBulletTracer(ox, oy, oz, hx, hy, hz, hitType);
+    // Subtle one-off impact sound if close to local player
+    GTAVec3 localPos{};
+    if (findPlayerCoors(-1, localPos)) {
+        const float dx = hx - localPos.x, dy = hy - localPos.y, dz = hz - localPos.z;
+        if (dx * dx + dy * dy + dz * dz < 65.0f * 65.0f) {
+            playSound(hitType == 1 ? 1130 : 1131, hx, hy, hz);
+        }
+    }
+    return true;
 }
 
 bool GTAIOSMappedEngine::isLocalPlayerDead() const {
@@ -1188,7 +1284,9 @@ static PedRenderFn gOrigPedRender = nullptr;
 
 static void RLHookPedRender(void* ped) {
     PedClothesIOS::shared().onPedRenderPre(ped);
+    WeaponSkinIOS::shared().onPedRenderPre(ped);
     if (gOrigPedRender) gOrigPedRender(ped);
+    WeaponSkinIOS::shared().onPedRenderPost(ped);
     PedClothesIOS::shared().onPedRenderPost(ped);
 }
 

@@ -196,6 +196,7 @@ for spec in \
   "$INJ/RealLifeEffectsIOS.mm:RealLifeEffectsIOS" \
   "$INJ/OutfitSystemIOS.mm:OutfitSystemIOS" \
   "$INJ/PedClothesIOS.mm:PedClothesIOS" \
+  "$INJ/WeaponSkinIOS.mm:WeaponSkinIOS" \
   "$INJ/ZonaApplePathRedirect.mm:ZonaApplePathRedirect" \
   "$INJ/ZonaAppleDataSync.mm:ZonaAppleDataSync" \
   "$INJ/SampIOSLauncherUI.mm:SampIOSLauncherUI" \

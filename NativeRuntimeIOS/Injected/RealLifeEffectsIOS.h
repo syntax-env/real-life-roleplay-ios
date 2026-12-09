@@ -19,6 +19,7 @@ public:
     // Packet 253 (ZoneDomeProtocol) & Packet 252 (KillFxProtocol)
     void onZoneDomePacket(const uint8_t* data, size_t length);
     void onKillFxPacket(const uint8_t* data, size_t length);
+    void addBulletTracer(float ox, float oy, float oz, float hx, float hy, float hz, uint8_t hitType);
     void clearAll();
 
     // True 3D depth-tested RenderWare ZoneDome pass (called from GTA RenderScene hook)

@@ -55,11 +55,17 @@ public:
     bool setEntityTransformEuler(void* entity, const GTAVec3& position,
                                  float rxDeg, float ryDeg, float rzDeg,
                                  bool updateWorld = true) const;
+    bool setEntityTransformEulerScaled(void* entity, const GTAVec3& position,
+                                       float rxDeg, float ryDeg, float rzDeg,
+                                       float scaleX, float scaleY, float scaleZ,
+                                       bool updateWorld = true) const;
     bool setEntityTransformQuat(void* entity, const GTAVec3& position,
                                 float qw, float qx, float qy, float qz,
                                 bool updateWorld = true) const;
     bool setPhysicalMoveSpeed(void* entity, float vx, float vy, float vz) const;
     bool setPhysicalTurnSpeed(void* entity, float tx, float ty, float tz) const;
+    bool getPhysicalMoveSpeed(void* entity, GTAVec3& out) const;
+    bool getPhysicalTurnSpeed(void* entity, GTAVec3& out) const;
 
     // Runtime multiplayer bridge: remote peds, vehicles (all 11 classes), and world objects.
     void* createRemoteCivilianPed(int model, int pedType, const GTAVec3& position,
@@ -77,11 +83,15 @@ public:
     float getVehicleHealthByHandle(int32_t vehHandle) const;
     float getVehicleSpeedMetersPerSec(int32_t vehHandle) const;
     bool setVehicleParams(int32_t vehHandle, int engine, int lights, int doorsLocked) const;
+    bool setVehicleParamsEx(int32_t vehHandle, int engine, int lights, int alarm, int doorsLocked, int siren = -1) const;
+    bool setVehicleDamageStatus(int32_t vehHandle, uint32_t panels, uint32_t doors, uint8_t lights, uint8_t tires) const;
 
     // Live local player & vehicle state queries (via CRunningScript opcodes).
     int getLocalPlayerHealth() const;
     int getLocalPlayerArmour() const;
     int getLocalPlayerWeapon() const;
+    int getLocalPlayerWeaponAmmo(int weaponId) const;
+    bool playBulletImpactEffect(float ox, float oy, float oz, float hx, float hy, float hz, int weaponId, uint8_t hitType) const;
     bool isLocalPlayerDead() const;
     bool isLocalPlayerInAnyVehicle() const;
     int32_t getLocalPlayerVehicleHandle() const;

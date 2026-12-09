@@ -391,6 +391,64 @@ void renderBaseRing3D(const GTAIOSMappedEngine& eng, const ZoneState& zn, float 
     if (vCount > 0) flushIm3DTriBatch(eng, sVerts, vCount);
 }
 
+struct BulletTracer3D {
+    bool active = false;
+    float ox = 0.0f, oy = 0.0f, oz = 0.0f;
+    float hx = 0.0f, hy = 0.0f, hz = 0.0f;
+    uint8_t hitType = 0;
+    double startSec = 0.0;
+};
+
+constexpr size_t kMaxBulletTracers = 32;
+std::array<BulletTracer3D, kMaxBulletTracers> gBulletTracers{};
+size_t gBulletTracerNext = 0;
+
+void renderBulletTracer3D(const GTAIOSMappedEngine& eng, const BulletTracer3D& tr, float fade) {
+    const float dx = tr.hx - tr.ox;
+    const float dy = tr.hy - tr.oy;
+    const float dz = tr.hz - tr.oz;
+    const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (len < 0.05f || len > 350.0f) return;
+
+    // Build two perpendicular ribbon quads so the tracer is visible from any camera angle
+    float px = -dy, py = dx, pz = 0.0f;
+    float plen = std::sqrt(px * px + py * py);
+    if (plen < 1e-4f) { px = 1.0f; py = 0.0f; pz = 0.0f; plen = 1.0f; }
+    const float halfW = 0.018f;
+    px = (px / plen) * halfW;
+    py = (py / plen) * halfW;
+
+    const uint8_t alphaHead = clampByte(220.0f * fade);
+    const uint8_t alphaTail = clampByte(45.0f * fade);
+    const uint32_t colHead = (tr.hitType == 1)
+        ? packRwColor(255, 95, 70, alphaHead)
+        : packRwColor(255, 230, 140, alphaHead);
+    const uint32_t colTail = packRwColor(255, 190, 90, alphaTail);
+
+    RwIm3DVertexIOS verts[12]{};
+    auto setV = [&](int i, float x, float y, float z, uint32_t c) {
+        verts[i].x = x; verts[i].y = y; verts[i].z = z;
+        verts[i].nx = 0.0f; verts[i].ny = 0.0f; verts[i].nz = 1.0f;
+        verts[i].color = c; verts[i].u = 0.0f; verts[i].v = 0.0f;
+    };
+    // Horizontal ribbon
+    setV(0, tr.ox - px, tr.oy - py, tr.oz, colTail);
+    setV(1, tr.ox + px, tr.oy + py, tr.oz, colTail);
+    setV(2, tr.hx + px, tr.hy + py, tr.hz, colHead);
+    setV(3, tr.ox - px, tr.oy - py, tr.oz, colTail);
+    setV(4, tr.hx + px, tr.hy + py, tr.hz, colHead);
+    setV(5, tr.hx - px, tr.hy - py, tr.hz, colHead);
+    // Vertical ribbon
+    setV(6,  tr.ox, tr.oy, tr.oz - halfW, colTail);
+    setV(7,  tr.ox, tr.oy, tr.oz + halfW, colTail);
+    setV(8,  tr.hx, tr.hy, tr.hz + halfW, colHead);
+    setV(9,  tr.ox, tr.oy, tr.oz - halfW, colTail);
+    setV(10, tr.hx, tr.hy, tr.hz + halfW, colHead);
+    setV(11, tr.hx, tr.hy, tr.hz - halfW, colHead);
+
+    flushIm3DTriBatch(eng, verts, 12);
+}
+
 // UIKit / CoreAnimation overlay views (main thread only)
 CAShapeLayer* gDomeFillLowerLayer = nil;
 CAShapeLayer* gDomeFillMidLayer = nil;
@@ -728,12 +786,25 @@ void RealLifeEffectsIOS::onKillFxPacket(const uint8_t* data, size_t length) {
     }
 }
 
+void RealLifeEffectsIOS::addBulletTracer(float ox, float oy, float oz, float hx, float hy, float hz, uint8_t hitType) {
+    if (!std::isfinite(ox) || !std::isfinite(oy) || !std::isfinite(oz) ||
+        !std::isfinite(hx) || !std::isfinite(hy) || !std::isfinite(hz)) return;
+    std::lock_guard<std::mutex> lock(gFxMutex);
+    auto& tr = gBulletTracers[gBulletTracerNext++ % kMaxBulletTracers];
+    tr.active = true;
+    tr.ox = ox; tr.oy = oy; tr.oz = oz;
+    tr.hx = hx; tr.hy = hy; tr.hz = hz;
+    tr.hitType = hitType;
+    tr.startSec = nowSeconds();
+}
+
 void RealLifeEffectsIOS::clearAll() {
     {
         std::lock_guard<std::mutex> lock(gFxMutex);
         for (auto& zn : gZones) zn.active = false;
         gBanner.active = false;
         for (auto& b : gBursts) b.active = false;
+        for (auto& tr : gBulletTracers) tr.active = false;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
         [gKillAudioPlayer stop];
@@ -750,9 +821,12 @@ void RealLifeEffectsIOS::clearAll() {
 
 void RealLifeEffectsIOS::renderZoneDomes3D() {
     std::array<ZoneState, kMaxZones> snapshot{};
+    std::array<BulletTracer3D, kMaxBulletTracers> tracerSnapshot{};
     bool anyActive = false;
+    bool anyTracers = false;
     GTAVec3 camPos{0.0f, 0.0f, 0.0f};
     bool hasCam = false;
+    const double now = nowSeconds();
     {
         std::lock_guard<std::mutex> lock(gFxMutex);
         for (size_t i = 0; i < gZones.size(); ++i) {
@@ -761,15 +835,24 @@ void RealLifeEffectsIOS::renderZoneDomes3D() {
                 anyActive = true;
             }
         }
+        for (size_t i = 0; i < gBulletTracers.size(); ++i) {
+            if (gBulletTracers[i].active) {
+                if (now - gBulletTracers[i].startSec > 0.22) {
+                    gBulletTracers[i].active = false;
+                } else {
+                    tracerSnapshot[i] = gBulletTracers[i];
+                    anyTracers = true;
+                }
+            }
+        }
         camPos = gLastCamPos;
         hasCam = gHasLastCamPos;
     }
-    if (!anyActive) return;
+    if (!anyActive && !anyTracers) return;
 
     auto& eng = GTAIOSMappedEngine::shared();
     if (!eng.isWorldRunning()) return;
 
-    const double now = nowSeconds();
     bool stateInitialized = false;
 
     for (const ZoneState& zn : snapshot) {
@@ -841,6 +924,27 @@ void RealLifeEffectsIOS::renderZoneDomes3D() {
 
         if ((zn.flags & kZoneFlagBaseRing) && !isSphere) {
             renderBaseRing3D(eng, zn, curRadius);
+        }
+    }
+
+    if (anyTracers) {
+        if (!stateInitialized) {
+            eng.rwDefinedState();
+            eng.rwRenderStateSet(kRwStateTextureRaster,     nullptr);
+            eng.rwRenderStateSet(kRwStateZTestEnable,       reinterpret_cast<void*>(static_cast<uintptr_t>(1)));
+            eng.rwRenderStateSet(kRwStateZWriteEnable,      reinterpret_cast<void*>(static_cast<uintptr_t>(0)));
+            eng.rwRenderStateSet(kRwStateVertexAlphaEnable, reinterpret_cast<void*>(static_cast<uintptr_t>(1)));
+            eng.rwRenderStateSet(kRwStateShadeMode,         reinterpret_cast<void*>(kRwShadeModeGouraud));
+            eng.rwRenderStateSet(kRwStateFogEnable,         reinterpret_cast<void*>(static_cast<uintptr_t>(0)));
+            eng.rwRenderStateSet(kRwStateSrcBlend,          reinterpret_cast<void*>(kRwBlendSrcAlpha));
+            stateInitialized = true;
+        }
+        eng.rwRenderStateSet(kRwStateDestBlend, reinterpret_cast<void*>(kRwBlendOne));
+        eng.rwRenderStateSet(kRwStateCullMode,  reinterpret_cast<void*>(kRwCullNone));
+        for (const auto& tr : tracerSnapshot) {
+            if (!tr.active) continue;
+            const float fade = std::max(0.0f, 1.0f - static_cast<float>((now - tr.startSec) / 0.22));
+            renderBulletTracer3D(eng, tr, fade);
         }
     }
 
