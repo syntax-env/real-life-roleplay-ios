@@ -1504,7 +1504,11 @@ struct SampIOSSession::Impl {
 #if defined(__APPLE__)
             if (old->second.ped) {
                 void* ped = old->second.ped;
-                runOnMainSync([ped] { GTAIOSMappedEngine::shared().destroyRemoteCivilianPed(ped); });
+                runOnMainSync([ped] {
+                    auto& engine = GTAIOSMappedEngine::shared();
+                    engine.clearPedAnimations(ped);
+                    engine.destroyRemoteCivilianPed(ped);
+                });
             }
 #endif
             remotePeds.erase(old);
@@ -2372,7 +2376,11 @@ struct SampIOSSession::Impl {
         if (it->second.ped) {
             void* ped = it->second.ped;
             PedClothesIOS::shared().unbindPed(ped);
-            runOnMainSync([ped] { GTAIOSMappedEngine::shared().destroyRemoteCivilianPed(ped); });
+            runOnMainSync([ped] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                engine.clearPedAnimations(ped);
+                engine.destroyRemoteCivilianPed(ped);
+            });
         }
 #endif
         serverActors.erase(it);
@@ -2847,7 +2855,11 @@ struct SampIOSSession::Impl {
         if (it->second.ped) {
             void* ped = it->second.ped;
             PedClothesIOS::shared().unbindPed(ped);
-            runOnMainSync([ped] { GTAIOSMappedEngine::shared().destroyRemoteCivilianPed(ped); });
+            runOnMainSync([ped] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                engine.clearPedAnimations(ped);
+                engine.destroyRemoteCivilianPed(ped);
+            });
         }
         PedClothesIOS::shared().clearPlayer(playerId);
 #endif
@@ -2881,7 +2893,10 @@ struct SampIOSSession::Impl {
             !globalMarkers.empty() || cp || rcp) {
             runOnMainSync([&] {
                 auto& engine = GTAIOSMappedEngine::shared();
-                for (void* ped : peds) engine.destroyRemoteCivilianPed(ped);
+                for (void* ped : peds) {
+                    engine.clearPedAnimations(ped);
+                    engine.destroyRemoteCivilianPed(ped);
+                }
                 for (void* veh : vehs) engine.destroyVehicle(veh);
                 engine.destroyAllPoolVehicles();
                 for (void* obj : objs) engine.destroyWorldObject(obj);
