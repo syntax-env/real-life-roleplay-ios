@@ -139,6 +139,7 @@ constexpr uintptr_t kRwShadeModeGouraud      = 2;
 constexpr uintptr_t kRwBlendOne              = 2;
 constexpr uintptr_t kRwBlendSrcAlpha         = 5;
 constexpr uintptr_t kRwBlendInvSrcAlpha      = 6;
+constexpr uintptr_t kRwCullNone              = 1;
 constexpr uintptr_t kRwCullBack              = 2;
 constexpr uintptr_t kRwCullFront             = 3;
 constexpr uint32_t  kRwIm3DVertexRGBA        = 0x04;
