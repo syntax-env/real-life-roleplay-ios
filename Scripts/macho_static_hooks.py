@@ -186,15 +186,48 @@ def apply_static_hooks(macho_path: str, config_path: str, output_path: str | Non
     if data_table_rva < data_info["rw_cave_rva"] or data_table_rva >= data_end_rva:
         raise ValueError(f"data_table_rva 0x{data_table_rva:x} outside safe __DATA tail 0x{data_info['rw_cave_rva']:x}..0x{data_end_rva:x}")
 
-    # Idempotency check
-    if data[cave_start:cave_start + 4] == RLHK_MAGIC:
-        print(f"already-patched: RLHK table already present at 0x{cave_start:x}")
-        if output_path and os.path.abspath(output_path) != os.path.abspath(macho_path):
-            open(output_path, "wb").write(data)
-        return
-
     hooks = [h for h in cfg.get("hooks", []) if h.get("enabled", True)]
     static_patches = [p for p in cfg.get("static_patches", []) if p.get("enabled", True)]
+
+    # Static patches must still be checked/applied when the binary already has
+    # an RLHK table.  The old early return made builds silently skip newly
+    # added safety patches (including DisableDefaultAnimCallback), leaving the
+    # original crash path active in an already-patched gtasa.
+    already_patched = data[cave_start:cave_start + 4] == RLHK_MAGIC
+    if already_patched:
+        print(f"RLHK table already present at 0x{cave_start:x}; verifying static patches")
+
+    # Apply static NOP / RET / byte patches idempotently.  A patch is valid if
+    # the original bytes are present or if the requested replacement is already
+    # present from an earlier invocation.
+    for patch in static_patches:
+        name = patch["name"]
+        rva = parse_hex(patch["rva"])
+        kind = patch["kind"].lower()
+        expected = bytes(parse_hex(b) for b in patch.get("expected_bytes", []))
+        if kind == "nop":
+            count = int(patch.get("count", 1))
+            replacement = b"".join(struct.pack("<I", ARM64_NOP) for _ in range(count))
+        elif kind == "ret":
+            replacement = struct.pack("<I", ARM64_RET)
+        elif kind == "bytes":
+            replacement = bytes(parse_hex(b) for b in patch["replacement_bytes"])
+        else:
+            raise ValueError(f"unsupported static patch kind '{kind}'")
+        current = bytes(data[rva:rva + len(replacement)])
+        if current == replacement:
+            print(f"static-already-patched: {name} @ 0x{rva:x}")
+            continue
+        if expected and current != expected:
+            raise ValueError(f"static patch '{name}' signature mismatch at 0x{rva:x}: expected original or replacement")
+        data[rva:rva + len(replacement)] = replacement
+        print(f"static-patch: {name} @ 0x{rva:x} ({len(replacement)}B)")
+
+    if already_patched:
+        out = output_path or macho_path
+        open(out, "wb").write(data)
+        print(f"verified-existing: {out} (static_patches={len(static_patches)})")
+        return
 
     header_sz = struct.calcsize(RLHK_HEADER_FMT)
     entry_sz = struct.calcsize(RLHK_ENTRY_FMT)
