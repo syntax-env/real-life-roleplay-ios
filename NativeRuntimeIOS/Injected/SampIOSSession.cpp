@@ -4938,6 +4938,13 @@ struct SampIOSSession::Impl {
 
     void pumpGameplay(RakClient& client, std::chrono::steady_clock::time_point now) {
         pumpOutgoing(client);
+#if defined(__APPLE__)
+        // Do not run GTA script opcodes or world/entity mutations while the native Map / Pause
+        // menu is open — GTA's main loop is paused and script/pool calls can corrupt menu state.
+        if (GTAIOSMappedEngine::shared().isMobileMenuOpen()) {
+            return;
+        }
+#endif
         pumpDeferredWorldState();
         pumpLocalSpawn();
         pumpLocalModelChange();

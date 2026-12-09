@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <memory>
 #include <string>
 #include <vector>
@@ -30,6 +31,7 @@
 #include "GTAIOSMappedEngine.h"
 
 static const NSUInteger kMaxChatLines = 80;
+static volatile const char *gRLBootStage = "preboot";
 
 static NSString *RLDecodeSampString(const std::string& raw) {
     if (raw.empty()) return @"";
@@ -1115,6 +1117,7 @@ static BOOL RLIsBikeModel(int modelId) {
     const BOOL menuOpen = (self.loadingSceneApplied && engine.isWorldRunning() && engine.isMobileMenuOpen()) ? YES : NO;
     if (menuOpen == self.pauseMenuHiddenActive) return;
     self.pauseMenuHiddenActive = menuOpen;
+    gRLBootStage = menuOpen ? "mobile_menu_open" : "running";
 
     [[RealLifeCefOverlay shared] setAllBrowsersSuppressed:menuOpen];
     self.chatContainer.hidden = menuOpen;
@@ -1242,13 +1245,15 @@ static void RLSetOpenALMasterGain(float gain) {
         strongSelf.moneyLabel.text = [NSString stringWithFormat:@"$%d", MAX(0, tel.money)];
         strongSelf.moneyPill.hidden = !tel.spawned;
         strongSelf.topRightCapsule.hidden = !tel.spawned;
+        auto& hudEng = zonaapple::GTAIOSMappedEngine::shared();
+        const BOOL menuOpenNow = strongSelf.pauseMenuHiddenActive || hudEng.isMobileMenuOpen();
         static int sTrafficSuppressTick = 0;
-        if (++sTrafficSuppressTick >= 10) { // every ~2s while connected, keep NPC traffic/gangs/radio off
+        if (!menuOpenNow && ++sTrafficSuppressTick >= 10) { // every ~2s while connected, keep NPC traffic/gangs/radio off
             sTrafficSuppressTick = 0;
-            zonaapple::GTAIOSMappedEngine::shared().suppressSinglePlayerTraffic();
+            hudEng.suppressSinglePlayerTraffic();
         }
         zonaapple::GTAVec3 lpPos{};
-        if (zonaapple::GTAIOSMappedEngine::shared().findPlayerCoors(-1, lpPos)) {
+        if (!menuOpenNow && hudEng.findPlayerCoors(-1, lpPos)) {
             zonaapple::SampVoiceIOS::shared().updateListenerPosition(lpPos.x, lpPos.y, lpPos.z);
         }
         const auto speakers = zonaapple::SampVoiceIOS::shared().activeSpeakers();
@@ -1270,18 +1275,17 @@ static void RLSetOpenALMasterGain(float gain) {
             strongSelf.speakerListLabel.text = [NSString stringWithFormat:@" %@ ", [names componentsJoinedByString:@"\n "]];
             strongSelf.speakerListLabel.hidden = NO;
         }
-        if (strongSelf.pauseMenuHiddenActive) {
+        if (menuOpenNow) {
             strongSelf.micButton.hidden = YES;
             strongSelf.speakerListLabel.hidden = YES;
             return;
         }
         strongSelf.micButton.hidden = !tel.spawned;
         if (tel.spawned) {
-            auto& eng = zonaapple::GTAIOSMappedEngine::shared();
-            if (eng.isWorldRunning() && !eng.isHudDrawingEnabled()) {
-                eng.setDisplayHud(true);
-                eng.setDisplayRadar(true);
-                eng.setPlayerControllable(true);
+            if (hudEng.isWorldRunning() && !hudEng.isMobileMenuOpen() && !hudEng.isHudDrawingEnabled()) {
+                hudEng.setDisplayHud(true);
+                hudEng.setDisplayRadar(true);
+                hudEng.setPlayerControllable(true);
             }
         }
     }];
@@ -2187,7 +2191,6 @@ typedef void (*RLSetDelegateIMP)(id, SEL, id<UIApplicationDelegate>);
 static RLSetDelegateIMP gOrigSetDelegate = NULL;
 static BOOL gDelegateReplaced = NO;
 static char gRLCrashLogPath[1024] = {0};
-static volatile const char *gRLBootStage = "preboot";
 
 static NSURL *RLCrashLogURL(void) {
     NSURL *base = [[[NSFileManager defaultManager] URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
@@ -2428,11 +2431,23 @@ static void RLInstallCrashHandlers(void) {
             std::strncpy(gRLCrashLogPath, fsPath, sizeof(gRLCrashLogPath) - 1);
             gRLCrashLogPath[sizeof(gRLCrashLogPath) - 1] = '\0';
         }
+        // Install a 64 KB alternate signal stack so stack overflows still write last_crash.txt
+        static uint8_t sAltStackMem[65536];
+        stack_t ss;
+        ss.ss_sp = sAltStackMem;
+        ss.ss_size = sizeof(sAltStackMem);
+        ss.ss_flags = 0;
+        sigaltstack(&ss, nullptr);
+
+        std::set_terminate([]() {
+            RLWriteCrashReportText("std::terminate", SIGABRT, nullptr, "Uncaught C++ exception or terminate()");
+            std::abort();
+        });
         NSSetUncaughtExceptionHandler(&RLUncaughtExceptionHandler);
         struct sigaction sa;
         std::memset(&sa, 0, sizeof(sa));
         sa.sa_sigaction = RLSignalHandler;
-        sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+        sa.sa_flags = SA_SIGINFO | SA_RESETHAND | SA_ONSTACK;
         const int sigs[] = { SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGTRAP, SIGFPE };
         for (int s : sigs) sigaction(s, &sa, nullptr);
     });
