@@ -141,6 +141,7 @@ constexpr uint8_t kPktVehicleSync = 200;
 constexpr uint8_t kPktAimSync = 203;
 constexpr uint8_t kPktBulletSync = 206;
 constexpr uint8_t kPktUnoccupiedSync = 209;
+constexpr uint8_t kPktTrailerSync = 210;
 constexpr uint8_t kPktPassengerSync = 211;
 constexpr uint8_t kPktSpectatorSync = 212;
 constexpr uint8_t kPktCef = 220;
@@ -261,6 +262,23 @@ struct BulletSyncRaw {
     uint8_t weaponId = 0;
 };
 
+struct TrailerSyncRaw {
+    uint16_t trailerId = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float qw = 1.0f;
+    float qx = 0.0f;
+    float qy = 0.0f;
+    float qz = 0.0f;
+    float moveX = 0.0f;
+    float moveY = 0.0f;
+    float moveZ = 0.0f;
+    float turnX = 0.0f;
+    float turnY = 0.0f;
+    float turnZ = 0.0f;
+};
+
 struct TextDrawTransmitRaw {
     uint8_t flags = 0;
     float letterWidth = 0.4f;
@@ -300,6 +318,7 @@ static_assert(sizeof(InCarSyncRaw) == 63, "SA-MP in-car layout changed");
 static_assert(sizeof(PassengerSyncRaw) == 24, "SA-MP passenger layout changed");
 static_assert(sizeof(AimSyncRaw) == 31, "SA-MP aim layout changed");
 static_assert(sizeof(BulletSyncRaw) == 40, "SA-MP bullet layout changed");
+static_assert(sizeof(TrailerSyncRaw) == 54, "SA-MP trailer layout changed");
 static_assert(sizeof(SpectatorSyncRaw) == 18, "SA-MP spectator layout changed");
 static_assert(sizeof(TextDrawTransmitRaw) == 63, "SA-MP textdraw transmit layout changed");
 
@@ -396,6 +415,12 @@ struct SampIOSSession::Impl {
         float qw = 1.0f, qx = 0.0f, qy = 0.0f, qz = 0.0f;
         float vx = 0.0f, vy = 0.0f, vz = 0.0f;
         int64_t lastSyncMs = 0;
+        uint16_t trailerId = 0;
+        float trailerX = 0.0f, trailerY = 0.0f, trailerZ = 0.0f;
+        float trailerQw = 1.0f, trailerQx = 0.0f, trailerQy = 0.0f, trailerQz = 0.0f;
+        float trailerMoveX = 0.0f, trailerMoveY = 0.0f, trailerMoveZ = 0.0f;
+        float trailerTurnX = 0.0f, trailerTurnY = 0.0f, trailerTurnZ = 0.0f;
+        bool hasTrailerSync = false;
         bool hasQuatSync = false;
         int color1 = 0;
         int color2 = 0;
@@ -2994,6 +3019,57 @@ struct SampIOSSession::Impl {
 #endif
     }
 
+    void handleTrailerSync(Packet* packet) {
+        if (!packet || !packet->data) return;
+        RakNet::BitStream bs(packet->data, packet->length, false);
+        if (packet->data[0] == ID_TIMESTAMP) {
+            if (packet->length <= 5) return;
+            bs.IgnoreBits(40);
+        }
+        uint8_t pktId = 0;
+        uint16_t playerId = kInvalidPlayerId;
+        TrailerSyncRaw trailer{};
+        if (!bs.Read(pktId) || pktId != kPktTrailerSync || !bs.Read(playerId) ||
+            !bs.Read(reinterpret_cast<char*>(&trailer), sizeof(trailer))) return;
+        if (trailer.trailerId == 0 ||
+            !std::isfinite(trailer.x) || !std::isfinite(trailer.y) || !std::isfinite(trailer.z) ||
+            !std::isfinite(trailer.qw) || !std::isfinite(trailer.qx) ||
+            !std::isfinite(trailer.qy) || !std::isfinite(trailer.qz) ||
+            !std::isfinite(trailer.moveX) || !std::isfinite(trailer.moveY) ||
+            !std::isfinite(trailer.moveZ) || !std::isfinite(trailer.turnX) ||
+            !std::isfinite(trailer.turnY) || !std::isfinite(trailer.turnZ)) return;
+
+        auto it = remoteVehicles.find(trailer.trailerId);
+        if (it == remoteVehicles.end()) return;
+        it->second.trailerId = trailer.trailerId;
+        it->second.trailerX = trailer.x;
+        it->second.trailerY = trailer.y;
+        it->second.trailerZ = trailer.z;
+        it->second.trailerQw = trailer.qw;
+        it->second.trailerQx = trailer.qx;
+        it->second.trailerQy = trailer.qy;
+        it->second.trailerQz = trailer.qz;
+        it->second.trailerMoveX = trailer.moveX;
+        it->second.trailerMoveY = trailer.moveY;
+        it->second.trailerMoveZ = trailer.moveZ;
+        it->second.trailerTurnX = trailer.turnX;
+        it->second.trailerTurnY = trailer.turnY;
+        it->second.trailerTurnZ = trailer.turnZ;
+        it->second.hasTrailerSync = true;
+#if defined(__APPLE__)
+        if (it->second.vehicle) {
+            void* vehicle = it->second.vehicle;
+            runOnMainSync([vehicle, trailer] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                engine.setEntityTransformQuat(vehicle, {trailer.x, trailer.y, trailer.z},
+                                               trailer.qw, trailer.qx, trailer.qy, trailer.qz, true);
+                engine.setPhysicalMoveSpeed(vehicle, trailer.moveX, trailer.moveY, trailer.moveZ);
+                engine.setPhysicalTurnSpeed(vehicle, trailer.turnX, trailer.turnY, trailer.turnZ);
+            });
+        }
+#endif
+    }
+
     void handleUnoccupiedSync(Packet* packet) {
         if (!packet || !packet->data || packet->length < 68) return;
         RakNet::BitStream bs(packet->data, packet->length, false);
@@ -4443,6 +4519,8 @@ struct SampIOSSession::Impl {
                     handleVehicleSync(packet);
                 } else if (id == kPktUnoccupiedSync) {
                     handleUnoccupiedSync(packet);
+                } else if (id == kPktTrailerSync) {
+                    handleTrailerSync(packet);
                 } else if (id == kPktPassengerSync) {
                     handlePassengerSync(packet);
                 } else if (id == kPktSampVoice) {
