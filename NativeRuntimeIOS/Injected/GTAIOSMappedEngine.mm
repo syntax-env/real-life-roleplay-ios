@@ -1706,17 +1706,12 @@ bool GTAIOSMappedEngine::resetPlayerWeapons() const {
 }
 
 bool GTAIOSMappedEngine::setPlayerSpecialAction(int action) const {
-    if (!isWorldRunning()) return false;
-    int32_t actor = getLocalPlayerActorHandle();
-    if (!actor) return false;
-    if (action == 2) {
-        runScriptCommand(0x07A7, "i", actor); // TASK_JETPACK
-    } else if (action == 10) {
-        runScriptCommand(0x05C4, "ii", actor, 10000); // TASK_HANDS_UP
-    } else if (action == 0) {
-        runScriptCommand(0x0792, "i", actor); // CLEAR_CHAR_TASKS_IMMEDIATELY
-    }
-    return true;
+    // SA-MP special actions 2/10 use GTA task opcodes that create animation
+    // associations.  On this iOS build those associations can outlive the
+    // ped/session and crash in CDefaultAnimCallback during teardown.  Keep
+    // the network state, but do not create native animation tasks.
+    (void)action;
+    return isWorldRunning();
 }
 
 int32_t GTAIOSMappedEngine::getPedHandle(void* ped) const {
@@ -1795,11 +1790,12 @@ bool GTAIOSMappedEngine::applyLocalAnimation(const char* lib, const char* name, 
 }
 
 bool GTAIOSMappedEngine::clearLocalAnimations() const {
-    if (!isWorldRunning()) return false;
-    int32_t actor = getLocalPlayerActorHandle();
-    if (!actor) return false;
-    runScriptCommand(0x0792, "i", actor);
-    return true;
+    // Do not call CLEAR_CHAR_ANIMATIONS (0x0792) on iOS.  It can enqueue
+    // destruction of a CAnimBlendAssociation; CDefaultAnimCallback may then
+    // run after the owning ped/session has changed and dereference stale state
+    // from IOSThreadData::Destroy.  Animation application is intentionally a
+    // no-op on this runtime, so there is nothing native to clear here.
+    return isWorldRunning();
 }
 
 bool GTAIOSMappedEngine::applyPedAnimation(void* ped, const char* lib, const char* name, float delta,
@@ -1822,11 +1818,10 @@ bool GTAIOSMappedEngine::applyPedAnimation(void* ped, const char* lib, const cha
 }
 
 bool GTAIOSMappedEngine::clearPedAnimations(void* ped) const {
-    if (!isWorldRunning() || !ped) return false;
-    const int32_t actor = getPedHandle(ped);
-    if (!actor) return false;
-    runScriptCommand(0x0792, "i", actor);
-    return true;
+    // Animation creation/cleanup is disabled on iOS; never invoke the native
+    // CLEAR_CHAR_ANIMATIONS opcode because its deferred association callback
+    // is the source of the CDefaultAnimCallback teardown crash.
+    return isWorldRunning() && ped != nullptr;
 }
 
 bool GTAIOSMappedEngine::givePedWeapon(void* ped, int weaponId, int ammo) const {

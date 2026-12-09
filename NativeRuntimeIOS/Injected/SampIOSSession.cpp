@@ -4755,7 +4755,9 @@ bool SampIOSSession::start(const std::string& host, unsigned short port, const s
         std::lock_guard<std::mutex> lock(impl_->outgoingMutex);
         impl_->outgoingQueue.clear();
     }
-    impl_->remotePeds.clear();
+    // Native remote peds are destroyed by Impl::run() before a session ends.
+    // Do not clear this map here: doing so would orphan GTA ped pointers if a
+    // start() follows an abnormal disconnect before the worker cleanup runs.
     {
         std::lock_guard<std::mutex> lock(impl_->scriptMapIconsMutex);
         impl_->scriptMapIcons.clear();
