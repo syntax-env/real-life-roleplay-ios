@@ -1025,6 +1025,15 @@ bool renderLayer(const std::string& relDffPath,
     }
     eng.rpAtomicSetFrame(cc->atomic, pedFrame);
 
+    struct SavedLayerMat {
+        uint8_t* mat = nullptr;
+        void* origTex = nullptr;
+        RwRGBA origCol{ 255, 255, 255, 255 };
+    };
+    std::vector<SavedLayerMat> savedMats;
+    uint8_t* savedGeom = nullptr;
+    uint32_t origGeomFlags = 0;
+
     uint8_t* geom = *reinterpret_cast<uint8_t* const*>(static_cast<const uint8_t*>(cc->atomic) + kAtomicGeometryOffset);
     if (isLikelyHeapPtr(geom)) {
         uint8_t** matPtrs = *reinterpret_cast<uint8_t***>(geom + kGeomMatPtrsOffset);
@@ -1032,9 +1041,16 @@ bool renderLayer(const std::string& relDffPath,
         const bool applyTint = (tintRGBA != 0xFFFFFFFFu && tintRGBA != 0u);
         const RwRGBA tintCol = unpackRGBA(tintRGBA);
         if (isLikelyHeapPtr(matPtrs) && numMats > 0 && numMats <= 256) {
+            savedGeom = geom;
+            origGeomFlags = *reinterpret_cast<uint32_t*>(geom + kGeomFlagsOffset);
+            savedMats.reserve(static_cast<size_t>(numMats));
             for (int32_t idx = 0; idx < numMats; ++idx) {
                 uint8_t* mat = matPtrs[idx];
                 if (!isLikelyHeapPtr(mat)) continue;
+                void** matTexPtr = reinterpret_cast<void**>(mat + kMatTextureOffset);
+                RwRGBA* colPtr = reinterpret_cast<RwRGBA*>(mat + kMatColorOffset);
+                savedMats.push_back({ mat, *matTexPtr, *colPtr });
+
                 std::string chosenName;
                 if (idx == 0 && !primaryTexName.empty()) {
                     chosenName = primaryTexName;
@@ -1054,12 +1070,11 @@ bool renderLayer(const std::string& relDffPath,
                     tex = (tatSpec && idx == 0) ? getCachedTattooedTexture(emb, tatSpec) : getCachedTdbTexture(emb);
                 }
                 if (tex) {
-                    *reinterpret_cast<void**>(mat + kMatTextureOffset) = tex;
+                    *matTexPtr = tex;
                 }
-                RwRGBA* colPtr = reinterpret_cast<RwRGBA*>(mat + kMatColorOffset);
                 if (applyTint && idx == 0) {
                     *colPtr = tintCol;
-                    *reinterpret_cast<uint32_t*>(geom + kGeomFlagsOffset) |= kRpGeomModulateColor;
+                    *reinterpret_cast<uint32_t*>(geom + kGeomFlagsOffset) = origGeomFlags | kRpGeomModulateColor;
                 } else {
                     *colPtr = { 255, 255, 255, 255 };
                 }
@@ -1076,7 +1091,24 @@ bool renderLayer(const std::string& relDffPath,
 
     renderCB(cc->atomic);
 
+    if (alphaBlend) {
+        eng.rwRenderStateSet(kRwStateVertexAlphaEnable, reinterpret_cast<void*>(static_cast<uintptr_t>(0)));
+    }
     if (doubleSided) eng.rwRenderStateSet(kRwStateCullMode, reinterpret_cast<void*>(kRwCullBack));
+
+    // Restore original material textures/colors/flags so cached clumps never retain
+    // non-refcounted pointers into gTexCache (preventing RwTexture double-free / UAF
+    // on LRU eviction or clearCaches).
+    for (const auto& sm : savedMats) {
+        *reinterpret_cast<void**>(sm.mat + kMatTextureOffset) = sm.origTex;
+        *reinterpret_cast<RwRGBA*>(sm.mat + kMatColorOffset) = sm.origCol;
+    }
+    if (savedGeom) {
+        *reinterpret_cast<uint32_t*>(savedGeom + kGeomFlagsOffset) = origGeomFlags;
+    }
+    if (cc->isSkinned) {
+        eng.rpSkinAtomicSetHAnimHierarchy(cc->atomic, nullptr);
+    }
     if (cc->origFrame) eng.rpAtomicSetFrame(cc->atomic, cc->origFrame);
     return true;
 }
