@@ -1174,6 +1174,10 @@ static void RLSetOpenALMasterGain(float gain) {
                                      password:strongSelf.pendingAutoPassword];
                 }
             } else if (!strongSelf.serverCameraTookOver) {
+                // Do not tear down an active native Map/Pause screen from this timer. GTA owns
+                // the screen-stack lifetime while UIKit is dispatching the map tap; unloading it
+                // here can destroy the tapped screen mid-event and crash on iPhone.
+                if (engine.isMobileMenuOpen()) return;
                 engine.dismissMobileMenuScreens();
                 engine.suppressSinglePlayerTraffic();
                 // Keep camera unfaded & locked on Santa Maria Beach Pier while offline / connecting
