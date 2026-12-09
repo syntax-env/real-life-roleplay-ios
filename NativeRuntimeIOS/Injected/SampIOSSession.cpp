@@ -140,7 +140,9 @@ constexpr int kRpcSetPlayerWantedLevel = 133;
 constexpr uint8_t kPktVehicleSync = 200;
 constexpr uint8_t kPktAimSync = 203;
 constexpr uint8_t kPktBulletSync = 206;
+constexpr uint8_t kPktMarkerSync = 208;
 constexpr uint8_t kPktUnoccupiedSync = 209;
+constexpr uint8_t kPktTrailerSync = 210;
 constexpr uint8_t kPktPassengerSync = 211;
 constexpr uint8_t kPktSpectatorSync = 212;
 constexpr uint8_t kPktCef = 220;
@@ -233,6 +235,51 @@ struct PassengerSyncRaw {
     float z = 0.0f;
 };
 
+struct AimSyncRaw {
+    uint8_t cameraMode = 0;
+    float aimX = 0.0f;
+    float aimY = 0.0f;
+    float aimZ = 0.0f;
+    float aimPosX = 0.0f;
+    float aimPosY = 0.0f;
+    float aimPosZ = 0.0f;
+    float aimZAngle = 0.0f;
+    uint8_t cameraExtZoomAndWeaponState = 0;
+    uint8_t aspectRatio = 0;
+};
+
+struct BulletSyncRaw {
+    uint8_t hitType = 0;
+    uint16_t hitId = 0;
+    float originX = 0.0f;
+    float originY = 0.0f;
+    float originZ = 0.0f;
+    float hitX = 0.0f;
+    float hitY = 0.0f;
+    float hitZ = 0.0f;
+    float offsetX = 0.0f;
+    float offsetY = 0.0f;
+    float offsetZ = 0.0f;
+    uint8_t weaponId = 0;
+};
+
+struct TrailerSyncRaw {
+    uint16_t trailerId = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float qw = 1.0f;
+    float qx = 0.0f;
+    float qy = 0.0f;
+    float qz = 0.0f;
+    float moveX = 0.0f;
+    float moveY = 0.0f;
+    float moveZ = 0.0f;
+    float turnX = 0.0f;
+    float turnY = 0.0f;
+    float turnZ = 0.0f;
+};
+
 struct TextDrawTransmitRaw {
     uint8_t flags = 0;
     float letterWidth = 0.4f;
@@ -270,6 +317,9 @@ static_assert(sizeof(SpawnInfoNet) == 46, "SA-MP spawn info layout changed");
 static_assert(sizeof(OnFootSyncRaw) == 68, "SA-MP on-foot layout changed");
 static_assert(sizeof(InCarSyncRaw) == 63, "SA-MP in-car layout changed");
 static_assert(sizeof(PassengerSyncRaw) == 24, "SA-MP passenger layout changed");
+static_assert(sizeof(AimSyncRaw) == 31, "SA-MP aim layout changed");
+static_assert(sizeof(BulletSyncRaw) == 40, "SA-MP bullet layout changed");
+static_assert(sizeof(TrailerSyncRaw) == 54, "SA-MP trailer layout changed");
 static_assert(sizeof(SpectatorSyncRaw) == 18, "SA-MP spectator layout changed");
 static_assert(sizeof(TextDrawTransmitRaw) == 63, "SA-MP textdraw transmit layout changed");
 
@@ -322,6 +372,20 @@ struct SampIOSSession::Impl {
         float armour = 0.0f;
         uint8_t weapon = 0;
         uint8_t equippedWeapon = 0;
+        uint8_t aimCameraMode = 0;
+        float aimX = 0.0f, aimY = 0.0f, aimZ = 0.0f;
+        float aimPosX = 0.0f, aimPosY = 0.0f, aimPosZ = 0.0f;
+        float aimZAngle = 0.0f;
+        uint8_t aimZoom = 0;
+        uint8_t aimWeaponState = 0;
+        uint8_t aimAspectRatio = 0;
+        uint16_t lastBulletHitId = 0;
+        uint8_t lastBulletHitType = 0;
+        uint8_t lastBulletWeapon = 0;
+        float lastBulletOriginX = 0.0f, lastBulletOriginY = 0.0f, lastBulletOriginZ = 0.0f;
+        float lastBulletPosX = 0.0f, lastBulletPosY = 0.0f, lastBulletPosZ = 0.0f;
+        float lastBulletOffsetX = 0.0f, lastBulletOffsetY = 0.0f, lastBulletOffsetZ = 0.0f;
+        int64_t lastBulletMs = 0;
         uint8_t animMode = 0; // 0=idle, 1=walk, 2=run, 3=sprint, 4=crouch, 5=jump, 6=melee, 7=custom
         int64_t lastSyncMs = 0;
         int64_t lastAnimChangeMs = 0;
@@ -352,6 +416,12 @@ struct SampIOSSession::Impl {
         float qw = 1.0f, qx = 0.0f, qy = 0.0f, qz = 0.0f;
         float vx = 0.0f, vy = 0.0f, vz = 0.0f;
         int64_t lastSyncMs = 0;
+        uint16_t trailerId = 0;
+        float trailerX = 0.0f, trailerY = 0.0f, trailerZ = 0.0f;
+        float trailerQw = 1.0f, trailerQx = 0.0f, trailerQy = 0.0f, trailerQz = 0.0f;
+        float trailerMoveX = 0.0f, trailerMoveY = 0.0f, trailerMoveZ = 0.0f;
+        float trailerTurnX = 0.0f, trailerTurnY = 0.0f, trailerTurnZ = 0.0f;
+        bool hasTrailerSync = false;
         bool hasQuatSync = false;
         int color1 = 0;
         int color2 = 0;
@@ -495,7 +565,10 @@ struct SampIOSSession::Impl {
     KillFeedCallback killFeedCallback;
     std::chrono::steady_clock::time_point lastAimSync{};
     std::chrono::steady_clock::time_point lastMoveTick{};
+    std::unordered_map<uint16_t, int32_t> globalPlayerMarkers;
+    std::mutex globalPlayerMarkersMutex;
     std::unordered_map<uint8_t, int32_t> scriptMapIcons; // iconSlot -> gtaHandle
+    std::mutex scriptMapIconsMutex;
 
     // Deferred world/camera state in case server RPCs arrive while GTA is still loading (gGameState < 10).
     bool hasPendingCamPos = false;
@@ -722,7 +795,7 @@ struct SampIOSSession::Impl {
     static void onRequestSpawn(RPCParameters* p) { if (auto* impl = active()) impl->handleRequestSpawn(p); }
     static void onWorldPlayerAdd(RPCParameters* p) { if (auto* impl = active()) impl->handleWorldPlayerAdd(p); }
     static void onWorldPlayerRemove(RPCParameters* p) { if (auto* impl = active()) impl->handleWorldPlayerRemove(p); }
-    static void onWorldPlayerDeath(RPCParameters* p) { if (auto* impl = active()) impl->handleWorldPlayerRemove(p); }
+    static void onWorldPlayerDeath(RPCParameters* p) { if (auto* impl = active()) impl->handleWorldPlayerDeath(p); }
     static void onWorldVehicleAdd(RPCParameters* p) { if (auto* impl = active()) impl->handleWorldVehicleAdd(p); }
     static void onWorldVehicleRemove(RPCParameters* p) { if (auto* impl = active()) impl->handleWorldVehicleRemove(p); }
     static void onCreateObject(RPCParameters* p) { if (auto* impl = active()) impl->handleCreateObject(p); }
@@ -1431,7 +1504,11 @@ struct SampIOSSession::Impl {
 #if defined(__APPLE__)
             if (old->second.ped) {
                 void* ped = old->second.ped;
-                runOnMainSync([ped] { GTAIOSMappedEngine::shared().destroyRemoteCivilianPed(ped); });
+                runOnMainSync([ped] {
+                    auto& engine = GTAIOSMappedEngine::shared();
+                    engine.clearPedAnimations(ped);
+                    engine.destroyRemoteCivilianPed(ped);
+                });
             }
 #endif
             remotePeds.erase(old);
@@ -2299,7 +2376,11 @@ struct SampIOSSession::Impl {
         if (it->second.ped) {
             void* ped = it->second.ped;
             PedClothesIOS::shared().unbindPed(ped);
-            runOnMainSync([ped] { GTAIOSMappedEngine::shared().destroyRemoteCivilianPed(ped); });
+            runOnMainSync([ped] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                engine.clearPedAnimations(ped);
+                engine.destroyRemoteCivilianPed(ped);
+            });
         }
 #endif
         serverActors.erase(it);
@@ -2533,16 +2614,21 @@ struct SampIOSSession::Impl {
         if (!bs.Read(iconSlot) || !bs.Read(x) || !bs.Read(y) || !bs.Read(z) ||
             !bs.Read(iconType) || !bs.Read(color)) return;
 #if defined(__APPLE__)
+        // RPC callbacks run on RakNet's worker thread. Keep handle bookkeeping
+        // synchronized and perform the actual GTA script calls on the game thread.
+        std::lock_guard<std::mutex> lock(scriptMapIconsMutex);
         int32_t oldHandle = 0;
         auto it = scriptMapIcons.find(iconSlot);
         if (it != scriptMapIcons.end()) oldHandle = it->second;
         int32_t newHandle = 0;
         runOnMainSync([&] {
             auto& engine = GTAIOSMappedEngine::shared();
+            if (!engine.isWorldRunning()) return;
             if (oldHandle) engine.destroyScriptMapIcon(oldHandle);
             newHandle = engine.createScriptMapIcon(x, y, z, static_cast<int>(iconType));
         });
         if (newHandle) scriptMapIcons[iconSlot] = newHandle;
+        else scriptMapIcons.erase(iconSlot);
 #endif
     }
 
@@ -2552,13 +2638,21 @@ struct SampIOSSession::Impl {
                              (params->numberOfBitsOfData / 8) + 1, false);
         uint8_t iconSlot = 0;
         if (!bs.Read(iconSlot)) return;
-        auto it = scriptMapIcons.find(iconSlot);
-        if (it == scriptMapIcons.end()) return;
+        int32_t h = 0;
+        {
+            std::lock_guard<std::mutex> lock(scriptMapIconsMutex);
+            auto it = scriptMapIcons.find(iconSlot);
+            if (it == scriptMapIcons.end()) return;
+            h = it->second;
+            scriptMapIcons.erase(it);
+        }
 #if defined(__APPLE__)
-        int32_t h = it->second;
-        runOnMainSync([h] { GTAIOSMappedEngine::shared().destroyScriptMapIcon(h); });
+        runOnMainSync([h] {
+            if (GTAIOSMappedEngine::shared().isWorldRunning()) {
+                GTAIOSMappedEngine::shared().destroyScriptMapIcon(h);
+            }
+        });
 #endif
-        scriptMapIcons.erase(it);
     }
 
     void handleScrDisplayGameText(RPCParameters* params) {
@@ -2702,6 +2796,31 @@ struct SampIOSSession::Impl {
         emitTextDraws();
     }
 
+    void handleWorldPlayerDeath(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t playerId = kInvalidPlayerId;
+        if (!bs.Read(playerId)) return;
+        auto it = remotePeds.find(playerId);
+        if (it == remotePeds.end()) return;
+
+        // RPC 166 is a death notification, not a stream removal. Keep the player
+        // in the pool so a later WorldPlayerAdd/respawn can reuse the same state.
+        it->second.health = 0.0f;
+        it->second.armour = 0.0f;
+        it->second.animMode = 0;
+        it->second.lastSyncMs = 0;
+#if defined(__APPLE__)
+        void* ped = it->second.ped;
+        if (ped) {
+            runOnMainSync([ped] {
+                GTAIOSMappedEngine::shared().clearPedAnimations(ped);
+            });
+        }
+#endif
+    }
+
     void removeRemotePlayer(uint16_t playerId) {
         for (auto ait = attachedObjects.begin(); ait != attachedObjects.end(); ) {
             if (static_cast<uint16_t>(ait->first >> 8) == playerId) {
@@ -2719,10 +2838,28 @@ struct SampIOSSession::Impl {
         auto it = remotePeds.find(playerId);
         if (it == remotePeds.end()) return;
 #if defined(__APPLE__)
+        int32_t markerHandle = 0;
+        {
+            std::lock_guard<std::mutex> lock(globalPlayerMarkersMutex);
+            auto markerIt = globalPlayerMarkers.find(playerId);
+            if (markerIt != globalPlayerMarkers.end()) {
+                markerHandle = markerIt->second;
+                globalPlayerMarkers.erase(markerIt);
+            }
+        }
+        if (markerHandle) {
+            runOnMainSync([markerHandle] {
+                GTAIOSMappedEngine::shared().destroyScriptMapIcon(markerHandle);
+            });
+        }
         if (it->second.ped) {
             void* ped = it->second.ped;
             PedClothesIOS::shared().unbindPed(ped);
-            runOnMainSync([ped] { GTAIOSMappedEngine::shared().destroyRemoteCivilianPed(ped); });
+            runOnMainSync([ped] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                engine.clearPedAnimations(ped);
+                engine.destroyRemoteCivilianPed(ped);
+            });
         }
         PedClothesIOS::shared().clearPlayer(playerId);
 #endif
@@ -2744,18 +2881,28 @@ struct SampIOSSession::Impl {
         for (auto& entry : scriptPickups) if (entry.second.handle) pickups.push_back(entry.second.handle);
         std::vector<int32_t> icons;
         for (auto& entry : scriptMapIcons) if (entry.second) icons.push_back(entry.second);
+        std::vector<int32_t> globalMarkers;
+        {
+            std::lock_guard<std::mutex> lock(globalPlayerMarkersMutex);
+            for (auto& entry : globalPlayerMarkers) if (entry.second) globalMarkers.push_back(entry.second);
+        }
         const int32_t cp = activeCheckpointHandle;
         const int32_t rcp = activeRaceCheckpointHandle;
         RLStopAudioStream();
-        if (!peds.empty() || !vehs.empty() || !objs.empty() || !pickups.empty() || !icons.empty() || cp || rcp) {
+        if (!peds.empty() || !vehs.empty() || !objs.empty() || !pickups.empty() || !icons.empty() ||
+            !globalMarkers.empty() || cp || rcp) {
             runOnMainSync([&] {
                 auto& engine = GTAIOSMappedEngine::shared();
-                for (void* ped : peds) engine.destroyRemoteCivilianPed(ped);
+                for (void* ped : peds) {
+                    engine.clearPedAnimations(ped);
+                    engine.destroyRemoteCivilianPed(ped);
+                }
                 for (void* veh : vehs) engine.destroyVehicle(veh);
                 engine.destroyAllPoolVehicles();
                 for (void* obj : objs) engine.destroyWorldObject(obj);
                 for (int32_t p : pickups) engine.destroyScriptPickup(p);
                 for (int32_t m : icons) engine.destroyScriptMapIcon(m);
+                for (int32_t m : globalMarkers) engine.destroyScriptMapIcon(m);
                 if (cp) engine.destroyScriptCheckpoint(cp);
                 if (rcp) engine.destroyScriptCheckpoint(rcp);
             });
@@ -2773,7 +2920,14 @@ struct SampIOSSession::Impl {
             std::lock_guard<std::mutex> lock(mutex);
             text3DLabelsMap.clear();
         }
-        scriptMapIcons.clear();
+        {
+            std::lock_guard<std::mutex> lock(scriptMapIconsMutex);
+            scriptMapIcons.clear();
+        }
+        {
+            std::lock_guard<std::mutex> lock(globalPlayerMarkersMutex);
+            globalPlayerMarkers.clear();
+        }
         remotePeds.clear();
         remoteVehicles.clear();
         worldObjects.clear();
@@ -2906,6 +3060,107 @@ struct SampIOSSession::Impl {
             it->second.pendingSpawn = true;
         }
 #endif
+    }
+
+    void handleTrailerSync(Packet* packet) {
+        if (!packet || !packet->data) return;
+        RakNet::BitStream bs(packet->data, packet->length, false);
+        if (packet->data[0] == ID_TIMESTAMP) {
+            if (packet->length <= 5) return;
+            bs.IgnoreBits(40);
+        }
+        uint8_t pktId = 0;
+        uint16_t playerId = kInvalidPlayerId;
+        TrailerSyncRaw trailer{};
+        if (!bs.Read(pktId) || pktId != kPktTrailerSync || !bs.Read(playerId) ||
+            !bs.Read(reinterpret_cast<char*>(&trailer), sizeof(trailer))) return;
+        if (trailer.trailerId == 0 ||
+            !std::isfinite(trailer.x) || !std::isfinite(trailer.y) || !std::isfinite(trailer.z) ||
+            !std::isfinite(trailer.qw) || !std::isfinite(trailer.qx) ||
+            !std::isfinite(trailer.qy) || !std::isfinite(trailer.qz) ||
+            !std::isfinite(trailer.moveX) || !std::isfinite(trailer.moveY) ||
+            !std::isfinite(trailer.moveZ) || !std::isfinite(trailer.turnX) ||
+            !std::isfinite(trailer.turnY) || !std::isfinite(trailer.turnZ)) return;
+
+        auto it = remoteVehicles.find(trailer.trailerId);
+        if (it == remoteVehicles.end()) return;
+        it->second.trailerId = trailer.trailerId;
+        it->second.trailerX = trailer.x;
+        it->second.trailerY = trailer.y;
+        it->second.trailerZ = trailer.z;
+        it->second.trailerQw = trailer.qw;
+        it->second.trailerQx = trailer.qx;
+        it->second.trailerQy = trailer.qy;
+        it->second.trailerQz = trailer.qz;
+        it->second.trailerMoveX = trailer.moveX;
+        it->second.trailerMoveY = trailer.moveY;
+        it->second.trailerMoveZ = trailer.moveZ;
+        it->second.trailerTurnX = trailer.turnX;
+        it->second.trailerTurnY = trailer.turnY;
+        it->second.trailerTurnZ = trailer.turnZ;
+        it->second.hasTrailerSync = true;
+#if defined(__APPLE__)
+        if (it->second.vehicle) {
+            void* vehicle = it->second.vehicle;
+            runOnMainSync([vehicle, trailer] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                engine.setEntityTransformQuat(vehicle, {trailer.x, trailer.y, trailer.z},
+                                               trailer.qw, trailer.qx, trailer.qy, trailer.qz, true);
+                engine.setPhysicalMoveSpeed(vehicle, trailer.moveX, trailer.moveY, trailer.moveZ);
+                engine.setPhysicalTurnSpeed(vehicle, trailer.turnX, trailer.turnY, trailer.turnZ);
+            });
+        }
+#endif
+    }
+
+    void handleMarkerSync(Packet* packet) {
+        if (!packet || !packet->data) return;
+        RakNet::BitStream bs(packet->data, packet->length, false);
+        if (packet->data[0] == ID_TIMESTAMP) {
+            if (packet->length <= 5) return;
+            bs.IgnoreBits(40);
+        }
+        uint8_t pktId = 0;
+        int32_t playerCount = 0;
+        if (!bs.Read(pktId) || pktId != kPktMarkerSync || !bs.Read(playerCount)) return;
+        if (playerCount < 0 || playerCount > 1004) return;
+
+        for (int32_t i = 0; i < playerCount; ++i) {
+            uint16_t playerId = kInvalidPlayerId;
+            bool active = false;
+            if (!bs.Read(playerId) || !bs.ReadCompressed(active)) return;
+            int16_t sx = 0, sy = 0, sz = 0;
+            if (active && (!bs.Read(sx) || !bs.Read(sy) || !bs.Read(sz))) return;
+            if (playerId == kInvalidPlayerId) continue;
+
+            int32_t oldHandle = 0;
+            {
+                std::lock_guard<std::mutex> lock(globalPlayerMarkersMutex);
+                auto it = globalPlayerMarkers.find(playerId);
+                if (it != globalPlayerMarkers.end()) oldHandle = it->second;
+                globalPlayerMarkers.erase(playerId);
+            }
+#if defined(__APPLE__)
+            const bool shouldShow = active;
+            int32_t newHandle = 0;
+            runOnMainSync([&] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                if (!engine.isWorldRunning()) return;
+                if (oldHandle) engine.destroyScriptMapIcon(oldHandle);
+                if (shouldShow) {
+                    // Global player markers use the standard SA-MP player blip type.
+                    newHandle = engine.createScriptMapIcon(
+                        static_cast<float>(sx), static_cast<float>(sy), static_cast<float>(sz), 0);
+                }
+            });
+            if (newHandle) {
+                std::lock_guard<std::mutex> lock(globalPlayerMarkersMutex);
+                globalPlayerMarkers[playerId] = newHandle;
+            }
+#else
+            (void)oldHandle;
+#endif
+        }
     }
 
     void handleUnoccupiedSync(Packet* packet) {
@@ -3572,6 +3827,81 @@ struct SampIOSSession::Impl {
 #else
         (void)data; (void)length;
 #endif
+    }
+
+    void handleAimSync(Packet* packet) {
+        if (!packet || !packet->data) return;
+        const unsigned char* data = packet->data;
+        size_t offset = 0;
+        if (data[0] == ID_TIMESTAMP) {
+            if (packet->length < 5) return;
+            offset = 5;
+        }
+        if (packet->length < offset + 1 + 2 + sizeof(AimSyncRaw)) return;
+        if (data[offset] != kPktAimSync) return;
+
+        uint16_t playerId = 0;
+        std::memcpy(&playerId, data + offset + 1, sizeof(playerId));
+        AimSyncRaw aim{};
+        std::memcpy(&aim, data + offset + 3, sizeof(aim));
+        if (playerId == kInvalidPlayerId ||
+            !std::isfinite(aim.aimX) || !std::isfinite(aim.aimY) || !std::isfinite(aim.aimZ) ||
+            !std::isfinite(aim.aimPosX) || !std::isfinite(aim.aimPosY) || !std::isfinite(aim.aimPosZ) ||
+            !std::isfinite(aim.aimZAngle)) return;
+
+        auto it = remotePeds.find(playerId);
+        if (it == remotePeds.end()) return;
+        it->second.aimCameraMode = aim.cameraMode;
+        it->second.aimX = aim.aimX;
+        it->second.aimY = aim.aimY;
+        it->second.aimZ = aim.aimZ;
+        it->second.aimPosX = aim.aimPosX;
+        it->second.aimPosY = aim.aimPosY;
+        it->second.aimPosZ = aim.aimPosZ;
+        it->second.aimZAngle = aim.aimZAngle;
+        it->second.aimZoom = aim.cameraExtZoomAndWeaponState & 0x3F;
+        it->second.aimWeaponState = (aim.cameraExtZoomAndWeaponState >> 6) & 0x03;
+        it->second.aimAspectRatio = aim.aspectRatio;
+    }
+
+    void handleBulletSync(Packet* packet) {
+        if (!packet || !packet->data) return;
+        const unsigned char* data = packet->data;
+        size_t offset = 0;
+        if (data[0] == ID_TIMESTAMP) {
+            if (packet->length < 5) return;
+            offset = 5;
+        }
+        if (packet->length < offset + 1 + 2 + sizeof(BulletSyncRaw)) return;
+        if (data[offset] != kPktBulletSync) return;
+
+        uint16_t playerId = 0;
+        std::memcpy(&playerId, data + offset + 1, sizeof(playerId));
+        BulletSyncRaw bullet{};
+        std::memcpy(&bullet, data + offset + 3, sizeof(bullet));
+        if (playerId == kInvalidPlayerId ||
+            !std::isfinite(bullet.originX) || !std::isfinite(bullet.originY) ||
+            !std::isfinite(bullet.originZ) || !std::isfinite(bullet.hitX) ||
+            !std::isfinite(bullet.hitY) || !std::isfinite(bullet.hitZ) ||
+            !std::isfinite(bullet.offsetX) || !std::isfinite(bullet.offsetY) ||
+            !std::isfinite(bullet.offsetZ)) return;
+
+        auto it = remotePeds.find(playerId);
+        if (it == remotePeds.end()) return;
+        it->second.lastBulletHitId = bullet.hitId;
+        it->second.lastBulletHitType = bullet.hitType;
+        it->second.lastBulletWeapon = bullet.weaponId;
+        it->second.lastBulletOriginX = bullet.originX;
+        it->second.lastBulletOriginY = bullet.originY;
+        it->second.lastBulletOriginZ = bullet.originZ;
+        it->second.lastBulletPosX = bullet.hitX;
+        it->second.lastBulletPosY = bullet.hitY;
+        it->second.lastBulletPosZ = bullet.hitZ;
+        it->second.lastBulletOffsetX = bullet.offsetX;
+        it->second.lastBulletOffsetY = bullet.offsetY;
+        it->second.lastBulletOffsetZ = bullet.offsetZ;
+        it->second.lastBulletMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
     }
 
     void handlePlayerSync(Packet* packet) {
@@ -4274,10 +4604,18 @@ struct SampIOSSession::Impl {
                             sent ? (std::string("ClientJoin ") + clientVer + " sent; waiting for InitGame.") : "Failed to send RPC_ClientJoin.", &client);
                 } else if (id == ID_PLAYER_SYNC) {
                     handlePlayerSync(packet);
+                } else if (id == kPktAimSync) {
+                    handleAimSync(packet);
+                } else if (id == kPktMarkerSync) {
+                    handleMarkerSync(packet);
+                } else if (id == kPktBulletSync) {
+                    handleBulletSync(packet);
                 } else if (id == kPktVehicleSync) {
                     handleVehicleSync(packet);
                 } else if (id == kPktUnoccupiedSync) {
                     handleUnoccupiedSync(packet);
+                } else if (id == kPktTrailerSync) {
+                    handleTrailerSync(packet);
                 } else if (id == kPktPassengerSync) {
                     handlePassengerSync(packet);
                 } else if (id == kPktSampVoice) {
@@ -4418,6 +4756,10 @@ bool SampIOSSession::start(const std::string& host, unsigned short port, const s
         impl_->outgoingQueue.clear();
     }
     impl_->remotePeds.clear();
+    {
+        std::lock_guard<std::mutex> lock(impl_->scriptMapIconsMutex);
+        impl_->scriptMapIcons.clear();
+    }
     impl_->hasLocalSpawnInfo = false;
     impl_->localSpawnPending = false;
     impl_->localDeathSent = false;
