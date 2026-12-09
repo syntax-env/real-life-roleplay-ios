@@ -243,30 +243,9 @@ def apply_static_hooks(macho_path: str, config_path: str, output_path: str | Non
     if any(data[cave_start:total_end]):
         raise ValueError(f"__TEXT cave 0x{cave_start:x}..0x{total_end:x} is not zeroed; refusing to overwrite")
 
-    # 1. Apply static NOP / RET patches
-    for patch in static_patches:
-        name = patch["name"]
-        rva = parse_hex(patch["rva"])
-        kind = patch["kind"].lower()
-        expected = bytes(parse_hex(b) for b in patch.get("expected_bytes", []))
-        if expected and bytes(data[rva:rva + len(expected)]) != expected:
-            raise ValueError(f"static patch '{name}' signature mismatch at 0x{rva:x}")
-        if kind == "nop":
-            count = int(patch.get("count", 1))
-            for i in range(count):
-                struct.pack_into("<I", data, rva + i * 4, ARM64_NOP)
-            print(f"static-nop: {name} @ 0x{rva:x} x{count}")
-        elif kind == "ret":
-            struct.pack_into("<I", data, rva, ARM64_RET)
-            print(f"static-ret: {name} @ 0x{rva:x}")
-        elif kind == "bytes":
-            repl = bytes(parse_hex(b) for b in patch["replacement_bytes"])
-            data[rva:rva + len(repl)] = repl
-            print(f"static-bytes: {name} @ 0x{rva:x} ({len(repl)}B)")
-        else:
-            raise ValueError(f"unsupported static patch kind '{kind}'")
-
-    # 2. Emit W^X trampoline stubs + RLHK descriptor table
+    # Emit W^X trampoline stubs + RLHK descriptor table. Static patches were
+    # already applied and verified above; applying them again here would make a
+    # clean build fail because the original signature has been replaced.
     entries_blob = bytearray()
     for idx, hook in enumerate(hooks):
         name = hook["name"]

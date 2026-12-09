@@ -2418,10 +2418,20 @@ struct SampIOSSession::Impl {
 #if defined(__APPLE__)
         if (st.ped) {
             void* ped = st.ped;
+            const std::string animLib(lib);
+            const std::string animName(name);
+            const float animDelta = delta;
+            const bool animLoop = loop;
+            const bool animLockX = lockX;
+            const bool animLockY = lockY;
+            const bool animFreeze = freeze;
+            const int32_t animTimeMs = timeMs;
             st.hasPendingAnim = false;
-            runOnMainSync([&] {
+            runOnMainSync([ped, animLib, animName, animDelta, animLoop, animLockX,
+                           animLockY, animFreeze, animTimeMs] {
                 GTAIOSMappedEngine::shared().applyPedAnimation(
-                    ped, lib, name, delta, loop, lockX, lockY, freeze, timeMs);
+                    ped, animLib.c_str(), animName.c_str(), animDelta, animLoop,
+                    animLockX, animLockY, animFreeze, animTimeMs);
             });
         } else {
             st.hasPendingAnim = true;
