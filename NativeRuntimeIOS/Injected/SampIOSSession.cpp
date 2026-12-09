@@ -140,6 +140,7 @@ constexpr int kRpcSetPlayerWantedLevel = 133;
 constexpr uint8_t kPktVehicleSync = 200;
 constexpr uint8_t kPktAimSync = 203;
 constexpr uint8_t kPktBulletSync = 206;
+constexpr uint8_t kPktMarkerSync = 208;
 constexpr uint8_t kPktUnoccupiedSync = 209;
 constexpr uint8_t kPktTrailerSync = 210;
 constexpr uint8_t kPktPassengerSync = 211;
@@ -564,6 +565,8 @@ struct SampIOSSession::Impl {
     KillFeedCallback killFeedCallback;
     std::chrono::steady_clock::time_point lastAimSync{};
     std::chrono::steady_clock::time_point lastMoveTick{};
+    std::unordered_map<uint16_t, int32_t> globalPlayerMarkers;
+    std::mutex globalPlayerMarkersMutex;
     std::unordered_map<uint8_t, int32_t> scriptMapIcons; // iconSlot -> gtaHandle
     std::mutex scriptMapIconsMutex;
 
@@ -2827,6 +2830,20 @@ struct SampIOSSession::Impl {
         auto it = remotePeds.find(playerId);
         if (it == remotePeds.end()) return;
 #if defined(__APPLE__)
+        int32_t markerHandle = 0;
+        {
+            std::lock_guard<std::mutex> lock(globalPlayerMarkersMutex);
+            auto markerIt = globalPlayerMarkers.find(playerId);
+            if (markerIt != globalPlayerMarkers.end()) {
+                markerHandle = markerIt->second;
+                globalPlayerMarkers.erase(markerIt);
+            }
+        }
+        if (markerHandle) {
+            runOnMainSync([markerHandle] {
+                GTAIOSMappedEngine::shared().destroyScriptMapIcon(markerHandle);
+            });
+        }
         if (it->second.ped) {
             void* ped = it->second.ped;
             PedClothesIOS::shared().unbindPed(ped);
@@ -2852,10 +2869,16 @@ struct SampIOSSession::Impl {
         for (auto& entry : scriptPickups) if (entry.second.handle) pickups.push_back(entry.second.handle);
         std::vector<int32_t> icons;
         for (auto& entry : scriptMapIcons) if (entry.second) icons.push_back(entry.second);
+        std::vector<int32_t> globalMarkers;
+        {
+            std::lock_guard<std::mutex> lock(globalPlayerMarkersMutex);
+            for (auto& entry : globalPlayerMarkers) if (entry.second) globalMarkers.push_back(entry.second);
+        }
         const int32_t cp = activeCheckpointHandle;
         const int32_t rcp = activeRaceCheckpointHandle;
         RLStopAudioStream();
-        if (!peds.empty() || !vehs.empty() || !objs.empty() || !pickups.empty() || !icons.empty() || cp || rcp) {
+        if (!peds.empty() || !vehs.empty() || !objs.empty() || !pickups.empty() || !icons.empty() ||
+            !globalMarkers.empty() || cp || rcp) {
             runOnMainSync([&] {
                 auto& engine = GTAIOSMappedEngine::shared();
                 for (void* ped : peds) engine.destroyRemoteCivilianPed(ped);
@@ -2864,6 +2887,7 @@ struct SampIOSSession::Impl {
                 for (void* obj : objs) engine.destroyWorldObject(obj);
                 for (int32_t p : pickups) engine.destroyScriptPickup(p);
                 for (int32_t m : icons) engine.destroyScriptMapIcon(m);
+                for (int32_t m : globalMarkers) engine.destroyScriptMapIcon(m);
                 if (cp) engine.destroyScriptCheckpoint(cp);
                 if (rcp) engine.destroyScriptCheckpoint(rcp);
             });
@@ -2884,6 +2908,10 @@ struct SampIOSSession::Impl {
         {
             std::lock_guard<std::mutex> lock(scriptMapIconsMutex);
             scriptMapIcons.clear();
+        }
+        {
+            std::lock_guard<std::mutex> lock(globalPlayerMarkersMutex);
+            globalPlayerMarkers.clear();
         }
         remotePeds.clear();
         remoteVehicles.clear();
@@ -3068,6 +3096,56 @@ struct SampIOSSession::Impl {
             });
         }
 #endif
+    }
+
+    void handleMarkerSync(Packet* packet) {
+        if (!packet || !packet->data) return;
+        RakNet::BitStream bs(packet->data, packet->length, false);
+        if (packet->data[0] == ID_TIMESTAMP) {
+            if (packet->length <= 5) return;
+            bs.IgnoreBits(40);
+        }
+        uint8_t pktId = 0;
+        int32_t playerCount = 0;
+        if (!bs.Read(pktId) || pktId != kPktMarkerSync || !bs.Read(playerCount)) return;
+        if (playerCount < 0 || playerCount > 1004) return;
+
+        for (int32_t i = 0; i < playerCount; ++i) {
+            uint16_t playerId = kInvalidPlayerId;
+            bool active = false;
+            if (!bs.Read(playerId) || !bs.ReadCompressed(active)) return;
+            int16_t sx = 0, sy = 0, sz = 0;
+            if (active && (!bs.Read(sx) || !bs.Read(sy) || !bs.Read(sz))) return;
+            if (playerId == kInvalidPlayerId) continue;
+
+            int32_t oldHandle = 0;
+            {
+                std::lock_guard<std::mutex> lock(globalPlayerMarkersMutex);
+                auto it = globalPlayerMarkers.find(playerId);
+                if (it != globalPlayerMarkers.end()) oldHandle = it->second;
+                globalPlayerMarkers.erase(playerId);
+            }
+#if defined(__APPLE__)
+            const bool shouldShow = active;
+            int32_t newHandle = 0;
+            runOnMainSync([&] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                if (!engine.isWorldRunning()) return;
+                if (oldHandle) engine.destroyScriptMapIcon(oldHandle);
+                if (shouldShow) {
+                    // Global player markers use the standard SA-MP player blip type.
+                    newHandle = engine.createScriptMapIcon(
+                        static_cast<float>(sx), static_cast<float>(sy), static_cast<float>(sz), 0);
+                }
+            });
+            if (newHandle) {
+                std::lock_guard<std::mutex> lock(globalPlayerMarkersMutex);
+                globalPlayerMarkers[playerId] = newHandle;
+            }
+#else
+            (void)oldHandle;
+#endif
+        }
     }
 
     void handleUnoccupiedSync(Packet* packet) {
@@ -4513,6 +4591,8 @@ struct SampIOSSession::Impl {
                     handlePlayerSync(packet);
                 } else if (id == kPktAimSync) {
                     handleAimSync(packet);
+                } else if (id == kPktMarkerSync) {
+                    handleMarkerSync(packet);
                 } else if (id == kPktBulletSync) {
                     handleBulletSync(packet);
                 } else if (id == kPktVehicleSync) {
