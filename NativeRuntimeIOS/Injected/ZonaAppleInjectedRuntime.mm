@@ -211,7 +211,9 @@ static BOOL RLIsBikeModel(int modelId) {
 @property(nonatomic, assign) BOOL virtualKeysExpanded;
 @property(nonatomic, assign) BOOL pauseMenuHiddenActive;
 
-// Top-right Newthings HUD capsule (Voice Mic, Chat, Scoreboard, Passenger/Spawn, Menu)
+// Top-right Newthings HUD: money pill above the icon capsule.
+@property(nonatomic, strong) UIView *moneyPill;
+@property(nonatomic, strong) UILabel *moneyLabel;
 @property(nonatomic, strong) UIView *topRightCapsule;
 @property(nonatomic, strong) UIButton *micButton;
 
@@ -671,12 +673,37 @@ static BOOL RLIsBikeModel(int modelId) {
     self.fpsLabel.layer.zPosition = 9997;
     [window addSubview:self.fpsLabel];
 
-    // --- 3. Top-Right Compact Newthings HUD Capsule (Chat, Scoreboard, Vehicle/Spawn, Menu) ---
+    // --- 3. Upper-right money pill + compact Newthings HUD capsule ---
+    self.moneyPill = [UIView new];
+    self.moneyPill.backgroundColor = [UIColor colorWithRed:0.18 green:0.78 blue:0.70 alpha:0.72];
+    self.moneyPill.layer.cornerRadius = 19;
+    self.moneyPill.layer.borderWidth = 1;
+    self.moneyPill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+    self.moneyPill.translatesAutoresizingMaskIntoConstraints = NO;
+    self.moneyPill.layer.zPosition = 10000;
+    [window addSubview:self.moneyPill];
+
+    UILabel *moneyIcon = [UILabel new];
+    moneyIcon.text = @"$";
+    moneyIcon.textColor = [UIColor colorWithRed:0.15 green:0.82 blue:0.35 alpha:1.0];
+    moneyIcon.font = [UIFont systemFontOfSize:17 weight:UIFontWeightBlack];
+    moneyIcon.textAlignment = NSTextAlignmentCenter;
+    moneyIcon.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.moneyPill addSubview:moneyIcon];
+
+    self.moneyLabel = [UILabel new];
+    self.moneyLabel.text = @"$0";
+    self.moneyLabel.textColor = UIColor.whiteColor;
+    self.moneyLabel.font = [UIFont monospacedDigitSystemFontOfSize:16 weight:UIFontWeightBold];
+    self.moneyLabel.textAlignment = NSTextAlignmentRight;
+    self.moneyLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.moneyPill addSubview:self.moneyLabel];
+
     self.topRightCapsule = [UIView new];
-    self.topRightCapsule.backgroundColor = [UIColor colorWithRed:0.05 green:0.08 blue:0.15 alpha:0.74];
-    self.topRightCapsule.layer.cornerRadius = 17;
+    self.topRightCapsule.backgroundColor = [UIColor colorWithRed:0.18 green:0.78 blue:0.70 alpha:0.72];
+    self.topRightCapsule.layer.cornerRadius = 19;
     self.topRightCapsule.layer.borderWidth = 1;
-    self.topRightCapsule.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
+    self.topRightCapsule.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
     self.topRightCapsule.translatesAutoresizingMaskIntoConstraints = NO;
     self.topRightCapsule.layer.zPosition = 10000;
     [window addSubview:self.topRightCapsule];
@@ -922,11 +949,22 @@ static BOOL RLIsBikeModel(int modelId) {
         [self.fpsLabel.widthAnchor constraintEqualToConstant:56],
         [self.fpsLabel.heightAnchor constraintEqualToConstant:20],
 
-        // Top-right compact Newthings HUD capsule
+        // Upper-right money display and icon row, matching UI.png.
+        [self.moneyPill.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
+        [self.moneyPill.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
+        [self.moneyPill.widthAnchor constraintEqualToConstant:184],
+        [self.moneyPill.heightAnchor constraintEqualToConstant:38],
+        [moneyIcon.leadingAnchor constraintEqualToAnchor:self.moneyPill.leadingAnchor constant:14],
+        [moneyIcon.centerYAnchor constraintEqualToAnchor:self.moneyPill.centerYAnchor],
+        [moneyIcon.widthAnchor constraintEqualToConstant:22],
+        [self.moneyLabel.leadingAnchor constraintEqualToAnchor:moneyIcon.trailingAnchor constant:8],
+        [self.moneyLabel.trailingAnchor constraintEqualToAnchor:self.moneyPill.trailingAnchor constant:-14],
+        [self.moneyLabel.centerYAnchor constraintEqualToAnchor:self.moneyPill.centerYAnchor],
+
         [self.topRightCapsule.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
-        [self.topRightCapsule.topAnchor constraintEqualToAnchor:safe.topAnchor constant:10],
-        [self.topRightCapsule.widthAnchor constraintEqualToConstant:152],
-        [self.topRightCapsule.heightAnchor constraintEqualToConstant:34],
+        [self.topRightCapsule.topAnchor constraintEqualToAnchor:self.moneyPill.bottomAnchor constant:8],
+        [self.topRightCapsule.widthAnchor constraintEqualToConstant:184],
+        [self.topRightCapsule.heightAnchor constraintEqualToConstant:38],
 
         // Floating circular Voice Mic button (right-mid, above combat buttons)
         [self.micButton.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-130],
@@ -1085,6 +1123,7 @@ static BOOL RLIsBikeModel(int modelId) {
     self.dotsToggleButton.hidden = menuOpen;
     self.virtualKeysStrip.hidden = menuOpen ? YES : !self.virtualKeysExpanded;
     self.fpsLabel.hidden = menuOpen;
+    self.moneyPill.hidden = menuOpen;
     self.topRightCapsule.hidden = menuOpen;
     const BOOL spawned = (_session && _session->running() && _session->telemetry().spawned) ? YES : NO;
     self.micButton.hidden = menuOpen ? YES : !spawned;
@@ -1200,6 +1239,9 @@ static void RLSetOpenALMasterGain(float gain) {
             return;
         }
         const auto tel = strongSelf->_session->telemetry();
+        strongSelf.moneyLabel.text = [NSString stringWithFormat:@"$%d", MAX(0, tel.money)];
+        strongSelf.moneyPill.hidden = !tel.spawned;
+        strongSelf.topRightCapsule.hidden = !tel.spawned;
         static int sTrafficSuppressTick = 0;
         if (++sTrafficSuppressTick >= 10) { // every ~2s while connected, keep NPC traffic/gangs/radio off
             sTrafficSuppressTick = 0;
