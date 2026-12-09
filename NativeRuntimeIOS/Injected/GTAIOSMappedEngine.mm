@@ -1804,20 +1804,21 @@ bool GTAIOSMappedEngine::clearLocalAnimations() const {
 
 bool GTAIOSMappedEngine::applyPedAnimation(void* ped, const char* lib, const char* name, float delta,
                                            bool loop, bool lockX, bool lockY, bool freeze, int timeMs) const {
-    if (!isWorldRunning() || !ped || !lib || !name || !lib[0] || !name[0]) return false;
-    if (strcasecmp(name, "null") == 0) return true;
-    if (strcasecmp(lib, "SEX") == 0 || strcasecmp(lib, "SAMP") == 0) return false;
-    const int32_t actor = getPedHandle(ped);
-    if (!actor) return false;
-    if (strcasecmp(lib, "PED") != 0 && runScriptCommand(0x04EE, "s", lib) == 0) {
-        runScriptCommand(0x04ED, "s", lib); // REQUEST_ANIMATION
-        runScriptCommand(0x038B, "");       // LOAD_ALL_MODELS_NOW (synchronous)
-        if (runScriptCommand(0x04EE, "s", lib) == 0) return false;
-    }
-    const float useDelta = (std::isfinite(delta) && delta > 0.01f) ? delta : 4.1f;
-    runScriptCommand(0x0812, "issfiiiii", actor, name, lib, (double)useDelta,
-                     loop ? 1 : 0, lockX ? 1 : 0, lockY ? 1 : 0, freeze ? 1 : 0, timeMs);
-    return true;
+    // GTA SA iOS invokes CDefaultAnimCallback asynchronously while animation
+    // associations are being destroyed. Remote peds can be removed by the
+    // network session during that lifetime, so do not create remote-ped
+    // associations until a safe native lifetime bridge exists. Local-player
+    // animations continue through applyLocalAnimation().
+    (void)ped;
+    (void)lib;
+    (void)name;
+    (void)delta;
+    (void)loop;
+    (void)lockX;
+    (void)lockY;
+    (void)freeze;
+    (void)timeMs;
+    return false;
 }
 
 bool GTAIOSMappedEngine::clearPedAnimations(void* ped) const {
