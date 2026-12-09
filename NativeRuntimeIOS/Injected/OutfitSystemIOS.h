@@ -78,6 +78,7 @@ public:
     bool isAvailable();
     bool renderOutfitOnPed(void* ped, const PlayerOutfitStateIOS& outfit);
     void clearCaches();
+    void reloadCatalogs();
 
 private:
     OutfitSystemIOS() = default;

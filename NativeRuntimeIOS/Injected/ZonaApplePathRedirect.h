@@ -17,6 +17,8 @@ void ZACopyRecentFileLog(char *buf, size_t size);
 + (NSURL *)gameDataDirectory;
 + (nullable NSString *)redirectedPathForPath:(const char *)path;
 + (BOOL)hasMinimumGameData;
++ (BOOL)hasRelativeFile:(NSString *)relativePath;
++ (void)refreshInstalledGameData;
 + (NSString *)diagnosticSummary;
 @end
 

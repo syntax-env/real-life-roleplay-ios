@@ -1335,4 +1335,14 @@ void OutfitSystemIOS::clearCaches() {
     gTexLru.clear();
 }
 
+void OutfitSystemIOS::reloadCatalogs() {
+    clearCaches();
+    gMaleCat = GenderCatalog{};
+    gFemaleCat = GenderCatalog{};
+    gTattooDefs.clear();
+    gTattooDefsLoaded = false;
+    gCatalogAttempted = false;
+    gCatalogLoaded = false;
+}
+
 } // namespace zonaapple

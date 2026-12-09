@@ -1,6 +1,9 @@
 #import "ZonaAppleDataSync.h"
 #import "ZonaApplePathRedirect.h"
+#import "OutfitSystemIOS.h"
+#import <UIKit/UIKit.h>
 #import <CommonCrypto/CommonDigest.h>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -13,6 +16,33 @@ static NSString * const ZAGitHubBrowserUA =
 
 static NSString *ZAFormatMB(unsigned long long bytes) {
     return [NSString stringWithFormat:@"%.1f MB", (double)bytes / (1024.0 * 1024.0)];
+}
+
+static NSString *ZAFormatETA(double seconds) {
+    if (!isfinite(seconds) || seconds <= 0.0 || seconds > 86400.0) return @"";
+    long s = (long)llround(seconds);
+    if (s < 60) return [NSString stringWithFormat:@"%lds", s];
+    long m = s / 60;
+    long remS = s % 60;
+    if (m < 60) return [NSString stringWithFormat:@"%ldm %02lds", m, remS];
+    long h = m / 60;
+    long remM = m % 60;
+    return [NSString stringWithFormat:@"%ldh %02ldm", h, remM];
+}
+
+static unsigned long long ZAAvailableDiskBytes(NSURL *dirURL) {
+    if (dirURL) {
+        NSNumber *avail = nil;
+        if ([dirURL getResourceValue:&avail forKey:NSURLVolumeAvailableCapacityForImportantUsageKey error:nil] && avail) {
+            return [avail unsignedLongLongValue];
+        }
+        if ([dirURL getResourceValue:&avail forKey:NSURLVolumeAvailableCapacityKey error:nil] && avail) {
+            return [avail unsignedLongLongValue];
+        }
+    }
+    NSDictionary *attrs = [NSFileManager.defaultManager attributesOfFileSystemForPath:NSHomeDirectory() error:nil];
+    NSNumber *freeSize = attrs[NSFileSystemFreeSize];
+    return freeSize ? [freeSize unsignedLongLongValue] : 0;
 }
 
 static BOOL ZAIsGitHubConfigURL(NSURL *url) {
@@ -101,11 +131,23 @@ static NSString *ZANormalizeZipEntryPath(NSString *rawPath) {
 
 // GitHub app.json ZIP package mode (Android GameDataManager parity)
 @property(nonatomic, assign) BOOL zipPackageMode;
+@property(nonatomic, assign) BOOL forceRedownload;
 @property(nonatomic, strong) NSArray<NSDictionary *> *pendingZipPackages;
 @property(nonatomic, assign) NSUInteger pendingZipIndex;
+@property(nonatomic, copy) NSString *activeZipKind;
+@property(nonatomic, copy) NSString *activeZipVersion;
 @property(nonatomic, copy) NSString *activeZipLabel;
 @property(nonatomic, copy) NSString *activeZipSourceURL;
+@property(nonatomic, copy) NSString *activeZipSHA;
+@property(nonatomic, copy) NSString *activeZipSentinel;
 @property(nonatomic, assign) unsigned long long activeZipExpectedSize;
+@property(nonatomic, assign) BOOL activeZipUsedResume;
+
+// Background task + speed/ETA tracking
+@property(nonatomic, assign) UIBackgroundTaskIdentifier bgTaskId;
+@property(nonatomic, assign) NSTimeInterval lastSpeedTimestamp;
+@property(nonatomic, assign) unsigned long long lastSpeedBytes;
+@property(nonatomic, assign) double smoothedBytesPerSec;
 
 @property(nonatomic, assign) BOOL cancelled;
 @property(nonatomic, assign) BOOL finished;
@@ -138,6 +180,16 @@ static NSString *ZANormalizeZipEntryPath(NSString *rawPath) {
     return rev.length ? rev : nil;
 }
 
++ (void)clearInstalledMarkers {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSURL *root = self.gameDataDirectory;
+    [fm removeItemAtURL:[root URLByAppendingPathComponent:@".zonaapple_ready.json"] error:nil];
+    [fm removeItemAtURL:[root URLByAppendingPathComponent:@".za-resume-base.dat"] error:nil];
+    [fm removeItemAtURL:[root URLByAppendingPathComponent:@".za-resume-base.meta"] error:nil];
+    [fm removeItemAtURL:[root URLByAppendingPathComponent:@".za-resume-mod.dat"] error:nil];
+    [fm removeItemAtURL:[root URLByAppendingPathComponent:@".za-resume-mod.meta"] error:nil];
+}
+
 #pragma mark - GitHub app.json Config Parsing (Android Parity)
 
 + (NSDictionary *)extractGitHubPackageInfo:(NSDictionary *)config {
@@ -151,11 +203,15 @@ static NSString *ZANormalizeZipEntryPath(NSString *rawPath) {
     NSString *dataVer = ZAStrField(config, @"ios_data_version");
     if (!dataVer.length) dataVer = @"1";
     unsigned long long dataSize = ZAU64Field(config, @"ios_data_size");
+    NSString *dataSha = [ZAStrField(config, @"ios_data_sha256") lowercaseString];
+    NSString *dataSentinel = ZAStrField(config, @"ios_data_sentinel");
 
     NSString *modUrl = ZAStrField(config, @"ios_mod_url");
     NSString *modVer = ZAStrField(config, @"ios_mod_version");
     if (modUrl.length && !modVer.length) modVer = @"1";
     unsigned long long modSize = ZAU64Field(config, @"ios_mod_size");
+    NSString *modSha = [ZAStrField(config, @"ios_mod_sha256") lowercaseString];
+    NSString *modSentinel = ZAStrField(config, @"ios_mod_sentinel");
 
     // Persist optional remote metadata (Discord invite + remote server endpoint) from app.json
     NSString *discord = ZAStrField(config, @"discord");
@@ -178,13 +234,25 @@ static NSString *ZANormalizeZipEntryPath(NSString *rawPath) {
         @"data_url": dataUrl ?: @"",
         @"data_version": dataVer ?: @"1",
         @"data_size": @(dataSize),
+        @"data_sha256": dataSha ?: @"",
+        @"data_sentinel": dataSentinel ?: @"",
         @"mod_url": modUrl ?: @"",
         @"mod_version": modVer ?: @"",
         @"mod_size": @(modSize),
+        @"mod_sha256": modSha ?: @"",
+        @"mod_sentinel": modSentinel ?: @"",
     };
 }
 
 - (void)checkUpdateAvailableFromAPI:(NSURL *)apiBaseURL completion:(ZAUpdateCheckCompletion)completion {
+    if (!completion) return;
+    [self inspectUpdateFromAPI:apiBaseURL completion:^(BOOL needsUpdate, unsigned long long downloadBytes, NSString * _Nullable remoteRevision, NSString *summary) {
+        (void)downloadBytes;
+        completion(needsUpdate, remoteRevision, summary);
+    }];
+}
+
+- (void)inspectUpdateFromAPI:(NSURL *)apiBaseURL completion:(ZAUpdateInspectCompletion)completion {
     if (!completion) return;
 
     if (ZAIsGitHubConfigURL(apiBaseURL)) {
@@ -198,7 +266,7 @@ static NSString *ZANormalizeZipEntryPath(NSString *rawPath) {
             if (error || !data) {
                 BOOL ready = [ZonaAppleDataSync isGameDataReady];
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    completion(!ready, nil, ready ? @"Offline; using verified local game data." : @"Cannot reach GitHub app.json.");
+                    completion(!ready, 0, nil, ready ? @"Offline; using verified local game data." : @"Cannot reach GitHub app.json.");
                 });
                 return;
             }
@@ -207,7 +275,7 @@ static NSString *ZANormalizeZipEntryPath(NSString *rawPath) {
             if (!json) {
                 BOOL ready = [ZonaAppleDataSync isGameDataReady];
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    completion(!ready, nil, ready ? @"Using verified local game data." : @"Invalid app.json format.");
+                    completion(!ready, 0, nil, ready ? @"Using verified local game data." : @"Invalid app.json format.");
                 });
                 return;
             }
@@ -215,16 +283,23 @@ static NSString *ZANormalizeZipEntryPath(NSString *rawPath) {
             NSDictionary *info = [ZonaAppleDataSync extractGitHubPackageInfo:json];
             if (![info[@"online"] boolValue]) {
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    completion(YES, nil, @"Maintenance: Server / launcher is undergoing maintenance.");
+                    completion(YES, 0, nil, @"Maintenance: Server / launcher is undergoing maintenance.");
                 });
                 return;
             }
 
             NSString *remoteDataVer = info[@"data_version"];
+            NSString *dataSentinel = info[@"data_sentinel"];
+            unsigned long long dataSize = [info[@"data_size"] unsignedLongLongValue];
             NSString *remoteModUrl = info[@"mod_url"];
             NSString *remoteModVer = info[@"mod_version"];
+            NSString *modSentinel = info[@"mod_sentinel"];
+            unsigned long long modSize = [info[@"mod_size"] unsignedLongLongValue];
 
             BOOL hasData = [ZonaAppleDataSync isGameDataReady];
+            if (hasData && dataSentinel.length && ![ZonaApplePathRedirect hasRelativeFile:dataSentinel]) {
+                hasData = NO;
+            }
             NSString *localDataVer = [ZonaAppleDataSync installedRevision] ?: @"";
             NSString *localModVer = [ZonaAppleDataSync installedModRevision] ?: @"";
 
@@ -234,14 +309,17 @@ static NSString *ZANormalizeZipEntryPath(NSString *rawPath) {
             if (hasData && localDataVer.length == 0) {
                 needsBase = NO;
             }
-            BOOL needsMod = (remoteModUrl.length > 0) && ![localModVer isEqualToString:remoteModVer];
+            BOOL modSentinelMissing = (modSentinel.length > 0 && ![ZonaApplePathRedirect hasRelativeFile:modSentinel]);
+            BOOL needsMod = (remoteModUrl.length > 0) && (![localModVer isEqualToString:remoteModVer] || modSentinelMissing);
             BOOL needsUpdate = needsBase || needsMod;
 
+            unsigned long long dlBytes = (needsBase ? dataSize : 0) + (needsMod ? modSize : 0);
             NSString *msg = needsUpdate
-                ? (needsBase ? @"Downloading iOS game data package..." : @"Updating iOS mod pack...")
+                ? (needsBase ? [NSString stringWithFormat:@"iOS Game Data v%@ update required.", remoteDataVer]
+                             : [NSString stringWithFormat:@"RealLife Mod Pack v%@ update available.", remoteModVer])
                 : @"Game data is up to date.";
             dispatch_async(dispatch_get_main_queue(), ^{
-                completion(needsUpdate, remoteDataVer, msg);
+                completion(needsUpdate, dlBytes, remoteDataVer, msg);
             });
         }];
         [task resume];
@@ -250,7 +328,7 @@ static NSString *ZANormalizeZipEntryPath(NSString *rawPath) {
 
     if (![ZonaAppleDataSync isGameDataReady]) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            completion(YES, nil, @"Game data not installed yet. Downloading from API...");
+            completion(YES, 0, nil, @"Game data not installed yet. Downloading from API...");
         });
         return;
     }
@@ -263,14 +341,14 @@ static NSString *ZANormalizeZipEntryPath(NSString *rawPath) {
     NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         if (error || !data) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                completion(NO, nil, @"API unreachable; using verified local game data.");
+                completion(NO, 0, nil, @"API unreachable; using verified local game data.");
             });
             return;
         }
         NSHTTPURLResponse *http = [response isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)response : nil;
         if (http && (http.statusCode < 200 || http.statusCode >= 300)) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                completion(NO, nil, @"Using verified local game data.");
+                completion(NO, 0, nil, @"Using verified local game data.");
             });
             return;
         }
@@ -280,35 +358,144 @@ static NSString *ZANormalizeZipEntryPath(NSString *rawPath) {
         BOOL dataReady = [json[@"data_ready"] respondsToSelector:@selector(boolValue)] ? [json[@"data_ready"] boolValue] : YES;
         if (!dataReady || remoteRev.length == 0) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                completion(NO, nil, @"Using verified local game data.");
+                completion(NO, 0, nil, @"Using verified local game data.");
             });
             return;
         }
         BOOL needsUpdate = (localRev.length == 0) || ![localRev isEqualToString:remoteRev];
         NSString *msg = needsUpdate ? @"Game data update available. Syncing changed files..." : @"Game data is up to date.";
         dispatch_async(dispatch_get_main_queue(), ^{
-            completion(needsUpdate, remoteRev, msg);
+            completion(needsUpdate, 0, remoteRev, msg);
         });
     }];
     [task resume];
 }
 
+- (void)beginSyncBackgroundTask {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.bgTaskId != UIBackgroundTaskInvalid && self.bgTaskId != 0) return;
+        __weak ZonaAppleDataSync *weakSelf = self;
+        self.bgTaskId = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"RealLifeDataSync" expirationHandler:^{
+            ZonaAppleDataSync *strongSelf = weakSelf;
+            if (!strongSelf) return;
+            [strongSelf endSyncBackgroundTask];
+        }];
+    });
+}
+
+- (void)endSyncBackgroundTask {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.bgTaskId != UIBackgroundTaskInvalid && self.bgTaskId != 0) {
+            UIBackgroundTaskIdentifier tid = self.bgTaskId;
+            self.bgTaskId = UIBackgroundTaskInvalid;
+            [UIApplication.sharedApplication endBackgroundTask:tid];
+        }
+    });
+}
+
+- (NSURL *)resumeDataURLForKind:(NSString *)kind {
+    NSString *tag = (kind.length ? kind : @"base");
+    NSURL *root = self.syncRoot ?: ZonaAppleDataSync.gameDataDirectory;
+    return [root URLByAppendingPathComponent:[NSString stringWithFormat:@".za-resume-%@.dat", tag]];
+}
+
+- (NSURL *)resumeMetaURLForKind:(NSString *)kind {
+    NSString *tag = (kind.length ? kind : @"base");
+    NSURL *root = self.syncRoot ?: ZonaAppleDataSync.gameDataDirectory;
+    return [root URLByAppendingPathComponent:[NSString stringWithFormat:@".za-resume-%@.meta", tag]];
+}
+
+- (void)saveResumeData:(NSData *)resumeData forKind:(NSString *)kind sourceURL:(NSString *)sourceURL version:(NSString *)version {
+    if (!resumeData.length || !kind.length) return;
+    [resumeData writeToURL:[self resumeDataURLForKind:kind] atomically:YES];
+    NSDictionary *meta = @{ @"url": sourceURL ?: @"", @"version": version ?: @"" };
+    NSData *metaData = [NSJSONSerialization dataWithJSONObject:meta options:0 error:nil];
+    if (metaData) [metaData writeToURL:[self resumeMetaURLForKind:kind] atomically:YES];
+}
+
+- (nullable NSData *)loadValidResumeDataForKind:(NSString *)kind sourceURL:(NSString *)sourceURL version:(NSString *)version {
+    if (!kind.length) return nil;
+    NSData *metaBytes = [NSData dataWithContentsOfURL:[self resumeMetaURLForKind:kind]];
+    if (!metaBytes.length) return nil;
+    id parsed = [NSJSONSerialization JSONObjectWithData:metaBytes options:0 error:nil];
+    NSDictionary *meta = [parsed isKindOfClass:NSDictionary.class] ? (NSDictionary *)parsed : nil;
+    if (!meta) return nil;
+    if (![(meta[@"url"] ?: @"") isEqualToString:(sourceURL ?: @"")] ||
+        ![(meta[@"version"] ?: @"") isEqualToString:(version ?: @"")]) {
+        [self clearResumeDataForKind:kind];
+        return nil;
+    }
+    NSData *resume = [NSData dataWithContentsOfURL:[self resumeDataURLForKind:kind]];
+    return resume.length ? resume : nil;
+}
+
+- (void)clearResumeDataForKind:(NSString *)kind {
+    if (!kind.length) return;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    [fm removeItemAtURL:[self resumeDataURLForKind:kind] error:nil];
+    [fm removeItemAtURL:[self resumeMetaURLForKind:kind] error:nil];
+}
+
+- (void)commitMarkerFieldForKind:(NSString *)kind version:(NSString *)version {
+    NSMutableDictionary *marker = [[ZonaAppleDataSync installedMarkerDict] mutableCopy];
+    if ([kind isEqualToString:@"base"]) {
+        marker[@"revision"] = version ?: @"";
+    } else if ([kind isEqualToString:@"mod"]) {
+        marker[@"mod_version"] = version ?: @"";
+    }
+    marker[@"files"] = @(self.totalManifestFiles);
+    marker[@"verified_at"] = @((long long)[NSDate.date timeIntervalSince1970]);
+    marker[@"runtime"] = @"RealLifeRoleplay-iOS";
+    NSData *markerData = [NSJSONSerialization dataWithJSONObject:marker options:0 error:nil];
+    if (markerData) {
+        NSURL *root = self.syncRoot ?: ZonaAppleDataSync.gameDataDirectory;
+        [markerData writeToURL:[root URLByAppendingPathComponent:@".zonaapple_ready.json"] options:NSDataWritingAtomic error:nil];
+    }
+}
+
 - (void)cancelSync {
     self.cancelled = YES;
+    NSURLSessionDownloadTask *task = self.activeTask;
     self.activeTask = nil;
-    [self.downloadSession invalidateAndCancel];
-    self.downloadSession = nil;
-    self.downloadQueue = nil;
+    if (task && self.zipPackageMode && self.activeZipKind.length) {
+        NSString *kind = [self.activeZipKind copy];
+        NSString *srcUrl = [self.activeZipSourceURL copy];
+        NSString *ver = [self.activeZipVersion copy];
+        NSURLSession *sess = self.downloadSession;
+        self.downloadSession = nil;
+        self.downloadQueue = nil;
+        [task cancelByProducingResumeData:^(NSData * _Nullable resumeData) {
+            if (resumeData.length) {
+                [self saveResumeData:resumeData forKind:kind sourceURL:srcUrl version:ver];
+            }
+            [sess invalidateAndCancel];
+        }];
+    } else {
+        [self.downloadSession invalidateAndCancel];
+        self.downloadSession = nil;
+        self.downloadQueue = nil;
+    }
+    [self endSyncBackgroundTask];
 }
 
 - (void)syncFromAPI:(NSURL *)apiBaseURL progress:(ZADataProgress)progress completion:(ZADataCompletion)completion {
+    [self syncFromAPI:apiBaseURL forceRedownload:NO progress:progress completion:completion];
+}
+
+- (void)syncFromAPI:(NSURL *)apiBaseURL forceRedownload:(BOOL)forceRedownload progress:(ZADataProgress)progress completion:(ZADataCompletion)completion {
     [self cancelSync];
     self.cancelled = NO;
     self.finished = NO;
+    self.forceRedownload = forceRedownload;
     self.zipPackageMode = ZAIsGitHubConfigURL(apiBaseURL);
     self.activeProgress = progress;
     self.activeCompletion = completion;
     self.lastProgressEmit = 0;
+    self.totalManifestFiles = 0;
+    self.lastSpeedTimestamp = 0;
+    self.lastSpeedBytes = 0;
+    self.smoothedBytesPerSec = 0;
+    [self beginSyncBackgroundTask];
 
     if (self.zipPackageMode) {
         [self emitProgress:0.02 message:@"Checking GitHub app.json configuration..."];
@@ -370,9 +557,13 @@ static NSString *ZANormalizeZipEntryPath(NSString *rawPath) {
         NSString *dataUrl = info[@"data_url"];
         NSString *dataVer = info[@"data_version"];
         NSNumber *dataSize = info[@"data_size"];
+        NSString *dataSha = info[@"data_sha256"];
+        NSString *dataSentinel = info[@"data_sentinel"];
         NSString *modUrl = info[@"mod_url"];
         NSString *modVer = info[@"mod_version"];
         NSNumber *modSize = info[@"mod_size"];
+        NSString *modSha = info[@"mod_sha256"];
+        NSString *modSentinel = info[@"mod_sentinel"];
 
         NSURL *root = ZonaAppleDataSync.gameDataDirectory;
         NSError *dirError = nil;
@@ -388,12 +579,16 @@ static NSString *ZANormalizeZipEntryPath(NSString *rawPath) {
         self.syncModRevision = modVer;
 
         BOOL hasData = [ZonaAppleDataSync isGameDataReady];
+        if (hasData && dataSentinel.length && ![ZonaApplePathRedirect hasRelativeFile:dataSentinel]) {
+            hasData = NO;
+        }
         NSString *localDataVer = [ZonaAppleDataSync installedRevision] ?: @"";
         NSString *localModVer = [ZonaAppleDataSync installedModRevision] ?: @"";
 
-        BOOL needsBase = !hasData || (localDataVer.length > 0 && ![localDataVer isEqualToString:dataVer]);
-        if (hasData && localDataVer.length == 0) needsBase = NO;
-        BOOL needsMod = (modUrl.length > 0) && ![localModVer isEqualToString:modVer];
+        BOOL needsBase = self.forceRedownload || !hasData || (localDataVer.length > 0 && ![localDataVer isEqualToString:dataVer]);
+        if (!self.forceRedownload && hasData && localDataVer.length == 0) needsBase = NO;
+        BOOL modSentinelMissing = (modSentinel.length > 0 && ![ZonaApplePathRedirect hasRelativeFile:modSentinel]);
+        BOOL needsMod = (modUrl.length > 0) && (self.forceRedownload || ![localModVer isEqualToString:modVer] || modSentinelMissing);
 
         NSMutableArray<NSDictionary *> *pkgs = [NSMutableArray array];
         if (needsBase) {
@@ -402,16 +597,24 @@ static NSString *ZANormalizeZipEntryPath(NSString *rawPath) {
                 return;
             }
             [pkgs addObject:@{
+                @"kind": @"base",
+                @"version": dataVer ?: @"1",
                 @"label": [NSString stringWithFormat:@"iOS Game Data v%@", dataVer],
                 @"url": dataUrl,
-                @"size": dataSize ?: @(0)
+                @"size": dataSize ?: @(0),
+                @"sha256": dataSha ?: @"",
+                @"sentinel": dataSentinel ?: @""
             }];
         }
         if (needsMod) {
             [pkgs addObject:@{
+                @"kind": @"mod",
+                @"version": modVer ?: @"1",
                 @"label": [NSString stringWithFormat:@"RealLife Mod Pack v%@", modVer],
                 @"url": modUrl,
-                @"size": modSize ?: @(0)
+                @"size": modSize ?: @(0),
+                @"sha256": modSha ?: @"",
+                @"sentinel": modSentinel ?: @""
             }];
         }
 
@@ -424,10 +627,12 @@ static NSString *ZANormalizeZipEntryPath(NSString *rawPath) {
         self.pendingZipIndex = 0;
         self.currentAttempt = 1;
 
-        NSURLSessionConfiguration *dlCfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        NSURLSessionConfiguration *dlCfg = [NSURLSessionConfiguration defaultSessionConfiguration];
         dlCfg.URLCache = nil;
-        dlCfg.timeoutIntervalForRequest = 45.0;
-        dlCfg.timeoutIntervalForResource = 1800.0;
+        dlCfg.waitsForConnectivity = YES;
+        dlCfg.allowsCellularAccess = YES;
+        dlCfg.timeoutIntervalForRequest = 60.0;
+        dlCfg.timeoutIntervalForResource = 3600.0;
         dlCfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
         dlCfg.HTTPAdditionalHeaders = @{@"User-Agent": ZAGitHubBrowserUA};
 
@@ -456,9 +661,43 @@ static NSString *ZANormalizeZipEntryPath(NSString *rawPath) {
     }
 
     NSDictionary *pkg = self.pendingZipPackages[self.pendingZipIndex];
+    self.activeZipKind = pkg[@"kind"] ?: @"base";
+    self.activeZipVersion = pkg[@"version"] ?: @"1";
     self.activeZipLabel = pkg[@"label"] ?: @"Game Data";
     self.activeZipSourceURL = pkg[@"url"] ?: @"";
     self.activeZipExpectedSize = [pkg[@"size"] unsignedLongLongValue];
+    self.activeZipSHA = [pkg[@"sha256"] isKindOfClass:NSString.class] ? pkg[@"sha256"] : @"";
+    self.activeZipSentinel = [pkg[@"sentinel"] isKindOfClass:NSString.class] ? pkg[@"sentinel"] : @"";
+    self.activeZipUsedResume = NO;
+    self.lastSpeedTimestamp = 0;
+    self.lastSpeedBytes = 0;
+    self.smoothedBytesPerSec = 0;
+
+    // Pre-check available disk space (~2x ZIP size + 64 MB headroom for safe extraction)
+    if (self.activeZipExpectedSize > 0) {
+        unsigned long long avail = ZAAvailableDiskBytes(self.syncRoot);
+        unsigned long long required = self.activeZipExpectedSize * 2ULL + 64ULL * 1024ULL * 1024ULL;
+        if (avail > 0 && avail < required) {
+            [self finishSyncOK:NO message:[NSString stringWithFormat:@"Not enough free storage for %@ (need %@, available %@).",
+                                           self.activeZipLabel, ZAFormatMB(required), ZAFormatMB(avail)]];
+            return;
+        }
+    }
+
+    // Resume from persisted NSURLSession resumeData if available for the same package + version
+    if (!self.forceRedownload) {
+        NSData *resumeData = [self loadValidResumeDataForKind:self.activeZipKind
+                                                    sourceURL:self.activeZipSourceURL
+                                                      version:self.activeZipVersion];
+        if (resumeData.length && self.downloadSession) {
+            self.activeZipUsedResume = YES;
+            [self emitProgress:0.06 message:[NSString stringWithFormat:@"Resuming %@...", self.activeZipLabel]];
+            NSURLSessionDownloadTask *task = [self.downloadSession downloadTaskWithResumeData:resumeData];
+            self.activeTask = task;
+            [task resume];
+            return;
+        }
+    }
 
     [self emitProgress:0.04 message:[NSString stringWithFormat:@"Resolving %@...", self.activeZipLabel]];
 
@@ -1083,11 +1322,34 @@ totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
         unsigned long long expected = totalBytesExpectedToWrite > 0
             ? (unsigned long long)totalBytesExpectedToWrite
             : self.activeZipExpectedSize;
+
+        // Smoothed download speed (bytes/sec) and ETA
+        if (self.lastSpeedTimestamp > 0 && now > self.lastSpeedTimestamp && written >= self.lastSpeedBytes) {
+            double dt = now - self.lastSpeedTimestamp;
+            double instSpeed = (double)(written - self.lastSpeedBytes) / dt;
+            if (self.smoothedBytesPerSec <= 0.0) self.smoothedBytesPerSec = instSpeed;
+            else self.smoothedBytesPerSec = 0.72 * self.smoothedBytesPerSec + 0.28 * instSpeed;
+        }
+        self.lastSpeedTimestamp = now;
+        self.lastSpeedBytes = written;
+
         double frac = expected > 0 ? MIN(1.0, (double)written / (double)expected) : 0.25;
         double overall = 0.06 + 0.66 * frac;
-        NSString *msg = expected > 0
-            ? [NSString stringWithFormat:@"Downloading %@ • %@ / %@", self.activeZipLabel ?: @"Game Data", ZAFormatMB(written), ZAFormatMB(expected)]
-            : [NSString stringWithFormat:@"Downloading %@ • %@", self.activeZipLabel ?: @"Game Data", ZAFormatMB(written)];
+
+        NSMutableString *msg = [NSMutableString stringWithFormat:@"Downloading %@", self.activeZipLabel ?: @"Game Data"];
+        if (expected > 0) {
+            [msg appendFormat:@" • %@ / %@", ZAFormatMB(written), ZAFormatMB(expected)];
+        } else {
+            [msg appendFormat:@" • %@", ZAFormatMB(written)];
+        }
+        if (self.smoothedBytesPerSec >= 1024.0) {
+            double mbps = self.smoothedBytesPerSec / (1024.0 * 1024.0);
+            [msg appendFormat:@" • %.1f MB/s", mbps];
+            if (expected > written) {
+                NSString *eta = ZAFormatETA((double)(expected - written) / self.smoothedBytesPerSec);
+                if (eta.length) [msg appendFormat:@" • ETA %@", eta];
+            }
+        }
         [self emitProgress:overall message:msg];
         return;
     }
@@ -1113,10 +1375,12 @@ didFinishDownloadingToURL:(NSURL *)location {
         NSHTTPURLResponse *http = [downloadTask.response isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)downloadTask.response : nil;
         if (self.zipPackageMode) {
             if (http && (http.statusCode < 200 || http.statusCode >= 300)) {
+                [self clearResumeDataForKind:self.activeZipKind];
                 [self retryOrFailZipWithMessage:[NSString stringWithFormat:@"HTTP %ld downloading %@", (long)http.statusCode, self.activeZipLabel]];
                 return;
             }
             if (!location) {
+                [self clearResumeDataForKind:self.activeZipKind];
                 [self retryOrFailZipWithMessage:@"Missing downloaded ZIP temp file."];
                 return;
             }
@@ -1130,17 +1394,54 @@ didFinishDownloadingToURL:(NSURL *)location {
                 return;
             }
 
+            // Verify downloaded ZIP size and optional SHA-256 before extracting
+            [self emitProgress:0.70 message:[NSString stringWithFormat:@"Verifying %@...", self.activeZipLabel ?: @"Game Data"]];
+            if (self.activeZipExpectedSize > 0) {
+                NSDictionary *attrs = [fm attributesOfItemAtPath:stagingZip.path error:nil];
+                unsigned long long actualSize = [attrs[NSFileSize] unsignedLongLongValue];
+                if (actualSize != self.activeZipExpectedSize) {
+                    [fm removeItemAtURL:stagingZip error:nil];
+                    [self clearResumeDataForKind:self.activeZipKind];
+                    [self retryOrFailZipWithMessage:[NSString stringWithFormat:@"Size mismatch for %@ (got %@, expected %@).",
+                                                     self.activeZipLabel, ZAFormatMB(actualSize), ZAFormatMB(self.activeZipExpectedSize)]];
+                    return;
+                }
+            }
+            if (self.activeZipSHA.length == 64) {
+                NSString *actualSha = [[self sha256:stagingZip] lowercaseString];
+                if (![actualSha isEqualToString:self.activeZipSHA]) {
+                    [fm removeItemAtURL:stagingZip error:nil];
+                    [self clearResumeDataForKind:self.activeZipKind];
+                    [self retryOrFailZipWithMessage:[NSString stringWithFormat:@"SHA-256 verification failed for %@.", self.activeZipLabel]];
+                    return;
+                }
+            }
+
             [self emitProgress:0.72 message:[NSString stringWithFormat:@"Extracting %@...", self.activeZipLabel ?: @"Game Data"]];
             NSUInteger extractedCount = 0;
             NSString *extractErr = nil;
             BOOL ok = [self extractZipAtPath:stagingZip.path toRootURL:self.syncRoot extractedCount:&extractedCount errorMessage:&extractErr];
             [fm removeItemAtURL:stagingZip error:nil];
             if (!ok) {
+                [self clearResumeDataForKind:self.activeZipKind];
                 [self retryOrFailZipWithMessage:extractErr ?: @"ZIP extraction failed."];
                 return;
             }
 
+            if (self.activeZipSentinel.length && ![ZonaApplePathRedirect hasRelativeFile:self.activeZipSentinel]) {
+                [self clearResumeDataForKind:self.activeZipKind];
+                [self retryOrFailZipWithMessage:[NSString stringWithFormat:@"%@ extracted, but expected file %@ is missing.",
+                                                 self.activeZipLabel, self.activeZipSentinel]];
+                return;
+            }
+
+            // Package succeeded: clear resume state, refresh gta.dat / outfit catalogs, and commit marker per package
+            // so a subsequent mod failure never forces re-downloading the base package.
+            [self clearResumeDataForKind:self.activeZipKind];
             self.totalManifestFiles += extractedCount;
+            [ZonaApplePathRedirect refreshInstalledGameData];
+            [self commitMarkerFieldForKind:self.activeZipKind version:self.activeZipVersion];
+
             self.activeTask = nil;
             self.pendingZipIndex += 1;
             self.currentAttempt = 1;
@@ -1198,6 +1499,16 @@ didFinishDownloadingToURL:(NSURL *)location {
     (void)session;
     if (!error || self.cancelled || self.finished || task != self.activeTask) return;
     if (self.zipPackageMode) {
+        NSData *resumeData = error.userInfo[NSURLSessionDownloadTaskResumeData];
+        if (resumeData.length && self.activeZipKind.length) {
+            [self saveResumeData:resumeData
+                         forKind:self.activeZipKind
+                       sourceURL:self.activeZipSourceURL
+                         version:self.activeZipVersion];
+        } else if (self.activeZipUsedResume) {
+            // Stale resume link (e.g. expired MediaFire URL): discard so retry resolves a fresh URL.
+            [self clearResumeDataForKind:self.activeZipKind];
+        }
         [self retryOrFailZipWithMessage:[NSString stringWithFormat:@"Failed downloading %@: %@", self.activeZipLabel ?: @"package", error.localizedDescription]];
         return;
     }
@@ -1207,18 +1518,22 @@ didFinishDownloadingToURL:(NSURL *)location {
 #pragma mark - Finalize & Helpers
 
 - (void)finalizeSync {
+    [ZonaApplePathRedirect refreshInstalledGameData];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        zonaapple::OutfitSystemIOS::shared().reloadCatalogs();
+    });
+
     if (![ZonaAppleDataSync isGameDataReady]) {
         [self finishSyncOK:NO message:[NSString stringWithFormat:@"Download finished, but %@", ZonaAppleDataSync.gameDataDiagnostic]];
         return;
     }
 
-    NSDictionary *marker = @{
-        @"revision": self.syncRevision ?: @"",
-        @"mod_version": self.syncModRevision ?: @"",
-        @"files": @(self.totalManifestFiles),
-        @"verified_at": @((long long)[NSDate.date timeIntervalSince1970]),
-        @"runtime": @"RealLifeRoleplay-iOS"
-    };
+    NSMutableDictionary *marker = [[ZonaAppleDataSync installedMarkerDict] mutableCopy];
+    if (self.syncRevision.length) marker[@"revision"] = self.syncRevision;
+    if (self.syncModRevision.length) marker[@"mod_version"] = self.syncModRevision;
+    marker[@"files"] = @(self.totalManifestFiles);
+    marker[@"verified_at"] = @((long long)[NSDate.date timeIntervalSince1970]);
+    marker[@"runtime"] = @"RealLifeRoleplay-iOS";
     NSData *markerData = [NSJSONSerialization dataWithJSONObject:marker options:0 error:nil];
     if (markerData) {
         [markerData writeToURL:[self.syncRoot URLByAppendingPathComponent:@".zonaapple_ready.json"] options:NSDataWritingAtomic error:nil];
@@ -1284,6 +1599,7 @@ didFinishDownloadingToURL:(NSURL *)location {
     [self.downloadSession finishTasksAndInvalidate];
     self.downloadSession = nil;
     self.downloadQueue = nil;
+    [self endSyncBackgroundTask];
     ZADataCompletion block = self.activeCompletion;
     self.activeProgress = nil;
     self.activeCompletion = nil;

@@ -437,6 +437,7 @@ void RLQuerySampServerInfo(NSString *host,
 @property(nonatomic, strong) NSLayoutConstraint *progressFillWidth;
 @property(nonatomic, strong) UILabel *updaterHintLabel;
 @property(nonatomic, strong) UIButton *updaterRetryButton;
+@property(nonatomic, strong) UIButton *updaterCancelButton;
 @property(nonatomic, strong) UIButton *updaterToolsButton;
 
 // Phase 2: Launcher Home UI (TikTok 00:07-00:09)
@@ -607,7 +608,7 @@ void RLQuerySampServerInfo(NSString *host,
     [self.splashContainer addSubview:self.updaterHintLabel];
 
     self.updaterRetryButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.updaterRetryButton setTitle:@"RETRY DOWNLOAD" forState:UIControlStateNormal];
+    [self.updaterRetryButton setTitle:@"RESUME / RETRY" forState:UIControlStateNormal];
     [self.updaterRetryButton setTitleColor:UIColor.blackColor forState:UIControlStateNormal];
     self.updaterRetryButton.titleLabel.font = RLDisplayFont(12.5);
     self.updaterRetryButton.backgroundColor = UIColor.whiteColor;
@@ -616,6 +617,17 @@ void RLQuerySampServerInfo(NSString *host,
     self.updaterRetryButton.translatesAutoresizingMaskIntoConstraints = NO;
     [self.updaterRetryButton addTarget:self action:@selector(startDataDownload) forControlEvents:UIControlEventTouchUpInside];
     [self.splashContainer addSubview:self.updaterRetryButton];
+
+    self.updaterCancelButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.updaterCancelButton setTitle:@"CANCEL" forState:UIControlStateNormal];
+    [self.updaterCancelButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    self.updaterCancelButton.titleLabel.font = RLDisplayFont(12.0);
+    self.updaterCancelButton.backgroundColor = [UIColor colorWithRed:0.74 green:0.16 blue:0.18 alpha:0.92];
+    self.updaterCancelButton.layer.cornerRadius = 16;
+    self.updaterCancelButton.hidden = YES;
+    self.updaterCancelButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.updaterCancelButton addTarget:self action:@selector(cancelDataDownload) forControlEvents:UIControlEventTouchUpInside];
+    [self.splashContainer addSubview:self.updaterCancelButton];
 
     self.updaterToolsButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.updaterToolsButton setTitle:@"TOOLS" forState:UIControlStateNormal];
@@ -668,6 +680,11 @@ void RLQuerySampServerInfo(NSString *host,
         [self.updaterRetryButton.bottomAnchor constraintEqualToAnchor:self.updaterPercentLabel.topAnchor constant:-10],
         [self.updaterRetryButton.widthAnchor constraintEqualToConstant:154],
         [self.updaterRetryButton.heightAnchor constraintEqualToConstant:34],
+
+        [self.updaterCancelButton.trailingAnchor constraintEqualToAnchor:self.progressTrack.trailingAnchor],
+        [self.updaterCancelButton.bottomAnchor constraintEqualToAnchor:self.updaterPercentLabel.topAnchor constant:-10],
+        [self.updaterCancelButton.widthAnchor constraintEqualToConstant:110],
+        [self.updaterCancelButton.heightAnchor constraintEqualToConstant:34],
 
         [self.updaterToolsButton.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-18],
         [self.updaterToolsButton.topAnchor constraintEqualToAnchor:safe.topAnchor constant:14],
@@ -1006,12 +1023,13 @@ void RLQuerySampServerInfo(NSString *host,
     };
 
     UIButton *saveBtn = makeBtn(@"Save & Ping", UIColor.whiteColor, UIColor.blackColor, @selector(saveToolsSettings));
-    UIButton *syncBtn = makeBtn(@"Verify / Update Data", [UIColor colorWithRed:0.12 green:0.46 blue:0.95 alpha:1.0], UIColor.whiteColor, @selector(resyncDataFromTools));
+    UIButton *syncBtn = makeBtn(@"Update Data", [UIColor colorWithRed:0.12 green:0.46 blue:0.95 alpha:1.0], UIColor.whiteColor, @selector(resyncDataFromTools));
+    UIButton *repairBtn = makeBtn(@"Repair Data", [UIColor colorWithRed:0.80 green:0.46 blue:0.10 alpha:1.0], UIColor.whiteColor, @selector(confirmRepairDataFromTools));
     self.toolsCopyCrashBtn = makeBtn(@"Copy Crash", [UIColor colorWithRed:0.75 green:0.20 blue:0.22 alpha:1.0], UIColor.whiteColor, @selector(copyCrashFromTools));
     self.toolsCopyCrashBtn.hidden = YES;
     UIButton *closeBtn = makeBtn(@"Close", [UIColor colorWithWhite:0.22 alpha:1.0], UIColor.whiteColor, @selector(closeToolsModal));
 
-    UIStackView *btnRow = [[UIStackView alloc] initWithArrangedSubviews:@[saveBtn, syncBtn, self.toolsCopyCrashBtn, closeBtn]];
+    UIStackView *btnRow = [[UIStackView alloc] initWithArrangedSubviews:@[saveBtn, syncBtn, repairBtn, self.toolsCopyCrashBtn, closeBtn]];
     btnRow.axis = UILayoutConstraintAxisHorizontal;
     btnRow.spacing = 8;
     btnRow.distribution = UIStackViewDistributionFillEqually;
@@ -1062,6 +1080,7 @@ void RLQuerySampServerInfo(NSString *host,
 - (void)runUpdaterCheck {
     NSURL *apiURL = [NSURL URLWithString:RLLauncherDefaultAPIBase()];
     self.updaterRetryButton.hidden = YES;
+    self.updaterCancelButton.hidden = YES;
     [self setUpdaterProgress:0.08 status:@"Checking game data..."];
 
     if (!apiURL) {
@@ -1075,7 +1094,8 @@ void RLQuerySampServerInfo(NSString *host,
     }
 
     __weak RLLauncherViewController *weakSelf = self;
-    [self.dataSync checkUpdateAvailableFromAPI:apiURL completion:^(BOOL needsUpdate, NSString * _Nullable remoteRev, NSString *summary) {
+    [self.dataSync inspectUpdateFromAPI:apiURL completion:^(BOOL needsUpdate, unsigned long long downloadBytes, NSString * _Nullable remoteRev, NSString *summary) {
+        (void)remoteRev;
         RLLauncherViewController *strongSelf = weakSelf;
         if (!strongSelf) return;
         if (!needsUpdate && [ZonaAppleDataSync isGameDataReady]) {
@@ -1085,34 +1105,84 @@ void RLQuerySampServerInfo(NSString *host,
             });
             return;
         }
-        [strongSelf startDataDownload];
+        if ([summary containsString:@"Maintenance"]) {
+            [strongSelf setUpdaterProgress:0.0 status:summary];
+            strongSelf.updaterRetryButton.hidden = NO;
+            return;
+        }
+        // Prompt before downloading large packages (>= 25 MB) so users on cellular can confirm
+        const unsigned long long kConfirmThreshold = 25ULL * 1024ULL * 1024ULL;
+        if (downloadBytes >= kConfirmThreshold) {
+            NSString *sizeStr = (downloadBytes >= 1024ULL * 1024ULL * 1024ULL)
+                ? [NSString stringWithFormat:@"%.2f GB", (double)downloadBytes / (1024.0 * 1024.0 * 1024.0)]
+                : [NSString stringWithFormat:@"%.1f MB", (double)downloadBytes / (1024.0 * 1024.0)];
+            NSString *promptMsg = [NSString stringWithFormat:@"%@\n\nDownload size: %@\nWi-Fi is recommended. Downloads automatically resume if interrupted.", summary, sizeStr];
+            [strongSelf setUpdaterProgress:0.10 status:[NSString stringWithFormat:@"Update ready (%@) — tap Download to continue.", sizeStr]];
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Game Data Update"
+                                                                           message:promptMsg
+                                                                    preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:@"Download Now" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+                (void)action;
+                [strongSelf startDataDownloadForce:NO];
+            }]];
+            if ([ZonaAppleDataSync isGameDataReady]) {
+                [alert addAction:[UIAlertAction actionWithTitle:@"Skip for Now" style:UIAlertActionStyleCancel handler:^(UIAlertAction * _Nonnull action) {
+                    (void)action;
+                    [strongSelf transitionToHomePhase];
+                }]];
+            } else {
+                [alert addAction:[UIAlertAction actionWithTitle:@"Later" style:UIAlertActionStyleCancel handler:^(UIAlertAction * _Nonnull action) {
+                    (void)action;
+                    strongSelf.updaterRetryButton.hidden = NO;
+                }]];
+            }
+            [strongSelf presentViewController:alert animated:YES completion:nil];
+            return;
+        }
+        [strongSelf startDataDownloadForce:NO];
     }];
 }
 
+- (void)cancelDataDownload {
+    [self.dataSync cancelSync];
+    UIApplication.sharedApplication.idleTimerDisabled = NO;
+    self.updaterCancelButton.hidden = YES;
+    self.updaterRetryButton.hidden = NO;
+    [self setUpdaterProgress:self.progressFillWidth.constant / MAX(1.0, self.progressTrack.bounds.size.width)
+                      status:@"Download paused. Tap RESUME / RETRY to continue."];
+}
+
 - (void)startDataDownload {
+    [self startDataDownloadForce:NO];
+}
+
+- (void)startDataDownloadForce:(BOOL)forceRedownload {
     NSURL *apiURL = [NSURL URLWithString:RLLauncherDefaultAPIBase()];
     if (!apiURL) {
         [self setUpdaterProgress:0.0 status:@"Invalid Data API URL. Open Tools to set it."];
         self.updaterRetryButton.hidden = NO;
+        self.updaterCancelButton.hidden = YES;
         return;
     }
     self.updaterRetryButton.hidden = YES;
+    self.updaterCancelButton.hidden = NO;
     UIApplication.sharedApplication.idleTimerDisabled = YES;
 
     __weak RLLauncherViewController *weakSelf = self;
-    [self.dataSync syncFromAPI:apiURL progress:^(double progress, NSString *message) {
+    [self.dataSync syncFromAPI:apiURL forceRedownload:forceRedownload progress:^(double progress, NSString *message) {
         [weakSelf setUpdaterProgress:progress status:message];
     } completion:^(BOOL success, NSString *message) {
         RLLauncherViewController *strongSelf = weakSelf;
         if (!strongSelf) return;
         UIApplication.sharedApplication.idleTimerDisabled = NO;
+        strongSelf.updaterCancelButton.hidden = YES;
         strongSelf.toolsDataLabel.text = [ZonaAppleDataSync gameDataDiagnostic];
         if (success && [ZonaAppleDataSync isGameDataReady]) {
             [strongSelf setUpdaterProgress:1.0 status:@"Update complete! Opening launcher..."];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 [strongSelf transitionToHomePhase];
             });
-        } else if (![message containsString:@"Maintenance"] && [ZonaAppleDataSync isGameDataReady]) {
+        } else if (![message containsString:@"Maintenance"] && ![message containsString:@"cancelled"] && [ZonaAppleDataSync isGameDataReady]) {
             // Allow playing offline/local if files are already on disk (unless remote maintenance gate is active)
             [strongSelf setUpdaterProgress:1.0 status:message];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1262,7 +1332,29 @@ void RLQuerySampServerInfo(NSString *host,
     self.homeContainer.hidden = YES;
     self.homeContainer.alpha = 0.0;
     self.mainBgView.alpha = 0.0;
-    [self startDataDownload];
+    [self startDataDownloadForce:NO];
+}
+
+- (void)confirmRepairDataFromTools {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Repair / Re-download Data"
+                                                                   message:@"This clears the installed version marker and re-downloads all iOS game data packages. Continue?"
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    __weak RLLauncherViewController *weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Repair Now" style:UIAlertActionStyleDestructive handler:^(UIAlertAction * _Nonnull action) {
+        (void)action;
+        RLLauncherViewController *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [ZonaAppleDataSync clearInstalledMarkers];
+        [strongSelf saveToolsSettings];
+        strongSelf.splashContainer.hidden = NO;
+        strongSelf.splashContainer.alpha = 1.0;
+        strongSelf.homeContainer.hidden = YES;
+        strongSelf.homeContainer.alpha = 0.0;
+        strongSelf.mainBgView.alpha = 0.0;
+        [strongSelf startDataDownloadForce:YES];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)copyCrashFromTools {

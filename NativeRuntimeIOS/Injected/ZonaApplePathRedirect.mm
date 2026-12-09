@@ -581,6 +581,15 @@ static void ZAEnsureReallifeEntriesInGtaDat(NSURL *root) {
     return YES;
 }
 
++ (BOOL)hasRelativeFile:(NSString *)relativePath {
+    if (!relativePath.length) return NO;
+    return ZAResolveCaseInsensitive(self.gameDataDirectory, relativePath) != nil;
+}
+
++ (void)refreshInstalledGameData {
+    ZAEnsureReallifeEntriesInGtaDat(self.gameDataDirectory);
+}
+
 + (NSString *)diagnosticSummary {
     NSMutableArray<NSString *> *missing = [NSMutableArray array];
     for (NSArray<NSString *> *alternatives in ZARequiredAssetGroups()) {
