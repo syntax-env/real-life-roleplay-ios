@@ -496,6 +496,7 @@ struct SampIOSSession::Impl {
     std::chrono::steady_clock::time_point lastAimSync{};
     std::chrono::steady_clock::time_point lastMoveTick{};
     std::unordered_map<uint8_t, int32_t> scriptMapIcons; // iconSlot -> gtaHandle
+    std::mutex scriptMapIconsMutex;
 
     // Deferred world/camera state in case server RPCs arrive while GTA is still loading (gGameState < 10).
     bool hasPendingCamPos = false;
@@ -2533,16 +2534,21 @@ struct SampIOSSession::Impl {
         if (!bs.Read(iconSlot) || !bs.Read(x) || !bs.Read(y) || !bs.Read(z) ||
             !bs.Read(iconType) || !bs.Read(color)) return;
 #if defined(__APPLE__)
+        // RPC callbacks run on RakNet's worker thread. Keep handle bookkeeping
+        // synchronized and perform the actual GTA script calls on the game thread.
+        std::lock_guard<std::mutex> lock(scriptMapIconsMutex);
         int32_t oldHandle = 0;
         auto it = scriptMapIcons.find(iconSlot);
         if (it != scriptMapIcons.end()) oldHandle = it->second;
         int32_t newHandle = 0;
         runOnMainSync([&] {
             auto& engine = GTAIOSMappedEngine::shared();
+            if (!engine.isWorldRunning()) return;
             if (oldHandle) engine.destroyScriptMapIcon(oldHandle);
             newHandle = engine.createScriptMapIcon(x, y, z, static_cast<int>(iconType));
         });
         if (newHandle) scriptMapIcons[iconSlot] = newHandle;
+        else scriptMapIcons.erase(iconSlot);
 #endif
     }
 
@@ -2552,13 +2558,21 @@ struct SampIOSSession::Impl {
                              (params->numberOfBitsOfData / 8) + 1, false);
         uint8_t iconSlot = 0;
         if (!bs.Read(iconSlot)) return;
-        auto it = scriptMapIcons.find(iconSlot);
-        if (it == scriptMapIcons.end()) return;
+        int32_t h = 0;
+        {
+            std::lock_guard<std::mutex> lock(scriptMapIconsMutex);
+            auto it = scriptMapIcons.find(iconSlot);
+            if (it == scriptMapIcons.end()) return;
+            h = it->second;
+            scriptMapIcons.erase(it);
+        }
 #if defined(__APPLE__)
-        int32_t h = it->second;
-        runOnMainSync([h] { GTAIOSMappedEngine::shared().destroyScriptMapIcon(h); });
+        runOnMainSync([h] {
+            if (GTAIOSMappedEngine::shared().isWorldRunning()) {
+                GTAIOSMappedEngine::shared().destroyScriptMapIcon(h);
+            }
+        });
 #endif
-        scriptMapIcons.erase(it);
     }
 
     void handleScrDisplayGameText(RPCParameters* params) {
@@ -2773,7 +2787,10 @@ struct SampIOSSession::Impl {
             std::lock_guard<std::mutex> lock(mutex);
             text3DLabelsMap.clear();
         }
-        scriptMapIcons.clear();
+        {
+            std::lock_guard<std::mutex> lock(scriptMapIconsMutex);
+            scriptMapIcons.clear();
+        }
         remotePeds.clear();
         remoteVehicles.clear();
         worldObjects.clear();
@@ -4418,6 +4435,10 @@ bool SampIOSSession::start(const std::string& host, unsigned short port, const s
         impl_->outgoingQueue.clear();
     }
     impl_->remotePeds.clear();
+    {
+        std::lock_guard<std::mutex> lock(impl_->scriptMapIconsMutex);
+        impl_->scriptMapIcons.clear();
+    }
     impl_->hasLocalSpawnInfo = false;
     impl_->localSpawnPending = false;
     impl_->localDeathSent = false;
