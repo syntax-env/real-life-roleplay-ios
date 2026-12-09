@@ -1778,20 +1778,20 @@ bool GTAIOSMappedEngine::loadSceneAt(float x, float y, float z) const {
 
 bool GTAIOSMappedEngine::applyLocalAnimation(const char* lib, const char* name, float delta,
                                              bool loop, bool lockX, bool lockY, bool freeze, int timeMs) const {
-    if (!isWorldRunning() || !lib || !name || !lib[0] || !name[0]) return false;
-    if (strcasecmp(name, "null") == 0) return true;
-    if (strcasecmp(lib, "SEX") == 0 || strcasecmp(lib, "SAMP") == 0) return false;
-    int32_t actor = getLocalPlayerActorHandle();
-    if (!actor) return false;
-    if (strcasecmp(lib, "PED") != 0 && runScriptCommand(0x04EE, "s", lib) == 0) {
-        runScriptCommand(0x04ED, "s", lib); // REQUEST_ANIMATION
-        runScriptCommand(0x038B, "");       // LOAD_ALL_MODELS_NOW (synchronous so first call works)
-        if (runScriptCommand(0x04EE, "s", lib) == 0) return false;
-    }
-    const float useDelta = (std::isfinite(delta) && delta > 0.01f) ? delta : 4.1f;
-    runScriptCommand(0x0812, "issfiiiii", actor, name, lib, (double)useDelta,
-                     loop ? 1 : 0, lockX ? 1 : 0, lockY ? 1 : 0, freeze ? 1 : 0, timeMs);
-    return true;
+    // Disable injected TASK_PLAY_ANIM on iOS. GTA's CDefaultAnimCallback can
+    // retain an association until IOSThreadData::Destroy, where it may run
+    // after the injected session has changed or the target actor was replaced.
+    // Keeping this bridge inert prevents the SIGSEGV while movement and other
+    // synchronization continue normally.
+    (void)lib;
+    (void)name;
+    (void)delta;
+    (void)loop;
+    (void)lockX;
+    (void)lockY;
+    (void)freeze;
+    (void)timeMs;
+    return false;
 }
 
 bool GTAIOSMappedEngine::clearLocalAnimations() const {
