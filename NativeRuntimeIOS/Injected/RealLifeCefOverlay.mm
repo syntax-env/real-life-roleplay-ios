@@ -497,8 +497,8 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
 }
 
 - (void)applyAllBrowsersSuppressedOnMain:(BOOL)suppressed {
-    if (self.allBrowsersSuppressed == suppressed) return;
-    self.allBrowsersSuppressed = suppressed;
+    if (_allBrowsersSuppressed == suppressed) return;
+    _allBrowsersSuppressed = suppressed;
     for (NSNumber *key in self.browsers) {
         WKWebView *wv = self.browsers[key];
         if (!wv) continue;

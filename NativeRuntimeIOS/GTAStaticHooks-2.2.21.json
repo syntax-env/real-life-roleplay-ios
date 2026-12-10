@@ -28,6 +28,30 @@
       "expected_bytes": ["0xFF", "0xC3", "0x02", "0xD1"],
       "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
       "enabled": true
+    },
+    {
+      "name": "DisableSinglePlayerCarGenerators",
+      "rva": "0x0042674C",
+      "kind": "bytes",
+      "expected_bytes": ["0xF4", "0x4F", "0xBE", "0xA9"],
+      "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
+    },
+    {
+      "name": "DisableSinglePlayerTrafficCars",
+      "rva": "0x000970C0",
+      "kind": "bytes",
+      "expected_bytes": ["0xF4", "0x4F", "0xBE", "0xA9"],
+      "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
+    },
+    {
+      "name": "DisableSinglePlayerRoadBlocks",
+      "rva": "0x000D591C",
+      "kind": "bytes",
+      "expected_bytes": ["0xFF", "0x83", "0x07", "0xD1"],
+      "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
     }
   ],
   "hooks": [
