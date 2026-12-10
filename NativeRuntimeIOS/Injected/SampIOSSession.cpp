@@ -196,7 +196,7 @@ struct OnFootSyncRaw {
     float surfY = 0.0f;
     float surfZ = 0.0f;
     uint16_t surfId = 0;
-    uint32_t animation = 0x80000000u;
+    uint32_t animation = 0;
 };
 
 struct InCarSyncRaw {
@@ -339,9 +339,11 @@ static float degreesToRadians(float degrees) {
 }
 
 static float quaternionYaw(float w, float x, float y, float z) {
-    const float siny = 2.0f * (w * z + x * y);
-    const float cosy = 1.0f - 2.0f * (y * y + z * z);
-    return std::atan2(siny, cosy);
+    // Exact inverse of SA-MP CQuaternion::GetMatrix(RwMatrix*):
+    // up.x = 2*(x*y + z*w), up.y = -x^2 + y^2 - z^2 + w^2, heading = atan2(-up.x, up.y)
+    const float upX = 2.0f * (x * y + z * w);
+    const float upY = -x * x + y * y - z * z + w * w;
+    return std::atan2(-upX, upY);
 }
 
 #if defined(__APPLE__)
@@ -4304,7 +4306,7 @@ struct SampIOSSession::Impl {
 #if defined(__APPLE__)
         bool spawned = false;
         { std::lock_guard<std::mutex> lock(mutex); spawned = current.localSpawned; }
-        if ((!spawned && !localSpectating) || now - lastLocalSync < std::chrono::milliseconds(80)) return;
+        if ((!spawned && !localSpectating) || now - lastLocalSync < std::chrono::milliseconds(40)) return;
 
         // Read active virtual keys (Y/N/H/ALT/C/F)
         const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
@@ -4325,7 +4327,12 @@ struct SampIOSSession::Impl {
         int32_t vehHandle = 0;
         void* vehPtr = nullptr;
         GTAVec3 pos{};
+        GTAVec3 physVel{};
+        GTAVec3 physTurn{};
+        bool hasPhysVel = false;
         float heading = 0.0f;
+        float qw = 1.0f, qx = 0.0f, qy = 0.0f, qz = 0.0f;
+        bool hasQuat = false;
         int liveHp = localHealth;
         int liveAr = localArmour;
         int liveWeap = localCurrentWeapon;
@@ -4356,6 +4363,9 @@ struct SampIOSSession::Impl {
                     isDriver = engine.isLocalPlayerDriverOfVehicle(vehHandle);
                     ok = engine.getEntityPosition(vehPtr, pos);
                     heading = engine.getEntityHeadingRadians(vehPtr);
+                    hasQuat = engine.getEntityQuaternion(vehPtr, qw, qx, qy, qz);
+                    hasPhysVel = engine.getPhysicalMoveSpeed(vehPtr, physVel);
+                    engine.getPhysicalTurnSpeed(vehPtr, physTurn);
                     liveVehHp = engine.getVehicleHealthByHandle(vehHandle);
                     liveSpeedMps = engine.getVehicleSpeedMetersPerSec(vehHandle);
                     return;
@@ -4363,6 +4373,8 @@ struct SampIOSSession::Impl {
             }
             if (!engine.getEntityPosition(ped, pos)) return;
             heading = engine.getEntityHeadingRadians(ped);
+            hasQuat = engine.getEntityQuaternion(ped, qw, qx, qy, qz);
+            hasPhysVel = engine.getPhysicalMoveSpeed(ped, physVel);
             ok = true;
         });
         if (!ok) return;
@@ -4402,26 +4414,61 @@ struct SampIOSSession::Impl {
             }
         }
 
-        // Compute smooth velocity from position delta
-        float vx = 0.0f, vy = 0.0f, vz = 0.0f;
+        // Compute position-delta velocity fallback (GTA SA move speed is units per 1/50s frame)
+        float dvx = 0.0f, dvy = 0.0f, dvz = 0.0f;
         if (hasPrevLocalPos) {
             const float dt = std::chrono::duration<float>(now - prevLocalPosTime).count();
-            if (dt > 0.01f && dt < 1.0f) {
-                // GTA SA move speed is units per 1/50s frame
+            if (dt > 0.008f && dt < 1.0f) {
                 const float scale = (1.0f / 50.0f) / dt;
-                vx = std::max(-3.0f, std::min(3.0f, (pos.x - prevLocalX) * scale));
-                vy = std::max(-3.0f, std::min(3.0f, (pos.y - prevLocalY) * scale));
-                vz = std::max(-3.0f, std::min(3.0f, (pos.z - prevLocalZ) * scale));
+                dvx = std::max(-4.0f, std::min(4.0f, (pos.x - prevLocalX) * scale));
+                dvy = std::max(-4.0f, std::min(4.0f, (pos.y - prevLocalY) * scale));
+                dvz = std::max(-4.0f, std::min(4.0f, (pos.z - prevLocalZ) * scale));
             }
         }
         prevLocalX = pos.x; prevLocalY = pos.y; prevLocalZ = pos.z;
         prevLocalPosTime = now;
         hasPrevLocalPos = true;
 
-        const float half = heading * 0.5f;
-        const float qw = std::cos(half);
-        const float qz = std::sin(half);
+        // Prefer GTA's live CPhysical::m_vecMoveSpeed when available and non-zero
+        float vx = dvx, vy = dvy, vz = dvz;
+        if (hasPhysVel) {
+            const float pvx = std::max(-4.0f, std::min(4.0f, physVel.x));
+            const float pvy = std::max(-4.0f, std::min(4.0f, physVel.y));
+            const float pvz = std::max(-4.0f, std::min(4.0f, physVel.z));
+            const float pHoriz = std::hypot(pvx, pvy);
+            const float dHoriz = std::hypot(dvx, dvy);
+            if (inVeh) {
+                if (pHoriz > 0.002f || std::fabs(pvz) > 0.002f || dHoriz < 0.005f) {
+                    vx = pvx; vy = pvy; vz = pvz;
+                }
+            } else {
+                // On-foot peds can move via anim-delta or physics velocity; use whichever reflects motion
+                if (pHoriz > 0.005f) {
+                    vx = pvx; vy = pvy;
+                }
+                if (std::fabs(pvz) > std::fabs(dvz)) {
+                    vz = pvz;
+                }
+            }
+        }
+
+        if (!hasQuat) {
+            const float half = heading * 0.5f;
+            qw = std::cos(half);
+            qx = 0.0f;
+            qy = 0.0f;
+            qz = -std::sin(half); // SA-MP CQuaternion::SetFromMatrix sign convention
+        }
         const uint8_t weapWithEx = static_cast<uint8_t>(((vExKey & 0x03u) << 6) | (localCurrentWeapon & 0x3Fu));
+
+        // Local horizontal basis from entity heading (up = forward, right = strafe right)
+        const float upX = -std::sin(heading);
+        const float upY = std::cos(heading);
+        const float rightX = std::cos(heading);
+        const float rightY = std::sin(heading);
+        const float fwdSpeed = vx * upX + vy * upY;
+        const float sideSpeed = vx * rightX + vy * rightY;
+        const float horizSpeed = std::hypot(vx, vy);
 
         uint16_t sampVehId = 0;
         int vehModelId = 0;
@@ -4452,8 +4499,26 @@ struct SampIOSSession::Impl {
         } else if (inVeh && sampVehId > 0 && isDriver) {
             InCarSyncRaw ic{};
             ic.vehicleId = sampVehId;
-            ic.keys = vKeys;
-            ic.quatW = qw; ic.quatX = 0.0f; ic.quatY = 0.0f; ic.quatZ = qz;
+            uint16_t icKeys = vKeys;
+            uint16_t icLr = 0;
+            uint16_t icUd = 0;
+            if (fwdSpeed > 0.02f) {
+                icKeys |= 8u; // KEY_SPRINT (accelerate)
+            } else if (fwdSpeed < -0.02f) {
+                icKeys |= 32u; // KEY_JUMP (brake / reverse)
+            }
+            if (horizSpeed > 0.015f) {
+                const float steer = (fwdSpeed >= -0.02f) ? -physTurn.z : physTurn.z;
+                if (steer > 0.008f) {
+                    icLr = static_cast<uint16_t>(static_cast<int16_t>(128));
+                } else if (steer < -0.008f) {
+                    icLr = static_cast<uint16_t>(static_cast<int16_t>(-128));
+                }
+            }
+            ic.lrAnalog = icLr;
+            ic.udAnalog = icUd;
+            ic.keys = icKeys;
+            ic.quatW = qw; ic.quatX = qx; ic.quatY = qy; ic.quatZ = qz;
             ic.x = pos.x; ic.y = pos.y; ic.z = pos.z;
             ic.moveX = vx; ic.moveY = vy; ic.moveZ = vz;
             ic.carHealth = liveVehHp;
@@ -4481,14 +4546,34 @@ struct SampIOSSession::Impl {
             client.Send(&packet, HIGH_PRIORITY, UNRELIABLE_SEQUENCED, 1);
         } else {
             OnFootSyncRaw sync{};
-            sync.keys = vKeys;
+            uint16_t ofKeys = vKeys;
+            uint16_t ofLr = 0;
+            uint16_t ofUd = 0;
+            if (horizSpeed > 0.015f) {
+                ofUd = static_cast<uint16_t>(static_cast<int16_t>(fwdSpeed >= -0.01f ? -128 : 128));
+                if (std::fabs(sideSpeed) > std::fabs(fwdSpeed) * 0.65f && std::fabs(sideSpeed) > 0.015f) {
+                    ofLr = static_cast<uint16_t>(static_cast<int16_t>(sideSpeed > 0.0f ? 128 : -128));
+                }
+                if (horizSpeed < 0.055f) {
+                    ofKeys |= 1024u; // KEY_WALK
+                } else if (horizSpeed > 0.135f) {
+                    ofKeys |= 8u; // KEY_SPRINT
+                }
+            }
+            if (vz > 0.08f) {
+                ofKeys |= 32u; // KEY_JUMP
+            }
+            sync.lrAnalog = ofLr;
+            sync.udAnalog = ofUd;
+            sync.keys = ofKeys;
             sync.x = pos.x; sync.y = pos.y; sync.z = pos.z;
-            sync.quatW = qw; sync.quatX = 0.0f; sync.quatY = 0.0f; sync.quatZ = qz;
+            sync.quatW = qw; sync.quatX = qx; sync.quatY = qy; sync.quatZ = qz;
             sync.health = localHealth;
             sync.armour = localArmour;
             sync.currentWeapon = weapWithEx;
             sync.specialAction = localSpecialAction;
             sync.moveX = vx; sync.moveY = vy; sync.moveZ = vz;
+            sync.animation = 0;
 
             RakNet::BitStream packet;
             packet.Write(static_cast<uint8_t>(ID_PLAYER_SYNC));
@@ -4691,13 +4776,13 @@ struct SampIOSSession::Impl {
                 if (tit != remoteVehicles.end() && tit->second.vehicle) {
                     void* tveh = tit->second.vehicle;
                     GTAVec3 tpos{}, tvel{}, tturn{};
-                    float thead = 0.0f;
+                    float tqw = 1.0f, tqx = 0.0f, tqy = 0.0f, tqz = 0.0f;
                     bool gotTrailer = false;
                     runOnMainSync([&] {
                         auto& eng = GTAIOSMappedEngine::shared();
                         gotTrailer = eng.getEntityPosition(tveh, tpos);
                         if (gotTrailer) {
-                            thead = eng.getEntityHeadingRadians(tveh);
+                            eng.getEntityQuaternion(tveh, tqw, tqx, tqy, tqz);
                             eng.getPhysicalMoveSpeed(tveh, tvel);
                             eng.getPhysicalTurnSpeed(tveh, tturn);
                         }
@@ -4706,9 +4791,7 @@ struct SampIOSSession::Impl {
                         TrailerSyncRaw ts{};
                         ts.trailerId = tit->first;
                         ts.x = tpos.x; ts.y = tpos.y; ts.z = tpos.z;
-                        ts.qw = std::cos(thead * 0.5f);
-                        ts.qx = 0.0f; ts.qy = 0.0f;
-                        ts.qz = std::sin(thead * 0.5f);
+                        ts.qw = tqw; ts.qx = tqx; ts.qy = tqy; ts.qz = tqz;
                         ts.moveX = tvel.x; ts.moveY = tvel.y; ts.moveZ = tvel.z;
                         ts.turnX = tturn.x; ts.turnY = tturn.y; ts.turnZ = tturn.z;
                         RakNet::BitStream tbs;

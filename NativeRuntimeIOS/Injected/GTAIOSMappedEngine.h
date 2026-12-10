@@ -48,6 +48,7 @@ public:
 
     bool getEntityPosition(void* entity, GTAVec3& out) const;
     float getEntityHeadingRadians(void* entity) const;
+    bool getEntityQuaternion(void* entity, float& qw, float& qx, float& qy, float& qz) const;
     bool setEntityPosition(void* entity, const GTAVec3& position, bool updateWorld = true) const;
     bool setEntityHeadingRadians(void* entity, float headingRadians, bool updateWorld = true) const;
     bool setEntityTransform(void* entity, const GTAVec3& position, float headingRadians,

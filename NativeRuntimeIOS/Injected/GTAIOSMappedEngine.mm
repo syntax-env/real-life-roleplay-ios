@@ -538,6 +538,42 @@ float GTAIOSMappedEngine::getEntityHeadingRadians(void* entity) const {
     return std::isfinite(value) ? value : 0.0f;
 }
 
+bool GTAIOSMappedEngine::getEntityQuaternion(void* entity, float& qw, float& qx, float& qy, float& qz) const {
+    const auto st = validate();
+    if (!st.entityCoreReady || !entity) return false;
+    void* matrix = readPointer(entity, kMatrixPtrOffset);
+    if (matrix) {
+        const float rx = readFloat(matrix, 0x00), ry = readFloat(matrix, 0x04), rz = readFloat(matrix, 0x08);
+        const float ux = readFloat(matrix, 0x10), uy = readFloat(matrix, 0x14), uz = readFloat(matrix, 0x18);
+        const float ax = readFloat(matrix, 0x20), ay = readFloat(matrix, 0x24), az = readFloat(matrix, 0x28);
+        if (std::isfinite(rx) && std::isfinite(ry) && std::isfinite(rz) &&
+            std::isfinite(ux) && std::isfinite(uy) && std::isfinite(uz) &&
+            std::isfinite(ax) && std::isfinite(ay) && std::isfinite(az)) {
+            // Exact PC/Android SA-MP CQuaternion::SetFromMatrix(RwMatrix*)
+            qw = std::sqrt(std::max(0.0f, 1.0f + rx + uy + az)) * 0.5f;
+            qx = std::sqrt(std::max(0.0f, 1.0f + rx - uy - az)) * 0.5f;
+            qy = std::sqrt(std::max(0.0f, 1.0f - rx + uy - az)) * 0.5f;
+            qz = std::sqrt(std::max(0.0f, 1.0f - rx - uy + az)) * 0.5f;
+            qx = std::copysign(qx, ay - uz);
+            qy = std::copysign(qy, rz - ax);
+            qz = std::copysign(qz, ux - ry);
+            const float norm = std::sqrt(qw * qw + qx * qx + qy * qy + qz * qz);
+            if (norm > 1e-5f) {
+                const float inv = 1.0f / norm;
+                qw *= inv; qx *= inv; qy *= inv; qz *= inv;
+                return true;
+            }
+        }
+    }
+    const float h = getEntityHeadingRadians(entity);
+    const float half = h * 0.5f;
+    qw = std::cos(half);
+    qx = 0.0f;
+    qy = 0.0f;
+    qz = -std::sin(half); // SA-MP convention: z = copysign(|sin(h/2)|, up.x - right.y) = -sin(h/2)
+    return true;
+}
+
 bool GTAIOSMappedEngine::syncEntityRenderAndSectors(void* entity) const {
     if (!entity) return false;
     const uintptr_t base = imageBase();
