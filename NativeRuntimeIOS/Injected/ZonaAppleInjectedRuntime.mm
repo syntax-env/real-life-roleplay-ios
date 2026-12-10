@@ -544,11 +544,11 @@ static BOOL RLIsBikeModel(int modelId) {
     UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
     [btn setTitle:title forState:UIControlStateNormal];
     [btn setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    btn.titleLabel.font = RLDisplayFont(11);
-    btn.backgroundColor = [UIColor colorWithRed:0.05 green:0.07 blue:0.12 alpha:0.78];
+    btn.titleLabel.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightHeavy];
+    btn.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.58];
     btn.layer.cornerRadius = 16;
-    btn.layer.borderWidth = 1;
-    btn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.25].CGColor;
+    btn.layer.borderWidth = 1.4;
+    btn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.80].CGColor;
     btn.tag = tag;
     btn.translatesAutoresizingMaskIntoConstraints = NO;
     [btn.widthAnchor constraintEqualToConstant:(title.length >= 3 ? 38 : 32)].active = YES;
@@ -631,15 +631,19 @@ static BOOL RLIsBikeModel(int modelId) {
     UITapGestureRecognizer *chatTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(openChatInput)];
     [self.chatContainer addGestureRecognizer:chatTap];
 
-    // --- 2. Floating (...) Circle + Expandable Virtual Keys Row (TAB/ALT/F/H/Y/N/C) + FPS Pill ---
-    self.dotsToggleButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    // --- 2. Floating (...) Circle (Newthings 3.0 style below radar) + Expandable Virtual Keys + Diagnostic text ---
+    self.dotsToggleButton = [UIButton buttonWithType:UIButtonTypeCustom];
     [self.dotsToggleButton setTitle:@"•••" forState:UIControlStateNormal];
     [self.dotsToggleButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
     self.dotsToggleButton.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBlack];
-    self.dotsToggleButton.backgroundColor = [UIColor colorWithRed:0.06 green:0.10 blue:0.18 alpha:0.62];
+    self.dotsToggleButton.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.52];
     self.dotsToggleButton.layer.cornerRadius = 18;
-    self.dotsToggleButton.layer.borderWidth = 1.5;
-    self.dotsToggleButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.42].CGColor;
+    self.dotsToggleButton.layer.borderWidth = 1.6;
+    self.dotsToggleButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.88].CGColor;
+    self.dotsToggleButton.layer.shadowColor = UIColor.blackColor.CGColor;
+    self.dotsToggleButton.layer.shadowOffset = CGSizeMake(0, 1);
+    self.dotsToggleButton.layer.shadowRadius = 2.5;
+    self.dotsToggleButton.layer.shadowOpacity = 0.55;
     self.dotsToggleButton.translatesAutoresizingMaskIntoConstraints = NO;
     self.dotsToggleButton.layer.zPosition = 9998;
     [self.dotsToggleButton addTarget:self action:@selector(toggleVirtualKeysStrip) forControlEvents:UIControlEventTouchUpInside];
@@ -664,50 +668,66 @@ static BOOL RLIsBikeModel(int modelId) {
     [window addSubview:self.virtualKeysStrip];
 
     self.fpsLabel = [UILabel new];
-    self.fpsLabel.text = @"FPS 60";
-    self.fpsLabel.textColor = [UIColor colorWithWhite:0.96 alpha:0.94];
-    self.fpsLabel.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.52];
-    self.fpsLabel.font = [UIFont monospacedDigitSystemFontOfSize:10.5 weight:UIFontWeightBold];
-    self.fpsLabel.textAlignment = NSTextAlignmentCenter;
-    self.fpsLabel.layer.cornerRadius = 5;
-    self.fpsLabel.clipsToBounds = YES;
+    self.fpsLabel.text = @"FPS: 60\nPlatform: iOS";
+    self.fpsLabel.numberOfLines = 2;
+    self.fpsLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+    self.fpsLabel.backgroundColor = UIColor.clearColor;
+    self.fpsLabel.font = [UIFont monospacedDigitSystemFontOfSize:9.5 weight:UIFontWeightSemibold];
+    self.fpsLabel.textAlignment = NSTextAlignmentLeft;
+    self.fpsLabel.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.85];
+    self.fpsLabel.shadowOffset = CGSizeMake(0.8, 0.8);
+    self.fpsLabel.userInteractionEnabled = NO;
     self.fpsLabel.translatesAutoresizingMaskIntoConstraints = NO;
     self.fpsLabel.layer.zPosition = 9997;
     [window addSubview:self.fpsLabel];
 
-    // --- 3. Upper-right money pill + compact Newthings HUD capsule ---
+    // --- 3. Top-left money pill (Newthings 3.0 frosted dark pill + green circle '$' badge) + top-right icon capsule ---
     self.moneyPill = [UIView new];
-    self.moneyPill.backgroundColor = [UIColor colorWithRed:0.18 green:0.78 blue:0.70 alpha:0.72];
-    self.moneyPill.layer.cornerRadius = 19;
-    self.moneyPill.layer.borderWidth = 1;
-    self.moneyPill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+    self.moneyPill.backgroundColor = [UIColor colorWithWhite:0.10 alpha:0.52];
+    self.moneyPill.layer.cornerRadius = 17;
+    self.moneyPill.layer.borderWidth = 1.0;
+    self.moneyPill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+    self.moneyPill.layer.shadowColor = UIColor.blackColor.CGColor;
+    self.moneyPill.layer.shadowOffset = CGSizeMake(0, 1);
+    self.moneyPill.layer.shadowRadius = 3.0;
+    self.moneyPill.layer.shadowOpacity = 0.40;
     self.moneyPill.translatesAutoresizingMaskIntoConstraints = NO;
     self.moneyPill.layer.zPosition = 10000;
+    self.moneyPill.hidden = YES;
     [window addSubview:self.moneyPill];
+
+    UIView *moneyBadge = [UIView new];
+    moneyBadge.backgroundColor = [UIColor colorWithRed:0.18 green:0.80 blue:0.44 alpha:1.0];
+    moneyBadge.layer.cornerRadius = 11;
+    moneyBadge.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.moneyPill addSubview:moneyBadge];
 
     UILabel *moneyIcon = [UILabel new];
     moneyIcon.text = @"$";
-    moneyIcon.textColor = [UIColor colorWithRed:0.15 green:0.82 blue:0.35 alpha:1.0];
-    moneyIcon.font = [UIFont systemFontOfSize:17 weight:UIFontWeightBlack];
+    moneyIcon.textColor = UIColor.whiteColor;
+    moneyIcon.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightBlack];
     moneyIcon.textAlignment = NSTextAlignmentCenter;
     moneyIcon.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.moneyPill addSubview:moneyIcon];
+    [moneyBadge addSubview:moneyIcon];
 
     self.moneyLabel = [UILabel new];
-    self.moneyLabel.text = @"$0";
+    self.moneyLabel.text = @"0";
     self.moneyLabel.textColor = UIColor.whiteColor;
-    self.moneyLabel.font = [UIFont monospacedDigitSystemFontOfSize:16 weight:UIFontWeightBold];
+    self.moneyLabel.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightBold];
     self.moneyLabel.textAlignment = NSTextAlignmentRight;
+    self.moneyLabel.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.45];
+    self.moneyLabel.shadowOffset = CGSizeMake(0, 1);
     self.moneyLabel.translatesAutoresizingMaskIntoConstraints = NO;
     [self.moneyPill addSubview:self.moneyLabel];
 
     self.topRightCapsule = [UIView new];
-    self.topRightCapsule.backgroundColor = [UIColor colorWithRed:0.18 green:0.78 blue:0.70 alpha:0.72];
-    self.topRightCapsule.layer.cornerRadius = 19;
-    self.topRightCapsule.layer.borderWidth = 1;
-    self.topRightCapsule.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+    self.topRightCapsule.backgroundColor = [UIColor colorWithWhite:0.10 alpha:0.52];
+    self.topRightCapsule.layer.cornerRadius = 18;
+    self.topRightCapsule.layer.borderWidth = 1.0;
+    self.topRightCapsule.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
     self.topRightCapsule.translatesAutoresizingMaskIntoConstraints = NO;
     self.topRightCapsule.layer.zPosition = 10000;
+    self.topRightCapsule.hidden = YES;
     [window addSubview:self.topRightCapsule];
 
     UIButton *chatIconBtn = [self hudIconButton:@"hud_smartphone.png" fallbackSymbol:@"message.fill" action:@selector(openChatInput)];
@@ -927,46 +947,49 @@ static BOOL RLIsBikeModel(int modelId) {
     self.dialogCardCenterYConstraint = [self.dialogCard.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor constant:0];
 
     [NSLayoutConstraint activateConstraints:@[
-        // Transparent top-left chat
-        [self.chatContainer.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
-        [self.chatContainer.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
-        [self.chatContainer.widthAnchor constraintEqualToAnchor:safe.widthAnchor multiplier:0.48],
-        [self.chatContainer.heightAnchor constraintEqualToConstant:124],
+        // Top-left Money Pill (right beside the top-left circular radar so minimap stays clickable)
+        [self.moneyPill.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:116],
+        [self.moneyPill.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
+        [self.moneyPill.widthAnchor constraintGreaterThanOrEqualToConstant:136],
+        [self.moneyPill.heightAnchor constraintEqualToConstant:34],
+        [moneyBadge.leadingAnchor constraintEqualToAnchor:self.moneyPill.leadingAnchor constant:7],
+        [moneyBadge.centerYAnchor constraintEqualToAnchor:self.moneyPill.centerYAnchor],
+        [moneyBadge.widthAnchor constraintEqualToConstant:22],
+        [moneyBadge.heightAnchor constraintEqualToConstant:22],
+        [moneyIcon.centerXAnchor constraintEqualToAnchor:moneyBadge.centerXAnchor],
+        [moneyIcon.centerYAnchor constraintEqualToAnchor:moneyBadge.centerYAnchor],
+        [self.moneyLabel.leadingAnchor constraintEqualToAnchor:moneyBadge.trailingAnchor constant:8],
+        [self.moneyLabel.trailingAnchor constraintEqualToAnchor:self.moneyPill.trailingAnchor constant:-13],
+        [self.moneyLabel.centerYAnchor constraintEqualToAnchor:self.moneyPill.centerYAnchor],
+
+        // Transparent chat cleanly below top-left money pill (to the right of radar)
+        [self.chatContainer.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:116],
+        [self.chatContainer.topAnchor constraintEqualToAnchor:self.moneyPill.bottomAnchor constant:4],
+        [self.chatContainer.widthAnchor constraintEqualToAnchor:safe.widthAnchor multiplier:0.44],
+        [self.chatContainer.heightAnchor constraintEqualToConstant:112],
         [self.chatTextView.leadingAnchor constraintEqualToAnchor:self.chatContainer.leadingAnchor],
         [self.chatTextView.trailingAnchor constraintEqualToAnchor:self.chatContainer.trailingAnchor],
         [self.chatTextView.topAnchor constraintEqualToAnchor:self.chatContainer.topAnchor],
         [self.chatTextView.bottomAnchor constraintEqualToAnchor:self.chatContainer.bottomAnchor],
 
-        // Floating (...) + Virtual Keys strip + FPS badge
-        [self.dotsToggleButton.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
-        [self.dotsToggleButton.topAnchor constraintEqualToAnchor:self.chatContainer.bottomAnchor constant:6],
+        // Floating (...) circle directly below top-left circular radar + expandable Virtual Keys + diagnostic text
+        [self.dotsToggleButton.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:14],
+        [self.dotsToggleButton.topAnchor constraintEqualToAnchor:safe.topAnchor constant:116],
         [self.dotsToggleButton.widthAnchor constraintEqualToConstant:36],
         [self.dotsToggleButton.heightAnchor constraintEqualToConstant:36],
 
         [self.virtualKeysStrip.leadingAnchor constraintEqualToAnchor:self.dotsToggleButton.trailingAnchor constant:8],
         [self.virtualKeysStrip.centerYAnchor constraintEqualToAnchor:self.dotsToggleButton.centerYAnchor],
 
-        [self.fpsLabel.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
-        [self.fpsLabel.topAnchor constraintEqualToAnchor:self.dotsToggleButton.bottomAnchor constant:6],
-        [self.fpsLabel.widthAnchor constraintEqualToConstant:56],
-        [self.fpsLabel.heightAnchor constraintEqualToConstant:20],
+        [self.fpsLabel.leadingAnchor constraintEqualToAnchor:self.dotsToggleButton.leadingAnchor],
+        [self.fpsLabel.topAnchor constraintEqualToAnchor:self.dotsToggleButton.bottomAnchor constant:4],
+        [self.fpsLabel.widthAnchor constraintLessThanOrEqualToConstant:110],
 
-        // Upper-right money display and icon row, matching UI.png.
-        [self.moneyPill.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
-        [self.moneyPill.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
-        [self.moneyPill.widthAnchor constraintEqualToConstant:184],
-        [self.moneyPill.heightAnchor constraintEqualToConstant:38],
-        [moneyIcon.leadingAnchor constraintEqualToAnchor:self.moneyPill.leadingAnchor constant:14],
-        [moneyIcon.centerYAnchor constraintEqualToAnchor:self.moneyPill.centerYAnchor],
-        [moneyIcon.widthAnchor constraintEqualToConstant:22],
-        [self.moneyLabel.leadingAnchor constraintEqualToAnchor:moneyIcon.trailingAnchor constant:8],
-        [self.moneyLabel.trailingAnchor constraintEqualToAnchor:self.moneyPill.trailingAnchor constant:-14],
-        [self.moneyLabel.centerYAnchor constraintEqualToAnchor:self.moneyPill.centerYAnchor],
-
+        // Upper-right frosted icon row
         [self.topRightCapsule.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
-        [self.topRightCapsule.topAnchor constraintEqualToAnchor:self.moneyPill.bottomAnchor constant:8],
-        [self.topRightCapsule.widthAnchor constraintEqualToConstant:184],
-        [self.topRightCapsule.heightAnchor constraintEqualToConstant:38],
+        [self.topRightCapsule.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
+        [self.topRightCapsule.widthAnchor constraintEqualToConstant:176],
+        [self.topRightCapsule.heightAnchor constraintEqualToConstant:36],
 
         // Floating circular Voice Mic button (right-mid, above combat buttons)
         [self.micButton.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-130],
@@ -1154,7 +1177,7 @@ static BOOL RLIsBikeModel(int modelId) {
     CFTimeInterval dt = link.timestamp - self.fpsLastTimestamp;
     if (dt >= 0.5) {
         NSInteger fps = (NSInteger)llround((double)self.fpsFrameCount / dt);
-        self.fpsLabel.text = [NSString stringWithFormat:@"FPS %ld", (long)fps];
+        self.fpsLabel.text = [NSString stringWithFormat:@"FPS: %ld\nPlatform: iOS", (long)fps];
         self.fpsFrameCount = 0;
         self.fpsLastTimestamp = link.timestamp;
     }
@@ -1242,9 +1265,21 @@ static void RLSetOpenALMasterGain(float gain) {
             return;
         }
         const auto tel = strongSelf->_session->telemetry();
-        strongSelf.moneyLabel.text = [NSString stringWithFormat:@"$%d", MAX(0, tel.money)];
-        strongSelf.moneyPill.hidden = !tel.spawned;
-        strongSelf.topRightCapsule.hidden = !tel.spawned;
+        static NSNumberFormatter *sMoneyFmt = nil;
+        if (!sMoneyFmt) {
+            sMoneyFmt = [NSNumberFormatter new];
+            sMoneyFmt.numberStyle = NSNumberFormatterDecimalStyle;
+            sMoneyFmt.groupingSeparator = @",";
+        }
+        strongSelf.moneyLabel.text = [sMoneyFmt stringFromNumber:@(MAX(0, tel.money))] ?: @"0";
+        strongSelf.moneyPill.hidden = !tel.spawned || strongSelf.pauseMenuHiddenActive;
+        strongSelf.topRightCapsule.hidden = !tel.spawned || strongSelf.pauseMenuHiddenActive;
+        const BOOL escMode = (!strongSelf.textDrawCancelButton.hidden || !strongSelf.panel.hidden);
+        NSString *wantDotsTitle = escMode ? @"ESC" : @"•••";
+        if (![[strongSelf.dotsToggleButton titleForState:UIControlStateNormal] isEqualToString:wantDotsTitle]) {
+            [strongSelf.dotsToggleButton setTitle:wantDotsTitle forState:UIControlStateNormal];
+            strongSelf.dotsToggleButton.titleLabel.font = [UIFont systemFontOfSize:(escMode ? 10.5 : 13.0) weight:UIFontWeightBlack];
+        }
         auto& hudEng = zonaapple::GTAIOSMappedEngine::shared();
         const BOOL menuOpenNow = strongSelf.pauseMenuHiddenActive || hudEng.isMobileMenuOpen();
         static int sTrafficSuppressTick = 0;
@@ -1578,6 +1613,14 @@ static void RLSetOpenALMasterGain(float gain) {
 #pragma mark - Virtual Keys, Speedometer & Scoreboard
 
 - (void)toggleVirtualKeysStrip {
+    if (!self.textDrawCancelButton.hidden) {
+        [self handleCancelTextDrawSelect];
+        return;
+    }
+    if (!self.panel.hidden) {
+        [self hidePanel];
+        return;
+    }
     self.virtualKeysExpanded = !self.virtualKeysExpanded;
     self.virtualKeysStrip.hidden = !self.virtualKeysExpanded;
 }
