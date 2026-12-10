@@ -52,6 +52,14 @@
       "expected_bytes": ["0xFF", "0x83", "0x07", "0xD1"],
       "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
       "enabled": true
+    },
+    {
+      "name": "DisablePlayerCJWalk",
+      "rva": "0x0026FBB0",
+      "kind": "bytes",
+      "expected_bytes": ["0x1F", "0x05", "0x00", "0x71", "0x01", "0x01", "0x00", "0x54"],
+      "replacement_bytes": ["0x1F", "0x20", "0x03", "0xD5", "0x1F", "0x20", "0x03", "0xD5"],
+      "enabled": true
     }
   ],
   "hooks": [
