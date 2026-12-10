@@ -2056,7 +2056,10 @@ struct SampIOSSession::Impl {
                 const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now().time_since_epoch()).count();
                 it->second.animMode = 7;
-                it->second.customAnimUntilMs = nowMs + (timeMs > 0 ? static_cast<int64_t>(timeMs) : 2500);
+                const int64_t holdMs = (timeMs > 0)
+                    ? static_cast<int64_t>(timeMs)
+                    : ((loop || freeze) ? 600000LL : 2500LL);
+                it->second.customAnimUntilMs = nowMs + holdMs;
                 runOnMainSync([ped, lib, name, delta, loop, lockX, lockY, freeze, timeMs] {
                     GTAIOSMappedEngine::shared().applyPedAnimation(
                         ped, lib.c_str(), name.c_str(), delta, loop, lockX, lockY, freeze, static_cast<int>(timeMs));

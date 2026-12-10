@@ -1847,12 +1847,17 @@ bool GTAIOSMappedEngine::resetPlayerWeapons() const {
 }
 
 bool GTAIOSMappedEngine::setPlayerSpecialAction(int action) const {
-    // SA-MP special actions 2/10 use GTA task opcodes that create animation
-    // associations.  On this iOS build those associations can outlive the
-    // ped/session and crash in CDefaultAnimCallback during teardown.  Keep
-    // the network state, but do not create native animation tasks.
-    (void)action;
-    return isWorldRunning();
+    if (!isWorldRunning() || isMobileMenuOpen()) return false;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return false;
+    if (action == 2) {
+        runScriptCommand(0x07A7, "i", actor); // TASK_JETPACK
+    } else if (action == 10) {
+        runScriptCommand(0x05C4, "ii", actor, 10000); // TASK_HANDS_UP
+    } else if (action == 0) {
+        runScriptCommand(0x0792, "i", actor); // CLEAR_CHAR_TASKS_IMMEDIATELY
+    }
+    return true;
 }
 
 int32_t GTAIOSMappedEngine::getPedHandle(void* ped) const {
@@ -1916,55 +1921,54 @@ bool GTAIOSMappedEngine::loadSceneAt(float x, float y, float z) const {
 
 bool GTAIOSMappedEngine::applyLocalAnimation(const char* lib, const char* name, float delta,
                                              bool loop, bool lockX, bool lockY, bool freeze, int timeMs) const {
-    // Disable injected TASK_PLAY_ANIM on iOS. GTA's CDefaultAnimCallback can
-    // retain an association until IOSThreadData::Destroy, where it may run
-    // after the injected session has changed or the target actor was replaced.
-    // Keeping this bridge inert prevents the SIGSEGV while movement and other
-    // synchronization continue normally.
-    (void)lib;
-    (void)name;
-    (void)delta;
-    (void)loop;
-    (void)lockX;
-    (void)lockY;
-    (void)freeze;
-    (void)timeMs;
-    return false;
+    if (!isWorldRunning() || isMobileMenuOpen() || !lib || !name || !lib[0] || !name[0]) return false;
+    if (strcasecmp(name, "null") == 0) return true;
+    if (strcasecmp(lib, "SEX") == 0 || strcasecmp(lib, "SAMP") == 0) return false;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return false;
+    if (strcasecmp(lib, "PED") != 0 && runScriptCommand(0x04EE, "s", lib) == 0) {
+        runScriptCommand(0x04ED, "s", lib); // REQUEST_ANIMATION
+        runScriptCommand(0x038B, "");       // LOAD_ALL_MODELS_NOW (synchronous so first call works)
+        if (runScriptCommand(0x04EE, "s", lib) == 0) return false;
+    }
+    const float useDelta = (std::isfinite(delta) && delta > 0.01f) ? delta : 4.1f;
+    runScriptCommand(0x0812, "issfiiiii", actor, name, lib, (double)useDelta,
+                     loop ? 1 : 0, lockX ? 1 : 0, lockY ? 1 : 0, freeze ? 1 : 0, timeMs);
+    return true;
 }
 
 bool GTAIOSMappedEngine::clearLocalAnimations() const {
-    // Do not call CLEAR_CHAR_ANIMATIONS (0x0792) on iOS.  It can enqueue
-    // destruction of a CAnimBlendAssociation; CDefaultAnimCallback may then
-    // run after the owning ped/session has changed and dereference stale state
-    // from IOSThreadData::Destroy.  Animation application is intentionally a
-    // no-op on this runtime, so there is nothing native to clear here.
-    return isWorldRunning();
+    if (!isWorldRunning() || isMobileMenuOpen()) return false;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return false;
+    runScriptCommand(0x0792, "i", actor); // CLEAR_CHAR_TASKS_IMMEDIATELY
+    return true;
 }
 
 bool GTAIOSMappedEngine::applyPedAnimation(void* ped, const char* lib, const char* name, float delta,
                                            bool loop, bool lockX, bool lockY, bool freeze, int timeMs) const {
-    // GTA SA iOS invokes CDefaultAnimCallback asynchronously while animation
-    // associations are being destroyed. Remote peds can be removed by the
-    // network session during that lifetime, so do not create remote-ped
-    // associations until a safe native lifetime bridge exists. Local-player
-    // animations continue through applyLocalAnimation().
-    (void)ped;
-    (void)lib;
-    (void)name;
-    (void)delta;
-    (void)loop;
-    (void)lockX;
-    (void)lockY;
-    (void)freeze;
-    (void)timeMs;
-    return false;
+    if (!isWorldRunning() || isMobileMenuOpen() || !ped || !lib || !name || !lib[0] || !name[0]) return false;
+    if (strcasecmp(name, "null") == 0) return true;
+    if (strcasecmp(lib, "SEX") == 0 || strcasecmp(lib, "SAMP") == 0) return false;
+    const int32_t actor = getPedHandle(ped);
+    if (!actor) return false;
+    if (strcasecmp(lib, "PED") != 0 && runScriptCommand(0x04EE, "s", lib) == 0) {
+        runScriptCommand(0x04ED, "s", lib); // REQUEST_ANIMATION
+        runScriptCommand(0x038B, "");       // LOAD_ALL_MODELS_NOW (synchronous)
+        if (runScriptCommand(0x04EE, "s", lib) == 0) return false;
+    }
+    const float useDelta = (std::isfinite(delta) && delta > 0.01f) ? delta : 4.1f;
+    runScriptCommand(0x0812, "issfiiiii", actor, name, lib, (double)useDelta,
+                     loop ? 1 : 0, lockX ? 1 : 0, lockY ? 1 : 0, freeze ? 1 : 0, timeMs);
+    return true;
 }
 
 bool GTAIOSMappedEngine::clearPedAnimations(void* ped) const {
-    // Animation creation/cleanup is disabled on iOS; never invoke the native
-    // CLEAR_CHAR_ANIMATIONS opcode because its deferred association callback
-    // is the source of the CDefaultAnimCallback teardown crash.
-    return isWorldRunning() && ped != nullptr;
+    if (!isWorldRunning() || isMobileMenuOpen() || !ped) return false;
+    const int32_t actor = getPedHandle(ped);
+    if (!actor) return false;
+    runScriptCommand(0x0792, "i", actor); // CLEAR_CHAR_TASKS_IMMEDIATELY
+    return true;
 }
 
 bool GTAIOSMappedEngine::givePedWeapon(void* ped, int weaponId, int ammo) const {
