@@ -605,6 +605,12 @@ struct SampIOSSession::Impl {
     int pendingHour = 12, pendingMinute = 0;
     bool hasPendingWeather = false;
     int pendingWeather = 1;
+    // Authoritative multiplayer world time & weather from InitGame / RPC_WorldTime / RPC_SetPlayerTime / RPC_Weather.
+    bool hasServerWorldTime = false;
+    int serverWorldHour = 12, serverWorldMinute = 0;
+    bool hasServerWorldWeather = false;
+    int serverWorldWeather = 1;
+    std::chrono::steady_clock::time_point lastWorldEnvSync{};
     bool hasPendingControllable = false;
     bool pendingControllable = true;
 
@@ -1403,24 +1409,25 @@ struct SampIOSSession::Impl {
             if (bs.ReadCompressed(showNameTags) &&
                 bs.Read(showMarkers) &&
                 bs.Read(hour) &&
-                bs.Read(weather) &&
-                bs.Read(gravity) &&
-                bs.ReadCompressed(lanMode) &&
-                bs.Read(deathDrop) &&
-                bs.ReadCompressed(instagib) &&
-                bs.Read(onFootRate) &&
-                bs.Read(inCarRate) &&
-                bs.Read(firingRate) &&
-                bs.Read(sendMult) &&
-                bs.Read(lagComp) &&
-                bs.Read(hostLen) && hostLen > 0) {
+                bs.Read(weather)) {
                 initHour = hour;
                 initWeather = weather;
                 hasWorldMeta = true;
-                char hostBuf[257] = {};
-                if (bs.Read(hostBuf, hostLen)) {
-                    hostBuf[hostLen] = '\0';
-                    serverHostName = hostBuf;
+                if (bs.Read(gravity) &&
+                    bs.ReadCompressed(lanMode) &&
+                    bs.Read(deathDrop) &&
+                    bs.ReadCompressed(instagib) &&
+                    bs.Read(onFootRate) &&
+                    bs.Read(inCarRate) &&
+                    bs.Read(firingRate) &&
+                    bs.Read(sendMult) &&
+                    bs.Read(lagComp) &&
+                    bs.Read(hostLen) && hostLen > 0) {
+                    char hostBuf[257] = {};
+                    if (bs.Read(hostBuf, hostLen)) {
+                        hostBuf[hostLen] = '\0';
+                        serverHostName = hostBuf;
+                    }
                 }
             }
         }
@@ -1441,12 +1448,28 @@ struct SampIOSSession::Impl {
         }
 #if defined(__APPLE__)
         if (hasWorldMeta) {
-            runOnMainSync([initHour, initWeather] {
+            hasServerWorldTime = true;
+            serverWorldHour = static_cast<int>(initHour);
+            serverWorldMinute = 0;
+            hasServerWorldWeather = true;
+            serverWorldWeather = static_cast<int>(initWeather);
+            bool appliedTime = false;
+            bool appliedWeather = false;
+            runOnMainSync([initHour, initWeather, &appliedTime, &appliedWeather] {
                 auto& engine = GTAIOSMappedEngine::shared();
-                engine.setWorldTime(static_cast<int>(initHour), 0);
-                engine.setWorldWeather(static_cast<int>(initWeather));
+                appliedTime = engine.setWorldTime(static_cast<int>(initHour), 0);
+                appliedWeather = engine.setWorldWeather(static_cast<int>(initWeather));
                 engine.cameraFade(0, 1);
             });
+            if (!appliedTime) {
+                hasPendingTime = true;
+                pendingHour = static_cast<int>(initHour);
+                pendingMinute = 0;
+            }
+            if (!appliedWeather) {
+                hasPendingWeather = true;
+                pendingWeather = static_cast<int>(initWeather);
+            }
         }
         // Start Aurora CEF AFTER InitGame so omp-server's OnPlayerConnect has 100% registered our localId!
         if (!cefStarted && !activeHost.empty() && parsed && localId != kInvalidPlayerId) {
@@ -1807,9 +1830,13 @@ struct SampIOSSession::Impl {
         uint8_t hour = 12;
         if (!bs.Read(hour)) return;
 #if defined(__APPLE__)
+        hasServerWorldTime = true;
+        serverWorldHour = static_cast<int>(hour);
+        serverWorldMinute = 0;
         bool applied = false;
         runOnMainSync([&] { applied = GTAIOSMappedEngine::shared().setWorldTime(static_cast<int>(hour), 0); });
         if (!applied) { hasPendingTime = true; pendingHour = hour; pendingMinute = 0; }
+        else { hasPendingTime = false; }
 #endif
     }
 
@@ -1820,11 +1847,15 @@ struct SampIOSSession::Impl {
         uint8_t hour = 12, minute = 0;
         if (!bs.Read(hour) || !bs.Read(minute)) return;
 #if defined(__APPLE__)
+        hasServerWorldTime = true;
+        serverWorldHour = static_cast<int>(hour);
+        serverWorldMinute = static_cast<int>(minute);
         bool applied = false;
         runOnMainSync([&] {
             applied = GTAIOSMappedEngine::shared().setWorldTime(static_cast<int>(hour), static_cast<int>(minute));
         });
         if (!applied) { hasPendingTime = true; pendingHour = hour; pendingMinute = minute; }
+        else { hasPendingTime = false; }
 #endif
     }
 
@@ -1835,9 +1866,12 @@ struct SampIOSSession::Impl {
         uint8_t weather = 1;
         if (!bs.Read(weather)) return;
 #if defined(__APPLE__)
+        hasServerWorldWeather = true;
+        serverWorldWeather = static_cast<int>(weather);
         bool applied = false;
         runOnMainSync([&] { applied = GTAIOSMappedEngine::shared().setWorldWeather(static_cast<int>(weather)); });
         if (!applied) { hasPendingWeather = true; pendingWeather = weather; }
+        else { hasPendingWeather = false; }
 #endif
     }
 
@@ -3967,6 +4001,12 @@ struct SampIOSSession::Impl {
                 }
                 engine.setPlayerHealth(100.0f);
                 engine.suppressSinglePlayerTraffic();
+                if (hasServerWorldTime) {
+                    engine.setWorldTime(serverWorldHour, serverWorldMinute);
+                }
+                if (hasServerWorldWeather) {
+                    engine.setWorldWeather(serverWorldWeather);
+                }
                 engine.setPlayerControllable(true);
                 engine.setDisplayHud(true);
                 engine.setDisplayRadar(true);
@@ -4884,18 +4924,32 @@ struct SampIOSSession::Impl {
 
     void pumpDeferredWorldState() {
 #if defined(__APPLE__)
+        const auto now = std::chrono::steady_clock::now();
+        const bool needPeriodicEnvSync =
+            (hasServerWorldTime || hasServerWorldWeather) &&
+            (lastWorldEnvSync.time_since_epoch().count() == 0 ||
+             now - lastWorldEnvSync >= std::chrono::seconds(5));
         if (!hasPendingCamPos && !hasPendingCamLookAt && !pendingCamBehind &&
-            !hasPendingTime && !hasPendingWeather && !hasPendingControllable) return;
+            !hasPendingTime && !hasPendingWeather && !hasPendingControllable &&
+            !needPeriodicEnvSync) return;
         runOnMainSync([&] {
             auto& engine = GTAIOSMappedEngine::shared();
-            if (!engine.isWorldRunning()) return;
+            if (!engine.isWorldRunning() || engine.isMobileMenuOpen()) return;
             if (hasPendingTime) {
                 engine.setWorldTime(pendingHour, pendingMinute);
                 hasPendingTime = false;
+                lastWorldEnvSync = now;
+            } else if (needPeriodicEnvSync && hasServerWorldTime) {
+                engine.setWorldTime(serverWorldHour, serverWorldMinute);
+                lastWorldEnvSync = now;
             }
             if (hasPendingWeather) {
                 engine.setWorldWeather(pendingWeather);
                 hasPendingWeather = false;
+                lastWorldEnvSync = now;
+            } else if (needPeriodicEnvSync && hasServerWorldWeather) {
+                engine.setWorldWeather(serverWorldWeather);
+                lastWorldEnvSync = now;
             }
             if (hasPendingControllable) {
                 engine.setPlayerControllable(pendingControllable);

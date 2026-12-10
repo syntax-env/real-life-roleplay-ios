@@ -1889,13 +1889,15 @@ bool GTAIOSMappedEngine::spectateVehicleHandle(int32_t vehHandle, int mode) cons
 
 bool GTAIOSMappedEngine::setWorldTime(int hour, int minute) const {
     if (!isWorldRunning()) return false;
-    runScriptCommand(0x00C0, "ii", hour % 24, minute % 60);
+    const int safeHour = ((hour % 24) + 24) % 24;
+    const int safeMinute = ((minute % 60) + 60) % 60;
+    runScriptCommand(0x00C0, "ii", safeHour, safeMinute);
     return true;
 }
 
 bool GTAIOSMappedEngine::setWorldWeather(int weatherId) const {
     if (!isWorldRunning()) return false;
-    runScriptCommand(0x01B6, "i", weatherId);
+    runScriptCommand(0x01B6, "i", weatherId & 0xFF);
     return true;
 }
 

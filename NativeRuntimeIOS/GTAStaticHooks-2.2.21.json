@@ -60,6 +60,14 @@
       "expected_bytes": ["0x1F", "0x05", "0x00", "0x71", "0x01", "0x01", "0x00", "0x54"],
       "replacement_bytes": ["0x1F", "0x20", "0x03", "0xD5", "0x1F", "0x20", "0x03", "0xD5"],
       "enabled": true
+    },
+    {
+      "name": "DisableSinglePlayerClockUpdate",
+      "rva": "0x0013BE18",
+      "kind": "bytes",
+      "expected_bytes": ["0xF8", "0x5F", "0xBC", "0xA9"],
+      "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
     }
   ],
   "hooks": [
