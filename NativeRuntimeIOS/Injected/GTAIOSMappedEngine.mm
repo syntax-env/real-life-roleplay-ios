@@ -1043,6 +1043,38 @@ int GTAIOSMappedEngine::getLocalPlayerWeaponAmmo(int weaponId) const {
     return ammo > 0 ? static_cast<int>(ammo) : 0;
 }
 
+bool GTAIOSMappedEngine::getLocalPlayerWeaponSlots(uint8_t weapons[13], uint16_t ammo[13]) const {
+    if (!isWorldRunning() || !weapons || !ammo) return false;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return false;
+    for (int slot = 0; slot < 13; ++slot) {
+        int32_t wType = 0, wAmmo = 0, wModel = 0;
+        runScriptCommand(0x04B8, "iivvv", actor, slot + 1, &wType, &wAmmo, &wModel); // GET_CHAR_WEAPON_IN_SLOT
+        weapons[slot] = (wType >= 0 && wType <= 46) ? static_cast<uint8_t>(wType) : 0;
+        ammo[slot] = (wAmmo > 0) ? static_cast<uint16_t>(std::min<int32_t>(wAmmo, 65535)) : 0;
+    }
+    return true;
+}
+
+bool GTAIOSMappedEngine::getLocalPlayerCombatState(bool& aiming, bool& firing, bool& crouching) const {
+    aiming = false;
+    firing = false;
+    crouching = false;
+    if (!isWorldRunning()) return false;
+    void* ped = findPlayerPed(-1);
+    if (!ped) return false;
+    // Verified in GTA:SA iOS v2.2.21 FindPlayerHeading (0x1001918A8: bInVehicle = ped+0x585 bit 0):
+    // m_nPedFlags starts at +0x584: byte0 bit4 = bIsAimingGun, byte2 bit0 = bFiringWeapon.
+    const uint8_t* p = bytes(ped);
+    aiming = (p[0x584] & 0x10u) != 0;
+    firing = (p[0x586] & 0x01u) != 0;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (actor) {
+        crouching = (runScriptCommand(0x0597, "i", actor) != 0); // IS_CHAR_DUCKING
+    }
+    return true;
+}
+
 bool GTAIOSMappedEngine::playBulletImpactEffect(float ox, float oy, float oz,
                                                 float hx, float hy, float hz,
                                                 int weaponId, uint8_t hitType) const {

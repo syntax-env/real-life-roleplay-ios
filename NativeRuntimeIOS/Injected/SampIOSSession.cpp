@@ -139,8 +139,11 @@ constexpr int kRpcCreateExplosion = 79;
 constexpr int kRpcSetFightingStyle = 89;
 constexpr int kRpcSetPlayerWantedLevel = 133;
 constexpr int kRpcDamageVehicle = 106;
+constexpr int kRpcGiveTakeDamage = 115;
 constexpr uint8_t kPktVehicleSync = 200;
 constexpr uint8_t kPktAimSync = 203;
+constexpr uint8_t kPktWeaponsUpdate = 204;
+constexpr uint8_t kPktStatsUpdate = 205;
 constexpr uint8_t kPktBulletSync = 206;
 constexpr uint8_t kPktMarkerSync = 208;
 constexpr uint8_t kPktUnoccupiedSync = 209;
@@ -410,6 +413,10 @@ struct SampIOSSession::Impl {
         uint16_t inVehicleId = 0;
         uint8_t seatId = 0;
         bool seatedInVehicle = false;
+        uint16_t surfingVehicleId = 0;
+        float surfX = 0.0f;
+        float surfY = 0.0f;
+        float surfZ = 0.0f;
         std::string chatBubble;
         uint32_t chatBubbleColor = 0xFFFFFFFF;
         float chatBubbleDistance = 30.0f;
@@ -428,6 +435,9 @@ struct SampIOSSession::Impl {
         float headingRadians = 0.0f;
         float qw = 1.0f, qx = 0.0f, qy = 0.0f, qz = 0.0f;
         float vx = 0.0f, vy = 0.0f, vz = 0.0f;
+        float renderX = 0.0f, renderY = 0.0f, renderZ = 0.0f;
+        float renderQw = 1.0f, renderQx = 0.0f, renderQy = 0.0f, renderQz = 0.0f;
+        bool hasRenderTransform = false;
         int64_t lastSyncMs = 0;
         uint16_t trailerId = 0;
         float trailerX = 0.0f, trailerY = 0.0f, trailerZ = 0.0f;
@@ -720,6 +730,7 @@ struct SampIOSSession::Impl {
     int rpcConnectionRejected = kRpcConnectionRejected;
     int rpcSetPlayerAmmo = kRpcSetPlayerAmmo;
     int rpcDamageVehicle = kRpcDamageVehicle;
+    int rpcGiveTakeDamage = kRpcGiveTakeDamage;
 
     std::unordered_map<uint16_t, RemotePedState> remotePeds;
     std::unordered_map<uint16_t, RemoteVehicleState> remoteVehicles;
@@ -738,6 +749,19 @@ struct SampIOSSession::Impl {
     int spawnsAvailable = 0;
     std::chrono::steady_clock::time_point lastLocalSync{};
     std::chrono::steady_clock::time_point lastRemotePedInterp{};
+    std::chrono::steady_clock::time_point lastRemoteVehInterp{};
+    std::chrono::steady_clock::time_point lastWeaponsStatsSync{};
+    uint8_t lastSyncedWeapons[13]{};
+    uint16_t lastSyncedAmmo[13]{};
+    bool hasLastWeaponsSync = false;
+    int32_t lastSyncedMoney = 0;
+    bool hasLastStatsSync = false;
+    uint8_t prevLocalHealthForDamage = 100;
+    uint8_t prevLocalArmourForDamage = 0;
+    bool hasPrevLocalVitals = false;
+    uint16_t lastAttackerPlayerId = kInvalidPlayerId;
+    uint8_t lastAttackerWeapon = 54;
+    int64_t lastAttackerMs = 0;
 
     void emitChat(uint32_t rgbaColor, std::string text) {
         ChatCallback cb;
@@ -3270,17 +3294,35 @@ struct SampIOSSession::Impl {
         }
         if (veh) {
             const float hp = it->second.health;
+            const float distFromRender = it->second.hasRenderTransform
+                ? std::hypot(x - it->second.renderX, y - it->second.renderY)
+                : 999.0f;
+            const bool snapVeh = (!it->second.hasRenderTransform || distFromRender > 12.0f);
+            if (snapVeh) {
+                it->second.renderX = x;
+                it->second.renderY = y;
+                it->second.renderZ = z;
+                it->second.renderQw = qw;
+                it->second.renderQx = qx;
+                it->second.renderQy = qy;
+                it->second.renderQz = qz;
+                it->second.hasRenderTransform = true;
+            }
             bool seatedOk = false;
-            runOnMainSync([veh, driverPed, needSeatDriver, x, y, z, qw, qx, qy, qz, vx, vy, vz, hp, hasHp, &seatedOk] {
-                auto& engine = GTAIOSMappedEngine::shared();
-                if (needSeatDriver && driverPed) {
-                    seatedOk = engine.putPedInVehicle(driverPed, veh, 0);
-                }
-                engine.setEntityTransformQuat(veh, {x, y, z}, qw, qx, qy, qz, true);
-                engine.setPhysicalMoveSpeed(veh, vx, vy, vz);
-                engine.setPhysicalTurnSpeed(veh, 0.0f, 0.0f, 0.0f);
-                if (hasHp) engine.setVehicleHealth(veh, hp);
-            });
+            if (needSeatDriver || snapVeh || hasHp) {
+                runOnMainSync([veh, driverPed, needSeatDriver, snapVeh, x, y, z, qw, qx, qy, qz, vx, vy, vz, hp, hasHp, &seatedOk] {
+                    auto& engine = GTAIOSMappedEngine::shared();
+                    if (needSeatDriver && driverPed) {
+                        seatedOk = engine.putPedInVehicle(driverPed, veh, 0);
+                    }
+                    if (snapVeh) {
+                        engine.setEntityTransformQuat(veh, {x, y, z}, qw, qx, qy, qz, true);
+                        engine.setPhysicalMoveSpeed(veh, vx, vy, vz);
+                        engine.setPhysicalTurnSpeed(veh, 0.0f, 0.0f, 0.0f);
+                    }
+                    if (hasHp) engine.setVehicleHealth(veh, hp);
+                });
+            }
             if (needSeatDriver && seatedOk && pit != remotePeds.end()) {
                 pit->second.seatedInVehicle = true;
             }
@@ -4177,6 +4219,16 @@ struct SampIOSSession::Impl {
             !std::isfinite(bullet.offsetX) || !std::isfinite(bullet.offsetY) ||
             !std::isfinite(bullet.offsetZ)) return;
 
+        const int64_t bulletNowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        uint16_t myId = kInvalidPlayerId;
+        { std::lock_guard<std::mutex> lock(mutex); myId = current.localPlayerId; }
+        if (bullet.hitType == 1 && myId != kInvalidPlayerId && bullet.hitId == myId) {
+            lastAttackerPlayerId = playerId;
+            lastAttackerWeapon = bullet.weaponId;
+            lastAttackerMs = bulletNowMs;
+        }
+
         auto it = remotePeds.find(playerId);
         if (it != remotePeds.end()) {
             it->second.lastBulletHitId = bullet.hitId;
@@ -4231,8 +4283,8 @@ struct SampIOSSession::Impl {
         if (!bs.Read(healthArmour) || !bs.Read(weapon) || !bs.Read(special)) return;
         if (!bs.ReadVector(moveX, moveY, moveZ)) return;
         if (!bs.Read(hasSurf)) return;
+        uint16_t surf = 0; float sx = 0, sy = 0, sz = 0;
         if (hasSurf) {
-            uint16_t surf = 0; float sx = 0, sy = 0, sz = 0;
             if (!bs.Read(surf) || !bs.Read(sx) || !bs.Read(sy) || !bs.Read(sz)) return;
         }
         if (!bs.Read(hasAnim)) return;
@@ -4240,6 +4292,10 @@ struct SampIOSSession::Impl {
 
         auto it = remotePeds.find(playerId);
         if (it == remotePeds.end()) return;
+        it->second.surfingVehicleId = (hasSurf && surf > 0 && surf < 2000) ? surf : 0;
+        it->second.surfX = sx;
+        it->second.surfY = sy;
+        it->second.surfZ = sz;
         const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
         const float prevX = it->second.x;
@@ -4418,6 +4474,9 @@ struct SampIOSSession::Impl {
         int liveHp = localHealth;
         int liveAr = localArmour;
         int liveWeap = localCurrentWeapon;
+        bool localAiming = false;
+        bool localFiring = false;
+        bool localCrouching = false;
         float liveVehHp = 1000.0f;
         float liveSpeedMps = 0.0f;
 
@@ -4457,6 +4516,7 @@ struct SampIOSSession::Impl {
             heading = engine.getEntityHeadingRadians(ped);
             hasQuat = engine.getEntityQuaternion(ped, qw, qx, qy, qz);
             hasPhysVel = engine.getPhysicalMoveSpeed(ped, physVel);
+            engine.getLocalPlayerCombatState(localAiming, localFiring, localCrouching);
             ok = true;
         });
         if (!ok) return;
@@ -4645,6 +4705,15 @@ struct SampIOSSession::Impl {
             if (vz > 0.08f) {
                 ofKeys |= 32u; // KEY_JUMP
             }
+            if (localFiring) {
+                ofKeys |= 4u; // KEY_FIRE
+            }
+            if (localAiming) {
+                ofKeys |= 128u; // KEY_HANDBRAKE (aim)
+            }
+            if (localCrouching) {
+                ofKeys |= 2u; // KEY_CROUCH
+            }
             sync.lrAnalog = ofLr;
             sync.udAnalog = ofUd;
             sync.keys = ofKeys;
@@ -4752,7 +4821,7 @@ struct SampIOSSession::Impl {
                         uint8_t aspectRatio;
                     } aim{};
                     #pragma pack(pop)
-                    aim.camMode = 4; // MODE_FOLLOWPED
+                    aim.camMode = localAiming ? 53 : 4; // 53=MODE_AIMWEAPON, 4=MODE_FOLLOWPED
                     aim.f1x = fx; aim.f1y = fy; aim.f1z = fz;
                     aim.posX = camPos.x; aim.posY = camPos.y; aim.posZ = camPos.z;
                     aim.aimZ = 0.0f;
@@ -4839,6 +4908,12 @@ struct SampIOSSession::Impl {
                         bbs.Write(static_cast<uint8_t>(kPktBulletSync));
                         bbs.Write(reinterpret_cast<const char*>(&b), sizeof(b));
                         client.Send(&bbs, HIGH_PRIORITY, RELIABLE, 1);
+
+                        if (b.hitType == 1 && b.hitId != kInvalidPlayerId) {
+                            const uint32_t bodypart = (b.offsetZ > 0.45f) ? 9u : ((b.offsetZ < -0.25f) ? 7u : 3u);
+                            sendGiveTakeDamage(client, false, b.hitId, weaponDamageAmount(curWep),
+                                               static_cast<uint32_t>(curWep), bodypart);
+                        }
                     }
                 }
                 prevLocalWeapon = curWep;
@@ -4958,6 +5033,71 @@ struct SampIOSSession::Impl {
                 ++sentCount;
             }
             lastUnoccSync = now;
+        }
+
+        // 7. Outgoing TakeDamage (RPC 115) when local HP+Armour drops
+        if (spawned && !localSpectating && !isDead) {
+            if (hasPrevLocalVitals) {
+                const int prevTotal = static_cast<int>(prevLocalHealthForDamage) + static_cast<int>(prevLocalArmourForDamage);
+                const int curTotal = static_cast<int>(localHealth) + static_cast<int>(localArmour);
+                const int lost = prevTotal - curTotal;
+                if (lost > 0 && lost <= 150) {
+                    const bool recentAttacker = (lastAttackerPlayerId != kInvalidPlayerId && (nowMs - lastAttackerMs) < 1500);
+                    const uint16_t issuerId = recentAttacker ? lastAttackerPlayerId : kInvalidPlayerId;
+                    const uint32_t issuerWeap = recentAttacker ? static_cast<uint32_t>(lastAttackerWeapon) : 54u; // 54=collision/fall
+                    sendGiveTakeDamage(client, true, issuerId, static_cast<float>(lost), issuerWeap, 3u);
+                }
+            }
+            prevLocalHealthForDamage = localHealth;
+            prevLocalArmourForDamage = localArmour;
+            hasPrevLocalVitals = true;
+        } else {
+            hasPrevLocalVitals = false;
+        }
+
+        // 8. Outgoing ID_STATS_UPDATE (205) & ID_WEAPONS_UPDATE (204) every 500ms when changed
+        if (spawned && !localSpectating && now - lastWeaponsStatsSync >= std::chrono::milliseconds(500)) {
+            lastWeaponsStatsSync = now;
+            if (!hasLastStatsSync || localMoney != lastSyncedMoney) {
+                lastSyncedMoney = localMoney;
+                hasLastStatsSync = true;
+                RakNet::BitStream sbs;
+                sbs.Write(static_cast<uint8_t>(kPktStatsUpdate));
+                sbs.Write(static_cast<int32_t>(localMoney));
+                sbs.Write(static_cast<int32_t>(0)); // drunk level
+                client.Send(&sbs, HIGH_PRIORITY, UNRELIABLE, 0);
+            }
+            if (!inVeh) {
+                uint8_t curW[13]{};
+                uint16_t curA[13]{};
+                bool gotSlots = false;
+                runOnMainSync([&] {
+                    gotSlots = GTAIOSMappedEngine::shared().getLocalPlayerWeaponSlots(curW, curA);
+                });
+                if (gotSlots) {
+                    bool changed = !hasLastWeaponsSync;
+                    for (int i = 0; i < 13 && !changed; ++i) {
+                        if (curW[i] != lastSyncedWeapons[i] || curA[i] != lastSyncedAmmo[i]) {
+                            changed = true;
+                        }
+                    }
+                    if (changed) {
+                        std::memcpy(lastSyncedWeapons, curW, sizeof(curW));
+                        std::memcpy(lastSyncedAmmo, curA, sizeof(curA));
+                        hasLastWeaponsSync = true;
+                        RakNet::BitStream wbs;
+                        wbs.Write(static_cast<uint8_t>(kPktWeaponsUpdate));
+                        wbs.Write(static_cast<uint16_t>(kInvalidPlayerId));
+                        wbs.Write(static_cast<uint16_t>(kInvalidPlayerId));
+                        for (uint8_t i = 0; i < 13; ++i) {
+                            wbs.Write(i);
+                            wbs.Write(lastSyncedWeapons[i]);
+                            wbs.Write(lastSyncedAmmo[i]);
+                        }
+                        client.Send(&wbs, HIGH_PRIORITY, RELIABLE, 0);
+                    }
+                }
+            }
         }
 #else
         (void)client; (void)now;
@@ -5115,6 +5255,123 @@ struct SampIOSSession::Impl {
 #endif
     }
 
+    static float weaponDamageAmount(int weaponId) {
+        switch (weaponId) {
+            case 22: return 8.25f;  // 9mm
+            case 23: return 13.2f;  // Silenced 9mm
+            case 24: return 46.2f;  // Desert Eagle
+            case 25: return 30.0f;  // Shotgun
+            case 26: return 30.0f;  // Sawnoff
+            case 27: return 30.0f;  // Combat Shotgun
+            case 28: return 6.6f;   // Uzi
+            case 29: return 8.25f;  // MP5
+            case 30: return 9.9f;   // AK-47
+            case 31: return 9.9f;   // M4
+            case 32: return 6.6f;   // Tec-9
+            case 33: return 24.75f; // Country Rifle
+            case 34: return 41.25f; // Sniper Rifle
+            case 38: return 46.2f;  // Minigun
+            default: return 10.0f;
+        }
+    }
+
+    void sendGiveTakeDamage(RakClient& client, bool bGiveOrTake, uint16_t playerId,
+                            float amount, uint32_t weaponId, uint32_t bodypart) {
+        RakNet::BitStream bs;
+        bs.Write(bGiveOrTake);
+        bs.Write(playerId);
+        bs.Write(amount);
+        bs.Write(weaponId);
+        bs.Write(bodypart);
+        client.RPC(&rpcGiveTakeDamage, &bs, HIGH_PRIORITY, RELIABLE_ORDERED, 0,
+                   false, UNASSIGNED_NETWORK_ID, nullptr);
+    }
+
+    void pumpRemoteVehicleInterpolation(std::chrono::steady_clock::time_point now) {
+#if defined(__APPLE__)
+        if (remoteVehicles.empty()) return;
+        const float dt = (lastRemoteVehInterp.time_since_epoch().count() > 0)
+            ? std::chrono::duration<float>(now - lastRemoteVehInterp).count()
+            : 0.016f;
+        if (dt < 0.014f) return;
+        lastRemoteVehInterp = now;
+        const float clampedDt = std::min(dt, 0.06f);
+        const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            now.time_since_epoch()).count();
+
+        struct VehStep {
+            void* veh;
+            GTAVec3 pos;
+            float qw, qx, qy, qz;
+            float vx, vy, vz;
+        };
+        std::vector<VehStep> steps;
+        steps.reserve(remoteVehicles.size());
+
+        for (auto& kv : remoteVehicles) {
+            auto& rv = kv.second;
+            if (!rv.vehicle || !rv.hasQuatSync || rv.lastSyncMs <= 0) continue;
+            const float ageSec = (nowMs >= rv.lastSyncMs)
+                ? static_cast<float>(nowMs - rv.lastSyncMs) * 0.001f
+                : 0.0f;
+            if (ageSec > 1.5f) continue;
+
+            if (!rv.hasRenderTransform) {
+                rv.renderX = rv.x; rv.renderY = rv.y; rv.renderZ = rv.z;
+                rv.renderQw = rv.qw; rv.renderQx = rv.qx; rv.renderQy = rv.qy; rv.renderQz = rv.qz;
+                rv.hasRenderTransform = true;
+            }
+
+            const float predSec = std::min(ageSec, 0.10f);
+            const float targetX = rv.x + rv.vx * 50.0f * predSec;
+            const float targetY = rv.y + rv.vy * 50.0f * predSec;
+            const float targetZ = rv.z + rv.vz * 50.0f * predSec;
+
+            const float dist = std::hypot(targetX - rv.renderX, targetY - rv.renderY);
+            if (dist > 12.0f) {
+                rv.renderX = rv.x; rv.renderY = rv.y; rv.renderZ = rv.z;
+                rv.renderQw = rv.qw; rv.renderQx = rv.qx; rv.renderQy = rv.qy; rv.renderQz = rv.qz;
+            } else {
+                const float posAlpha = std::min(1.0f, clampedDt * 18.0f);
+                rv.renderX += (targetX - rv.renderX) * posAlpha;
+                rv.renderY += (targetY - rv.renderY) * posAlpha;
+                rv.renderZ += (targetZ - rv.renderZ) * posAlpha;
+
+                // Shortest-path normalized quaternion interpolation (nlerp)
+                float tqw = rv.qw, tqx = rv.qx, tqy = rv.qy, tqz = rv.qz;
+                const float dot = rv.renderQw * tqw + rv.renderQx * tqx + rv.renderQy * tqy + rv.renderQz * tqz;
+                if (dot < 0.0f) { tqw = -tqw; tqx = -tqx; tqy = -tqy; tqz = -tqz; }
+                const float rotAlpha = std::min(1.0f, clampedDt * 18.0f);
+                rv.renderQw += (tqw - rv.renderQw) * rotAlpha;
+                rv.renderQx += (tqx - rv.renderQx) * rotAlpha;
+                rv.renderQy += (tqy - rv.renderQy) * rotAlpha;
+                rv.renderQz += (tqz - rv.renderQz) * rotAlpha;
+                const float qlen = std::sqrt(rv.renderQw * rv.renderQw + rv.renderQx * rv.renderQx +
+                                             rv.renderQy * rv.renderQy + rv.renderQz * rv.renderQz);
+                if (qlen > 1e-5f) {
+                    rv.renderQw /= qlen; rv.renderQx /= qlen; rv.renderQy /= qlen; rv.renderQz /= qlen;
+                }
+            }
+            steps.push_back(VehStep{rv.vehicle, GTAVec3{rv.renderX, rv.renderY, rv.renderZ},
+                                    rv.renderQw, rv.renderQx, rv.renderQy, rv.renderQz,
+                                    rv.vx, rv.vy, rv.vz});
+        }
+
+        if (!steps.empty()) {
+            runOnMainSync([&steps] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                for (const auto& s : steps) {
+                    engine.setEntityTransformQuat(s.veh, s.pos, s.qw, s.qx, s.qy, s.qz, true);
+                    engine.setPhysicalMoveSpeed(s.veh, s.vx, s.vy, s.vz);
+                    engine.setPhysicalTurnSpeed(s.veh, 0.0f, 0.0f, 0.0f);
+                }
+            });
+        }
+#else
+        (void)now;
+#endif
+    }
+
     void pumpRemotePedInterpolation(std::chrono::steady_clock::time_point now) {
 #if defined(__APPLE__)
         if (remotePeds.empty()) return;
@@ -5153,9 +5410,18 @@ struct SampIOSSession::Impl {
                 : 0.0f;
             // Gentle dead-reckoning (GTA moveSpeed is units per 1/50s frame -> * 50 units/s), capped at 120ms
             const float predSec = std::min(ageSec, 0.12f);
-            const float targetX = rp.x + rp.vx * 50.0f * predSec;
-            const float targetY = rp.y + rp.vy * 50.0f * predSec;
-            const float targetZ = rp.z + rp.vz * 50.0f * predSec;
+            float targetX = rp.x + rp.vx * 50.0f * predSec;
+            float targetY = rp.y + rp.vy * 50.0f * predSec;
+            float targetZ = rp.z + rp.vz * 50.0f * predSec;
+            if (rp.surfingVehicleId != 0) {
+                auto vit = remoteVehicles.find(rp.surfingVehicleId);
+                if (vit != remoteVehicles.end() && vit->second.hasRenderTransform) {
+                    const auto& rv = vit->second;
+                    targetX = rv.renderX + rp.surfX;
+                    targetY = rv.renderY + rp.surfY;
+                    targetZ = rv.renderZ + rp.surfZ;
+                }
+            }
 
             const float dist = std::hypot(targetX - rp.renderX, targetY - rp.renderY);
             if (dist > 8.0f) {
@@ -5219,6 +5485,7 @@ struct SampIOSSession::Impl {
         pumpLocalSpawn();
         pumpLocalModelChange();
         pumpRemoteSpawns();
+        pumpRemoteVehicleInterpolation(now);
         pumpRemotePedInterpolation(now);
         pumpVehicles();
         pumpObjects();
