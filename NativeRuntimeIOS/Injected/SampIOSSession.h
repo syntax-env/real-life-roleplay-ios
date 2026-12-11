@@ -133,6 +133,17 @@ struct SampKillFeedEntry {
     uint8_t reason = 0;
 };
 
+struct SampGangZone {
+    uint16_t id = 0;
+    float minX = 0.0f;
+    float minY = 0.0f;
+    float maxX = 0.0f;
+    float maxY = 0.0f;
+    uint32_t color = 0;
+    uint32_t flashColor = 0;
+    bool flashing = false;
+};
+
 class SampIOSSession {
 public:
     using StatusCallback = std::function<void(const SampStatus&)>;
@@ -166,6 +177,7 @@ public:
     std::vector<SampScoreboardPlayer> scoreboardPlayers() const;
     std::vector<Samp3DTextLabel> text3DLabels() const;
     std::vector<SampRemoteNameTag> remoteNameTags() const;
+    std::vector<SampGangZone> gangZones() const;
 
     bool sendChatOrCommand(const std::string& text);
     bool sendDialogResponse(int16_t dialogId,

@@ -162,6 +162,11 @@ constexpr int kRpcSetVehicleParams = 161;
 constexpr int kRpcRemoveBuilding = 43;
 constexpr int kRpcAttachObjectToPlayer = 75;
 constexpr int kRpcAttachCameraToObject = 81;
+// Step 4 Android-parity GangZone RPCs
+constexpr int kRpcStopFlashGangZone = 85;
+constexpr int kRpcAddGangZone = 108;
+constexpr int kRpcRemoveGangZone = 120;
+constexpr int kRpcFlashGangZone = 121;
 constexpr uint8_t kPktVehicleSync = 200;
 constexpr uint8_t kPktAimSync = 203;
 constexpr uint8_t kPktWeaponsUpdate = 204;
@@ -775,6 +780,11 @@ struct SampIOSSession::Impl {
     int rpcRemoveBuilding = kRpcRemoveBuilding;
     int rpcAttachObjectToPlayer = kRpcAttachObjectToPlayer;
     int rpcAttachCameraToObject = kRpcAttachCameraToObject;
+    int rpcStopFlashGangZone = kRpcStopFlashGangZone;
+    int rpcAddGangZone = kRpcAddGangZone;
+    int rpcRemoveGangZone = kRpcRemoveGangZone;
+    int rpcFlashGangZone = kRpcFlashGangZone;
+    std::unordered_map<uint16_t, SampGangZone> gangZonesMap; // protected by mutex
 
     struct RemovedBuildingRule {
         int32_t modelId = -1;
@@ -1017,6 +1027,10 @@ struct SampIOSSession::Impl {
     static void onRemoveBuilding(RPCParameters* p) { if (auto* impl = active()) impl->handleRemoveBuilding(p); }
     static void onAttachObjectToPlayer(RPCParameters* p) { if (auto* impl = active()) impl->handleAttachObjectToPlayer(p); }
     static void onAttachCameraToObject(RPCParameters* p) { if (auto* impl = active()) impl->handleAttachCameraToObject(p); }
+    static void onAddGangZone(RPCParameters* p) { if (auto* impl = active()) impl->handleAddGangZone(p); }
+    static void onRemoveGangZone(RPCParameters* p) { if (auto* impl = active()) impl->handleRemoveGangZone(p); }
+    static void onFlashGangZone(RPCParameters* p) { if (auto* impl = active()) impl->handleFlashGangZone(p); }
+    static void onStopFlashGangZone(RPCParameters* p) { if (auto* impl = active()) impl->handleStopFlashGangZone(p); }
 
     void registerGameplayRPCs(RakClient& client) {
         client.RegisterAsRemoteProcedureCall(&rpcInitGame, &Impl::onInitGame);
@@ -1128,6 +1142,10 @@ struct SampIOSSession::Impl {
         client.RegisterAsRemoteProcedureCall(&rpcRemoveBuilding, &Impl::onRemoveBuilding);
         client.RegisterAsRemoteProcedureCall(&rpcAttachObjectToPlayer, &Impl::onAttachObjectToPlayer);
         client.RegisterAsRemoteProcedureCall(&rpcAttachCameraToObject, &Impl::onAttachCameraToObject);
+        client.RegisterAsRemoteProcedureCall(&rpcAddGangZone, &Impl::onAddGangZone);
+        client.RegisterAsRemoteProcedureCall(&rpcRemoveGangZone, &Impl::onRemoveGangZone);
+        client.RegisterAsRemoteProcedureCall(&rpcFlashGangZone, &Impl::onFlashGangZone);
+        client.RegisterAsRemoteProcedureCall(&rpcStopFlashGangZone, &Impl::onStopFlashGangZone);
     }
 
     void unregisterGameplayRPCs(RakClient& client) {
@@ -1240,6 +1258,10 @@ struct SampIOSSession::Impl {
         client.UnregisterAsRemoteProcedureCall(&rpcRemoveBuilding);
         client.UnregisterAsRemoteProcedureCall(&rpcAttachObjectToPlayer);
         client.UnregisterAsRemoteProcedureCall(&rpcAttachCameraToObject);
+        client.UnregisterAsRemoteProcedureCall(&rpcAddGangZone);
+        client.UnregisterAsRemoteProcedureCall(&rpcRemoveGangZone);
+        client.UnregisterAsRemoteProcedureCall(&rpcFlashGangZone);
+        client.UnregisterAsRemoteProcedureCall(&rpcStopFlashGangZone);
     }
 
     bool sendRequestClass(int classIndex) {
@@ -3116,6 +3138,66 @@ struct SampIOSSession::Impl {
             }
         });
 #endif
+    }
+
+    void handleAddGangZone(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t zoneId = 0;
+        float minX = 0.0f, minY = 0.0f, maxX = 0.0f, maxY = 0.0f;
+        uint32_t color = 0;
+        if (!bs.Read(zoneId) || !bs.Read(minX) || !bs.Read(minY) ||
+            !bs.Read(maxX) || !bs.Read(maxY) || !bs.Read(color)) return;
+        if (!std::isfinite(minX) || !std::isfinite(minY) || !std::isfinite(maxX) || !std::isfinite(maxY)) return;
+        SampGangZone gz{};
+        gz.id = zoneId;
+        gz.minX = minX;
+        gz.minY = minY;
+        gz.maxX = maxX;
+        gz.maxY = maxY;
+        gz.color = color;
+        gz.flashing = false;
+        std::lock_guard<std::mutex> lock(mutex);
+        gangZonesMap[zoneId] = gz;
+    }
+
+    void handleRemoveGangZone(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t zoneId = 0;
+        if (!bs.Read(zoneId)) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        gangZonesMap.erase(zoneId);
+    }
+
+    void handleFlashGangZone(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t zoneId = 0;
+        uint32_t flashColor = 0;
+        if (!bs.Read(zoneId) || !bs.Read(flashColor)) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        auto it = gangZonesMap.find(zoneId);
+        if (it != gangZonesMap.end()) {
+            it->second.flashColor = flashColor;
+            it->second.flashing = true;
+        }
+    }
+
+    void handleStopFlashGangZone(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t zoneId = 0;
+        if (!bs.Read(zoneId)) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        auto it = gangZonesMap.find(zoneId);
+        if (it != gangZonesMap.end()) {
+            it->second.flashing = false;
+        }
     }
 
     void handleSetPlayerAttachedObject(RPCParameters* params) {
@@ -6341,6 +6423,7 @@ bool SampIOSSession::start(const std::string& host, unsigned short port, const s
         impl_->liveTelemetry = {};
         impl_->playerDirectory.clear();
         impl_->textDraws.clear();
+        impl_->gangZonesMap.clear();
         impl_->textDrawSelectMode = false;
         impl_->callback = std::move(callback);
     }
@@ -6430,6 +6513,16 @@ std::vector<SampRemoteNameTag> SampIOSSession::remoteNameTags() const {
             tag.chatBubbleDistance = st.chatBubbleDistance;
         }
         out.push_back(std::move(tag));
+    }
+    return out;
+}
+
+std::vector<SampGangZone> SampIOSSession::gangZones() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    std::vector<SampGangZone> out;
+    out.reserve(impl_->gangZonesMap.size());
+    for (const auto& kv : impl_->gangZonesMap) {
+        out.push_back(kv.second);
     }
     return out;
 }
