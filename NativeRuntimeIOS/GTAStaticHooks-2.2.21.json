@@ -148,6 +148,22 @@
       "expected_bytes": ["0xF4", "0x4F", "0xBE", "0xA9"],
       "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
       "enabled": true
+    },
+    {
+      "name": "DisableAmbientGunFire",
+      "rva": "0x0004FC44",
+      "kind": "bytes",
+      "expected_bytes": ["0xFF", "0x03", "0x03", "0xD1"],
+      "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
+    },
+    {
+      "name": "DisableArrestPlayer",
+      "rva": "0x00191954",
+      "kind": "bytes",
+      "expected_bytes": ["0xFD", "0x7B", "0xBF", "0xA9"],
+      "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
     }
   ],
   "hooks": [
