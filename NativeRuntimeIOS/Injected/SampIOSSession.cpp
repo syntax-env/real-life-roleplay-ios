@@ -6274,7 +6274,7 @@ struct SampIOSSession::Impl {
         bool spawned = false;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            spawned = current.spawned;
+            spawned = current.localSpawned;
         }
         if (!spawned || localSpectating) return;
 
