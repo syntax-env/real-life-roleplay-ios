@@ -369,6 +369,14 @@ struct SampIOSSession::Impl {
         float x = 0.0f;
         float y = 0.0f;
         float z = 0.0f;
+        float vx = 0.0f;
+        float vy = 0.0f;
+        float vz = 0.0f;
+        float renderX = 0.0f;
+        float renderY = 0.0f;
+        float renderZ = 0.0f;
+        float renderHeading = 0.0f;
+        bool hasRenderPos = false;
         float rxDeg = 0.0f;
         float ryDeg = 0.0f;
         float rzDeg = 0.0f;
@@ -414,6 +422,14 @@ struct SampIOSSession::Impl {
         float x = 0.0f;
         float y = 0.0f;
         float z = 0.0f;
+        float vx = 0.0f;
+        float vy = 0.0f;
+        float vz = 0.0f;
+        float renderX = 0.0f;
+        float renderY = 0.0f;
+        float renderZ = 0.0f;
+        float renderHeading = 0.0f;
+        bool hasRenderPos = false;
         float rxDeg = 0.0f;
         float ryDeg = 0.0f;
         float rzDeg = 0.0f;
@@ -458,6 +474,14 @@ struct SampIOSSession::Impl {
         float x = 0.0f;
         float y = 0.0f;
         float z = 0.0f;
+        float vx = 0.0f;
+        float vy = 0.0f;
+        float vz = 0.0f;
+        float renderX = 0.0f;
+        float renderY = 0.0f;
+        float renderZ = 0.0f;
+        float renderHeading = 0.0f;
+        bool hasRenderPos = false;
         float rxDeg = 0.0f;
         float ryDeg = 0.0f;
         float rzDeg = 0.0f;
@@ -486,6 +510,14 @@ struct SampIOSSession::Impl {
         float x = 0.0f;
         float y = 0.0f;
         float z = 0.0f;
+        float vx = 0.0f;
+        float vy = 0.0f;
+        float vz = 0.0f;
+        float renderX = 0.0f;
+        float renderY = 0.0f;
+        float renderZ = 0.0f;
+        float renderHeading = 0.0f;
+        bool hasRenderPos = false;
         float rxDeg = 0.0f;
         float ryDeg = 0.0f;
         float rzDeg = 0.0f;
@@ -728,6 +760,7 @@ struct SampIOSSession::Impl {
     int pendingLocalModelAttempts = 0;
     int spawnsAvailable = 0;
     std::chrono::steady_clock::time_point lastLocalSync{};
+    std::chrono::steady_clock::time_point lastRemotePedInterp{};
 
     void emitChat(uint32_t rgbaColor, std::string text) {
         ChatCallback cb;
@@ -1705,7 +1738,7 @@ struct SampIOSSession::Impl {
         const float radians = degreesToRadians(degrees);
         runOnMainSync([radians] {
             auto& engine = GTAIOSMappedEngine::shared();
-            if (void* ped = engine.findPlayerPed(-1)) engine.setEntityHeadingRadians(ped, radians, true);
+            if (void* ped = engine.findPlayerPed(-1)) engine.setPedHeadingRadians(ped, radians, true);
         });
 #endif
     }
@@ -2545,7 +2578,7 @@ struct SampIOSSession::Impl {
         if (it->second.ped) {
             void* ped = it->second.ped;
             const float h = it->second.headingRadians;
-            runOnMainSync([ped, h] { GTAIOSMappedEngine::shared().setEntityHeadingRadians(ped, h, true); });
+            runOnMainSync([ped, h] { GTAIOSMappedEngine::shared().setPedHeadingRadians(ped, h, true); });
         }
 #endif
     }
@@ -4138,7 +4171,7 @@ struct SampIOSSession::Impl {
                 it->second.headingRadians = aimHeading;
                 void* ped = it->second.ped;
                 runOnMainSync([ped, aimHeading] {
-                    GTAIOSMappedEngine::shared().setEntityHeadingRadians(ped, aimHeading, false);
+                    GTAIOSMappedEngine::shared().setPedHeadingRadians(ped, aimHeading, false);
                 });
             }
         }
@@ -4236,6 +4269,7 @@ struct SampIOSSession::Impl {
         const float prevY = it->second.y;
         const int64_t prevSyncMs = it->second.lastSyncMs;
         it->second.x = x; it->second.y = y; it->second.z = z;
+        it->second.vx = moveX; it->second.vy = moveY; it->second.vz = moveZ;
         it->second.headingRadians = quaternionYaw(qw, qx, qy, qz);
         it->second.weapon = weapon & 0x3F;
         // Unpack SA-MP 4-bit compressed health/armour byte
@@ -4304,42 +4338,58 @@ struct SampIOSSession::Impl {
             it->second.seatId = 0;
             it->second.seatedInVehicle = false;
         }
+        const float distFromRender = it->second.hasRenderPos
+            ? std::hypot(x - it->second.renderX, y - it->second.renderY)
+            : 999.0f;
+        const bool snapTransform = (!it->second.hasRenderPos || wasInVehicle || distFromRender > 8.0f);
+        if (snapTransform) {
+            it->second.renderX = x;
+            it->second.renderY = y;
+            it->second.renderZ = z;
+            it->second.renderHeading = heading;
+            it->second.hasRenderPos = true;
+        }
 
-        runOnMainSync([ped, pos, heading, currentWeapon, weaponChanged, applyLocomotionAnim, targetMode, wasInVehicle] {
-            auto& engine = GTAIOSMappedEngine::shared();
-            if (wasInVehicle) {
-                engine.removePedFromVehicle(ped, pos.x, pos.y, pos.z);
-            }
-            engine.setEntityTransform(ped, pos, heading, true);
-            if (weaponChanged && currentWeapon >= 0 && currentWeapon <= 46) {
-                engine.givePedWeapon(ped, currentWeapon, 9999);
-            }
-            if (applyLocomotionAnim) {
-                switch (targetMode) {
-                    case 1:
-                        engine.applyPedAnimation(ped, "PED", "walk_player", 4.1f, true, true, true, false, 0);
-                        break;
-                    case 2:
-                        engine.applyPedAnimation(ped, "PED", "run_player", 4.1f, true, true, true, false, 0);
-                        break;
-                    case 3:
-                        engine.applyPedAnimation(ped, "PED", "sprint_civi", 4.1f, true, true, true, false, 0);
-                        break;
-                    case 4:
-                        engine.applyPedAnimation(ped, "PED", "weapon_crouch", 4.1f, true, true, true, true, 0);
-                        break;
-                    case 5:
-                        engine.applyPedAnimation(ped, "PED", "jump_glide", 4.1f, false, true, true, false, 450);
-                        break;
-                    case 6:
-                        engine.applyPedAnimation(ped, "PED", "fighta_1", 4.1f, false, true, true, false, 420);
-                        break;
-                    default:
-                        engine.clearPedAnimations(ped);
-                        break;
+        if (snapTransform || weaponChanged || applyLocomotionAnim || wasInVehicle) {
+            runOnMainSync([ped, pos, heading, snapTransform, currentWeapon, weaponChanged, applyLocomotionAnim, targetMode, wasInVehicle] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                if (wasInVehicle) {
+                    engine.removePedFromVehicle(ped, pos.x, pos.y, pos.z);
                 }
-            }
-        });
+                if (snapTransform) {
+                    engine.setPedTransform(ped, pos, heading, true);
+                    engine.setPhysicalMoveSpeed(ped, 0.0f, 0.0f, 0.0f);
+                }
+                if (weaponChanged && currentWeapon >= 0 && currentWeapon <= 46) {
+                    engine.givePedWeapon(ped, currentWeapon, 9999);
+                }
+                if (applyLocomotionAnim) {
+                    switch (targetMode) {
+                        case 1:
+                            engine.applyPedAnimation(ped, "PED", "walk_player", 4.1f, true, false, false, false, 0);
+                            break;
+                        case 2:
+                            engine.applyPedAnimation(ped, "PED", "run_player", 4.1f, true, false, false, false, 0);
+                            break;
+                        case 3:
+                            engine.applyPedAnimation(ped, "PED", "sprint_civi", 4.1f, true, false, false, false, 0);
+                            break;
+                        case 4:
+                            engine.applyPedAnimation(ped, "PED", "weapon_crouch", 4.1f, true, false, false, true, 0);
+                            break;
+                        case 5:
+                            engine.applyPedAnimation(ped, "PED", "jump_glide", 4.1f, false, false, false, false, 450);
+                            break;
+                        case 6:
+                            engine.applyPedAnimation(ped, "PED", "fighta_1", 4.1f, false, false, false, false, 420);
+                            break;
+                        default:
+                            engine.clearPedAnimations(ped);
+                            break;
+                    }
+                }
+            });
+        }
 #else
         (void)special;
 #endif
@@ -5076,6 +5126,97 @@ struct SampIOSSession::Impl {
 #endif
     }
 
+    void pumpRemotePedInterpolation(std::chrono::steady_clock::time_point now) {
+#if defined(__APPLE__)
+        if (remotePeds.empty()) return;
+        const float dt = (lastRemotePedInterp.time_since_epoch().count() > 0)
+            ? std::chrono::duration<float>(now - lastRemotePedInterp).count()
+            : 0.016f;
+        if (dt < 0.014f) return;
+        lastRemotePedInterp = now;
+        const float clampedDt = std::min(dt, 0.06f);
+        const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            now.time_since_epoch()).count();
+
+        struct PedStep {
+            void* ped;
+            GTAVec3 pos;
+            float heading;
+            bool clearAnim;
+        };
+        std::vector<PedStep> steps;
+        steps.reserve(remotePeds.size());
+
+        for (auto& kv : remotePeds) {
+            auto& rp = kv.second;
+            if (!rp.ped || rp.seatedInVehicle || rp.inVehicleId != 0) continue;
+
+            if (!rp.hasRenderPos) {
+                rp.renderX = rp.x;
+                rp.renderY = rp.y;
+                rp.renderZ = rp.z;
+                rp.renderHeading = rp.headingRadians;
+                rp.hasRenderPos = true;
+            }
+
+            const float ageSec = (rp.lastSyncMs > 0 && nowMs >= rp.lastSyncMs)
+                ? static_cast<float>(nowMs - rp.lastSyncMs) * 0.001f
+                : 0.0f;
+            // Gentle dead-reckoning (GTA moveSpeed is units per 1/50s frame -> * 50 units/s), capped at 120ms
+            const float predSec = std::min(ageSec, 0.12f);
+            const float targetX = rp.x + rp.vx * 50.0f * predSec;
+            const float targetY = rp.y + rp.vy * 50.0f * predSec;
+            const float targetZ = rp.z + rp.vz * 50.0f * predSec;
+
+            const float dist = std::hypot(targetX - rp.renderX, targetY - rp.renderY);
+            if (dist > 8.0f) {
+                rp.renderX = rp.x;
+                rp.renderY = rp.y;
+                rp.renderZ = rp.z;
+                rp.renderHeading = rp.headingRadians;
+            } else {
+                const float posAlpha = std::min(1.0f, clampedDt * 18.0f);
+                rp.renderX += (targetX - rp.renderX) * posAlpha;
+                rp.renderY += (targetY - rp.renderY) * posAlpha;
+                rp.renderZ += (targetZ - rp.renderZ) * posAlpha;
+
+                // Shortest-angle heading interpolation
+                float dh = rp.headingRadians - rp.renderHeading;
+                while (dh > kPi) dh -= 2.0f * kPi;
+                while (dh < -kPi) dh += 2.0f * kPi;
+                const float rotAlpha = std::min(1.0f, clampedDt * 20.0f);
+                rp.renderHeading += dh * rotAlpha;
+                while (rp.renderHeading > kPi) rp.renderHeading -= 2.0f * kPi;
+                while (rp.renderHeading < -kPi) rp.renderHeading += 2.0f * kPi;
+            }
+
+            bool clearAnim = false;
+            if (rp.animMode >= 1 && rp.animMode <= 3 && ageSec > 0.35f) {
+                rp.animMode = 0;
+                rp.vx = rp.vy = rp.vz = 0.0f;
+                clearAnim = true;
+            }
+
+            steps.push_back(PedStep{rp.ped, GTAVec3{rp.renderX, rp.renderY, rp.renderZ}, rp.renderHeading, clearAnim});
+        }
+
+        if (!steps.empty()) {
+            runOnMainSync([&steps] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                for (const auto& s : steps) {
+                    engine.setPedTransform(s.ped, s.pos, s.heading, true);
+                    engine.setPhysicalMoveSpeed(s.ped, 0.0f, 0.0f, 0.0f);
+                    if (s.clearAnim) {
+                        engine.clearPedAnimations(s.ped);
+                    }
+                }
+            });
+        }
+#else
+        (void)now;
+#endif
+    }
+
     void pumpGameplay(RakClient& client, std::chrono::steady_clock::time_point now) {
         pumpOutgoing(client);
 #if defined(__APPLE__)
@@ -5089,6 +5230,7 @@ struct SampIOSSession::Impl {
         pumpLocalSpawn();
         pumpLocalModelChange();
         pumpRemoteSpawns();
+        pumpRemotePedInterpolation(now);
         pumpVehicles();
         pumpObjects();
         pumpAttachedObjects();

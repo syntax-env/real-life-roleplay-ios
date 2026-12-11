@@ -63,6 +63,9 @@ public:
     bool setEntityTransformQuat(void* entity, const GTAVec3& position,
                                 float qw, float qx, float qy, float qz,
                                 bool updateWorld = true) const;
+    bool setPedTransform(void* ped, const GTAVec3& position, float headingRadians,
+                         bool updateWorld = true) const;
+    bool setPedHeadingRadians(void* ped, float headingRadians, bool updateWorld = true) const;
     bool setPhysicalMoveSpeed(void* entity, float vx, float vy, float vz) const;
     bool setPhysicalTurnSpeed(void* entity, float tx, float ty, float tz) const;
     bool getPhysicalMoveSpeed(void* entity, GTAVec3& out) const;

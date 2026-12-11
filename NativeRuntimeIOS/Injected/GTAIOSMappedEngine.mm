@@ -779,6 +779,23 @@ bool GTAIOSMappedEngine::setEntityHeadingRadians(void* entity, float headingRadi
     return setEntityTransform(entity, position, headingRadians, updateWorld);
 }
 
+bool GTAIOSMappedEngine::setPedTransform(void* ped, const GTAVec3& position, float headingRadians,
+                                         bool updateWorld) const {
+    if (!ped || !std::isfinite(headingRadians)) return false;
+    // Verified in GTA:SA iOS v2.2.21 SET_CHAR_HEADING (0x1000F759C):
+    // CPed::m_fCurrentRotation = +0x6C4, CPed::m_fAimingRotation = +0x6C8.
+    // Both MUST be updated or CPed::ProcessControl snaps the ped back to its stale heading every frame!
+    writeFloat(ped, 0x6C4, headingRadians);
+    writeFloat(ped, 0x6C8, headingRadians);
+    return setEntityTransform(ped, position, headingRadians, updateWorld);
+}
+
+bool GTAIOSMappedEngine::setPedHeadingRadians(void* ped, float headingRadians, bool updateWorld) const {
+    GTAVec3 position{};
+    if (!getEntityPosition(ped, position)) return false;
+    return setPedTransform(ped, position, headingRadians, updateWorld);
+}
+
 void* GTAIOSMappedEngine::createRemoteCivilianPed(int model, int pedType, const GTAVec3& position,
                                                   float headingRadians) const {
     const auto st = validate();
@@ -798,7 +815,7 @@ void* GTAIOSMappedEngine::createRemoteCivilianPed(int model, int pedType, const 
         return nullptr;
     }
 
-    if (!setEntityTransform(ped, position, headingRadians, false)) {
+    if (!setPedTransform(ped, position, headingRadians, false)) {
         using DeleteFn = void (*)(void*);
         reinterpret_cast<DeleteFn>(imageBase() + kCivilianDeletingDtorRVA)(ped);
         return nullptr;
