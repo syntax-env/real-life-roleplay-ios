@@ -68,6 +68,46 @@
       "expected_bytes": ["0xF8", "0x5F", "0xBC", "0xA9"],
       "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
       "enabled": true
+    },
+    {
+      "name": "DisablePedSpeechAddSayEvent",
+      "rva": "0x0005545C",
+      "kind": "bytes",
+      "expected_bytes": ["0xFF", "0xC3", "0x01", "0xD1", "0xFC", "0x6F", "0x01", "0xA9"],
+      "replacement_bytes": ["0x00", "0x00", "0x80", "0x12", "0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
+    },
+    {
+      "name": "DisablePedSpeechAddScriptSayEvent",
+      "rva": "0x00056594",
+      "kind": "bytes",
+      "expected_bytes": ["0xFF", "0x43", "0x01", "0xD1"],
+      "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
+    },
+    {
+      "name": "DisableRequestPlayerConversation",
+      "rva": "0x000571B8",
+      "kind": "bytes",
+      "expected_bytes": ["0xF4", "0x4F", "0xBE", "0xA9", "0xFD", "0x7B", "0x01", "0xA9"],
+      "replacement_bytes": ["0x00", "0x00", "0x80", "0x52", "0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
+    },
+    {
+      "name": "DisableRequestPedConversation",
+      "rva": "0x0005733C",
+      "kind": "bytes",
+      "expected_bytes": ["0xF6", "0x57", "0xBD", "0xA9", "0xF4", "0x4F", "0x01", "0xA9"],
+      "replacement_bytes": ["0x00", "0x00", "0x80", "0x52", "0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
+    },
+    {
+      "name": "DisablePedToPlayerConversations",
+      "rva": "0x000B1870",
+      "kind": "bytes",
+      "expected_bytes": ["0xFF", "0xC3", "0x03", "0xD1"],
+      "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
     }
   ],
   "hooks": [
