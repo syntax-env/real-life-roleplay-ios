@@ -403,6 +403,7 @@ struct SampIOSSession::Impl {
         float lastBulletOffsetX = 0.0f, lastBulletOffsetY = 0.0f, lastBulletOffsetZ = 0.0f;
         int64_t lastBulletMs = 0;
         uint8_t animMode = 0; // 0=idle, 1=walk, 2=run, 3=sprint, 4=crouch, 5=jump, 6=melee, 7=custom
+        float smoothedSpeed = 0.0f;
         int64_t lastSyncMs = 0;
         int64_t lastAnimChangeMs = 0;
         int64_t customAnimUntilMs = 0;
@@ -4323,25 +4324,37 @@ struct SampIOSSession::Impl {
             it->second.equippedWeapon = it->second.weapon;
         }
 
-        // Compute horizontal speed from network velocity; only use position-delta fallback if
-        // the remote client actually reports motion/stick input so standing peds never walk in place.
+        // Compute horizontal speed from network velocity with EMA smoothing + hysteresis
+        // so tiny packet jitter never causes leg-snapping / glitchy walk-run-idle flapping.
         const float netSpeed = std::hypot(moveX, moveY);
         const int16_t sLr = static_cast<int16_t>(lr);
         const int16_t sUd = static_cast<int16_t>(ud);
         const bool stickMoved = (std::abs(sLr) >= 32) || (std::abs(sUd) >= 32);
-        float horizSpeed = netSpeed;
-        if ((netSpeed > 0.005f || stickMoved) && prevSyncMs > 0 && nowMs > prevSyncMs && (nowMs - prevSyncMs) < 1000) {
+        float rawSpeed = netSpeed;
+        if ((netSpeed > 0.008f || stickMoved) && prevSyncMs > 0 && nowMs > prevSyncMs && (nowMs - prevSyncMs) < 1000) {
             const float dt = static_cast<float>(nowMs - prevSyncMs) * 0.001f;
-            const float posSpeed = (std::hypot(x - prevX, y - prevY) / dt) * (1.0f / 50.0f);
-            if (posSpeed > horizSpeed) horizSpeed = posSpeed;
+            if (dt > 0.015f) {
+                const float posSpeed = (std::hypot(x - prevX, y - prevY) / dt) * (1.0f / 50.0f);
+                if (posSpeed > rawSpeed && posSpeed < 0.45f) rawSpeed = posSpeed;
+            }
         }
+        if (!stickMoved && netSpeed < 0.012f) {
+            it->second.smoothedSpeed = 0.0f;
+        } else {
+            it->second.smoothedSpeed = it->second.smoothedSpeed * 0.55f + rawSpeed * 0.45f;
+        }
+        const float horizSpeed = it->second.smoothedSpeed;
 
         const bool firePressed = ((keys & 4u) != 0) || ((keys & 16u) != 0);
         const bool jumpPressed = ((keys & 32u) != 0) || (moveZ > 0.08f);
         const bool sprintPressed = (keys & 8u) != 0;
         const bool crouchPressed = (keys & 2u) != 0;
         const bool walkPressed = (keys & 1024u) != 0;
-        const bool moving = (netSpeed > 0.025f) || stickMoved;
+        const uint8_t curMode = it->second.animMode;
+        const bool wasMoving = (curMode >= 1 && curMode <= 3);
+        const bool moving = wasMoving
+            ? ((horizSpeed > 0.014f) || stickMoved)
+            : ((horizSpeed > 0.030f) || stickMoved);
 
         uint8_t targetMode = 0;
         if (firePressed && currentWeapon <= 15) {
@@ -4349,9 +4362,23 @@ struct SampIOSSession::Impl {
         } else if (jumpPressed) {
             targetMode = 5;
         } else if (moving) {
-            if (walkPressed || horizSpeed < 0.055f) targetMode = 1;
-            else if (sprintPressed || horizSpeed > 0.14f) targetMode = 3;
-            else targetMode = 2;
+            if (walkPressed) {
+                targetMode = 1;
+            } else if (sprintPressed) {
+                targetMode = 3;
+            } else if (curMode == 1) {
+                targetMode = (horizSpeed > 0.068f) ? 2 : 1;
+            } else if (curMode == 2) {
+                if (horizSpeed < 0.042f) targetMode = 1;
+                else if (horizSpeed > 0.155f) targetMode = 3;
+                else targetMode = 2;
+            } else if (curMode == 3) {
+                targetMode = (horizSpeed < 0.120f) ? 2 : 3;
+            } else {
+                if (horizSpeed < 0.055f) targetMode = 1;
+                else if (horizSpeed > 0.145f) targetMode = 3;
+                else targetMode = 2;
+            }
         } else if (crouchPressed) {
             targetMode = 4;
         }
@@ -4362,11 +4389,14 @@ struct SampIOSSession::Impl {
             it->second.vz = 0.0f;
         }
 
-        // Respect active server-applied custom animation unless player starts moving/fighting.
+        // Respect active server-applied custom animation unless player starts moving/fighting,
+        // and require a short 180ms dwell between walk/run/sprint tiers to prevent leg-restart glitches.
         bool applyLocomotionAnim = false;
+        const bool bothLocomotion = (curMode >= 1 && curMode <= 3 && targetMode >= 1 && targetMode <= 3);
         if (it->second.animMode == 7 && nowMs < it->second.customAnimUntilMs && targetMode == 0) {
             targetMode = 7;
-        } else if (targetMode != it->second.animMode) {
+        } else if (targetMode != it->second.animMode &&
+                   (!bothLocomotion || (nowMs - it->second.lastAnimChangeMs) >= 180)) {
             applyLocomotionAnim = true;
             it->second.animMode = targetMode;
             it->second.lastAnimChangeMs = nowMs;
@@ -5292,10 +5322,10 @@ struct SampIOSSession::Impl {
         if (remoteVehicles.empty()) return;
         const float dt = (lastRemoteVehInterp.time_since_epoch().count() > 0)
             ? std::chrono::duration<float>(now - lastRemoteVehInterp).count()
-            : 0.016f;
-        if (dt < 0.014f) return;
+            : 0.008f;
+        if (dt < 0.007f) return;
         lastRemoteVehInterp = now;
-        const float clampedDt = std::min(dt, 0.06f);
+        const float clampedDt = std::min(dt, 0.05f);
         const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             now.time_since_epoch()).count();
 
@@ -5332,7 +5362,7 @@ struct SampIOSSession::Impl {
                 rv.renderX = rv.x; rv.renderY = rv.y; rv.renderZ = rv.z;
                 rv.renderQw = rv.qw; rv.renderQx = rv.qx; rv.renderQy = rv.qy; rv.renderQz = rv.qz;
             } else {
-                const float posAlpha = std::min(1.0f, clampedDt * 18.0f);
+                const float posAlpha = 1.0f - std::exp(-18.0f * clampedDt);
                 rv.renderX += (targetX - rv.renderX) * posAlpha;
                 rv.renderY += (targetY - rv.renderY) * posAlpha;
                 rv.renderZ += (targetZ - rv.renderZ) * posAlpha;
@@ -5341,7 +5371,7 @@ struct SampIOSSession::Impl {
                 float tqw = rv.qw, tqx = rv.qx, tqy = rv.qy, tqz = rv.qz;
                 const float dot = rv.renderQw * tqw + rv.renderQx * tqx + rv.renderQy * tqy + rv.renderQz * tqz;
                 if (dot < 0.0f) { tqw = -tqw; tqx = -tqx; tqy = -tqy; tqz = -tqz; }
-                const float rotAlpha = std::min(1.0f, clampedDt * 18.0f);
+                const float rotAlpha = 1.0f - std::exp(-18.0f * clampedDt);
                 rv.renderQw += (tqw - rv.renderQw) * rotAlpha;
                 rv.renderQx += (tqx - rv.renderQx) * rotAlpha;
                 rv.renderQy += (tqy - rv.renderQy) * rotAlpha;
@@ -5377,10 +5407,10 @@ struct SampIOSSession::Impl {
         if (remotePeds.empty()) return;
         const float dt = (lastRemotePedInterp.time_since_epoch().count() > 0)
             ? std::chrono::duration<float>(now - lastRemotePedInterp).count()
-            : 0.016f;
-        if (dt < 0.014f) return;
+            : 0.008f;
+        if (dt < 0.007f) return;
         lastRemotePedInterp = now;
-        const float clampedDt = std::min(dt, 0.06f);
+        const float clampedDt = std::min(dt, 0.05f);
         const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             now.time_since_epoch()).count();
 
@@ -5408,8 +5438,8 @@ struct SampIOSSession::Impl {
             const float ageSec = (rp.lastSyncMs > 0 && nowMs >= rp.lastSyncMs)
                 ? static_cast<float>(nowMs - rp.lastSyncMs) * 0.001f
                 : 0.0f;
-            // Gentle dead-reckoning (GTA moveSpeed is units per 1/50s frame -> * 50 units/s), capped at 120ms
-            const float predSec = std::min(ageSec, 0.12f);
+            // Gentle dead-reckoning only while actively moving (capped at 100ms), zero when idle
+            const float predSec = (rp.animMode >= 1 && rp.animMode <= 3) ? std::min(ageSec, 0.10f) : 0.0f;
             float targetX = rp.x + rp.vx * 50.0f * predSec;
             float targetY = rp.y + rp.vy * 50.0f * predSec;
             float targetZ = rp.z + rp.vz * 50.0f * predSec;
@@ -5430,7 +5460,7 @@ struct SampIOSSession::Impl {
                 rp.renderZ = rp.z;
                 rp.renderHeading = rp.headingRadians;
             } else {
-                const float posAlpha = std::min(1.0f, clampedDt * 18.0f);
+                const float posAlpha = 1.0f - std::exp(-16.0f * clampedDt);
                 rp.renderX += (targetX - rp.renderX) * posAlpha;
                 rp.renderY += (targetY - rp.renderY) * posAlpha;
                 rp.renderZ += (targetZ - rp.renderZ) * posAlpha;
@@ -5439,7 +5469,7 @@ struct SampIOSSession::Impl {
                 float dh = rp.headingRadians - rp.renderHeading;
                 while (dh > kPi) dh -= 2.0f * kPi;
                 while (dh < -kPi) dh += 2.0f * kPi;
-                const float rotAlpha = std::min(1.0f, clampedDt * 20.0f);
+                const float rotAlpha = 1.0f - std::exp(-18.0f * clampedDt);
                 rp.renderHeading += dh * rotAlpha;
                 while (rp.renderHeading > kPi) rp.renderHeading -= 2.0f * kPi;
                 while (rp.renderHeading < -kPi) rp.renderHeading += 2.0f * kPi;
@@ -5684,7 +5714,7 @@ struct SampIOSSession::Impl {
 
             const auto now = std::chrono::steady_clock::now();
             pumpGameplay(client, now);
-            if (!receivedAny) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            if (!receivedAny) std::this_thread::sleep_for(std::chrono::milliseconds(4));
 
             if (!joinSent && now - startedAt > std::chrono::seconds(15)) {
                 publish(SampPhase::ConnectionFailed, "Handshake timeout (15s). Check server IP/UDP/firewall.", &client);
