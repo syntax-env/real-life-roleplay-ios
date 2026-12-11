@@ -108,6 +108,14 @@
       "expected_bytes": ["0xFF", "0xC3", "0x03", "0xD1"],
       "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
       "enabled": true
+    },
+    {
+      "name": "DisablePlayerInfoHud",
+      "rva": "0x00208888",
+      "kind": "bytes",
+      "expected_bytes": ["0xE9", "0x23", "0xBB", "0x6D"],
+      "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
     }
   ],
   "hooks": [
