@@ -586,6 +586,7 @@ struct SampIOSSession::Impl {
     std::atomic<uint16_t> virtualKeysMask{0};
     std::atomic<uint8_t> virtualExKey{0};
     std::atomic<int64_t> virtualKeysExpiryMs{0};
+    std::atomic<bool> forceImmediateLocalSync{false};
     std::unordered_map<uint16_t, SampTextDraw> textDraws;
     bool textDrawSelectMode = false;
     int32_t activeCheckpointHandle = 0;
@@ -4266,9 +4267,14 @@ struct SampIOSSession::Impl {
             it->second.equippedWeapon = it->second.weapon;
         }
 
-        // Compute horizontal speed from network velocity + position delta fallback
-        float horizSpeed = std::hypot(moveX, moveY);
-        if (prevSyncMs > 0 && nowMs > prevSyncMs && (nowMs - prevSyncMs) < 1000) {
+        // Compute horizontal speed from network velocity; only use position-delta fallback if
+        // the remote client actually reports motion/stick input so standing peds never walk in place.
+        const float netSpeed = std::hypot(moveX, moveY);
+        const int16_t sLr = static_cast<int16_t>(lr);
+        const int16_t sUd = static_cast<int16_t>(ud);
+        const bool stickMoved = (std::abs(sLr) >= 32) || (std::abs(sUd) >= 32);
+        float horizSpeed = netSpeed;
+        if ((netSpeed > 0.005f || stickMoved) && prevSyncMs > 0 && nowMs > prevSyncMs && (nowMs - prevSyncMs) < 1000) {
             const float dt = static_cast<float>(nowMs - prevSyncMs) * 0.001f;
             const float posSpeed = (std::hypot(x - prevX, y - prevY) / dt) * (1.0f / 50.0f);
             if (posSpeed > horizSpeed) horizSpeed = posSpeed;
@@ -4279,7 +4285,7 @@ struct SampIOSSession::Impl {
         const bool sprintPressed = (keys & 8u) != 0;
         const bool crouchPressed = (keys & 2u) != 0;
         const bool walkPressed = (keys & 1024u) != 0;
-        const bool moving = (horizSpeed > 0.02f) || (lr != 0) || (ud != 0);
+        const bool moving = (netSpeed > 0.025f) || stickMoved;
 
         uint8_t targetMode = 0;
         if (firePressed && currentWeapon <= 15) {
@@ -4292,6 +4298,12 @@ struct SampIOSSession::Impl {
             else targetMode = 2;
         } else if (crouchPressed) {
             targetMode = 4;
+        }
+
+        if (targetMode == 0) {
+            it->second.vx = 0.0f;
+            it->second.vy = 0.0f;
+            it->second.vz = 0.0f;
         }
 
         // Respect active server-applied custom animation unless player starts moving/fighting.
@@ -4375,7 +4387,8 @@ struct SampIOSSession::Impl {
 #if defined(__APPLE__)
         bool spawned = false;
         { std::lock_guard<std::mutex> lock(mutex); spawned = current.localSpawned; }
-        if ((!spawned && !localSpectating) || now - lastLocalSync < std::chrono::milliseconds(40)) return;
+        const bool immediateKeySync = forceImmediateLocalSync.exchange(false);
+        if ((!spawned && !localSpectating) || (!immediateKeySync && now - lastLocalSync < std::chrono::milliseconds(40))) return;
 
         // Read active virtual keys (Y/N/H/ALT/C/F)
         const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
@@ -5592,6 +5605,7 @@ bool SampIOSSession::injectVirtualKeys(uint16_t keys, uint8_t exKey, int duratio
     impl_->virtualKeysMask.store(keys);
     impl_->virtualExKey.store(exKey);
     impl_->virtualKeysExpiryMs.store(expiry);
+    impl_->forceImmediateLocalSync.store(true);
     return true;
 }
 

@@ -1967,8 +1967,8 @@ static void RLSetOpenALMasterGain(float gain) {
             _session->injectVirtualKeys(16, 0, 240);
             _session->requestEnterOrExitNearestVehicle(false);
             break;
-        case 4: // H -> KEY_CTRL_BACK (exKey=3) + KEY_CROUCH (2)
-            _session->injectVirtualKeys(2, 3, 260);
+        case 4: // H -> KEY_CTRL_BACK (exKey=3, pure key matching Android/PC SA-MP)
+            _session->injectVirtualKeys(0, 3, 260);
             break;
         case 5: // Y -> KEY_YES (exKey=1)
             _session->injectVirtualKeys(0, 1, 260);

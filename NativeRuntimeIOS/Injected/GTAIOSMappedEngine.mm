@@ -823,6 +823,7 @@ void* GTAIOSMappedEngine::createRemoteCivilianPed(int model, int pedType, const 
 
     using PostFn = void (*)(void*);
     reinterpret_cast<PostFn>(imageBase() + kPostCreateWorldRVA)(ped);
+    clearPedAnimations(ped);
     return ped;
 }
 
@@ -2022,7 +2023,8 @@ bool GTAIOSMappedEngine::clearPedAnimations(void* ped) const {
     if (!isWorldRunning() || isMobileMenuOpen() || !ped) return false;
     const int32_t actor = getPedHandle(ped);
     if (!actor) return false;
-    runScriptCommand(0x0792, "i", actor); // CLEAR_CHAR_TASKS_IMMEDIATELY
+    runScriptCommand(0x0792, "i", actor);      // CLEAR_CHAR_TASKS_IMMEDIATELY
+    runScriptCommand(0x05BA, "ii", actor, -1); // TASK_STAND_STILL (blocks CCivilianPed wander/walk-in-place)
     return true;
 }
 
