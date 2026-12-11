@@ -149,6 +149,15 @@ constexpr int kRpcShowNameTag = 80;
 constexpr int kRpcSetPlayerVelocity = 90;
 constexpr int kRpcSetVehicleVelocity = 91;
 constexpr int kRpcToggleWidescreen = 111;
+// Step 2 Android-parity vehicle RPCs
+constexpr int kRpcRemoveVehicleComponent = 57;
+constexpr int kRpcLinkVehicleToInterior = 65;
+constexpr int kRpcScmEvent = 96;
+constexpr int kRpcSetVehicleTireStatus = 98;
+constexpr int kRpcVehicleDestroyed = 136;
+constexpr int kRpcAttachTrailerToVehicle = 148;
+constexpr int kRpcDetachTrailerFromVehicle = 149;
+constexpr int kRpcSetVehicleParams = 161;
 constexpr uint8_t kPktVehicleSync = 200;
 constexpr uint8_t kPktAimSync = 203;
 constexpr uint8_t kPktWeaponsUpdate = 204;
@@ -479,6 +488,7 @@ struct SampIOSSession::Impl {
         void* vehicle = nullptr;
         bool pendingSpawn = true;
         int spawnAttempts = 0;
+        bool deathNotified = false;
     };
 
     struct WorldObjectState {
@@ -750,6 +760,14 @@ struct SampIOSSession::Impl {
     int rpcSetPlayerVelocity = kRpcSetPlayerVelocity;
     int rpcSetVehicleVelocity = kRpcSetVehicleVelocity;
     int rpcToggleWidescreen = kRpcToggleWidescreen;
+    int rpcRemoveVehicleComponent = kRpcRemoveVehicleComponent;
+    int rpcLinkVehicleToInterior = kRpcLinkVehicleToInterior;
+    int rpcScmEvent = kRpcScmEvent;
+    int rpcSetVehicleTireStatus = kRpcSetVehicleTireStatus;
+    int rpcVehicleDestroyed = kRpcVehicleDestroyed;
+    int rpcAttachTrailerToVehicle = kRpcAttachTrailerToVehicle;
+    int rpcDetachTrailerFromVehicle = kRpcDetachTrailerFromVehicle;
+    int rpcSetVehicleParams = kRpcSetVehicleParams;
 
     std::unordered_map<uint16_t, RemotePedState> remotePeds;
     std::unordered_map<uint16_t, RemoteVehicleState> remoteVehicles;
@@ -974,6 +992,13 @@ struct SampIOSSession::Impl {
     static void onSetPlayerVelocity(RPCParameters* p) { if (auto* impl = active()) impl->handleSetPlayerVelocity(p); }
     static void onSetVehicleVelocity(RPCParameters* p) { if (auto* impl = active()) impl->handleSetVehicleVelocity(p); }
     static void onToggleWidescreen(RPCParameters* p) { if (auto* impl = active()) impl->handleToggleWidescreen(p); }
+    static void onRemoveVehicleComponent(RPCParameters* p) { if (auto* impl = active()) impl->handleRemoveVehicleComponent(p); }
+    static void onLinkVehicleToInterior(RPCParameters* p) { if (auto* impl = active()) impl->handleLinkVehicleToInterior(p); }
+    static void onScmEvent(RPCParameters* p) { if (auto* impl = active()) impl->handleScmEvent(p); }
+    static void onSetVehicleTireStatus(RPCParameters* p) { if (auto* impl = active()) impl->handleSetVehicleTireStatus(p); }
+    static void onAttachTrailerToVehicle(RPCParameters* p) { if (auto* impl = active()) impl->handleAttachTrailerToVehicle(p); }
+    static void onDetachTrailerFromVehicle(RPCParameters* p) { if (auto* impl = active()) impl->handleDetachTrailerFromVehicle(p); }
+    static void onSetVehicleParams(RPCParameters* p) { if (auto* impl = active()) impl->handleSetVehicleParams(p); }
 
     void registerGameplayRPCs(RakClient& client) {
         client.RegisterAsRemoteProcedureCall(&rpcInitGame, &Impl::onInitGame);
@@ -1075,6 +1100,13 @@ struct SampIOSSession::Impl {
         client.RegisterAsRemoteProcedureCall(&rpcSetPlayerVelocity, &Impl::onSetPlayerVelocity);
         client.RegisterAsRemoteProcedureCall(&rpcSetVehicleVelocity, &Impl::onSetVehicleVelocity);
         client.RegisterAsRemoteProcedureCall(&rpcToggleWidescreen, &Impl::onToggleWidescreen);
+        client.RegisterAsRemoteProcedureCall(&rpcRemoveVehicleComponent, &Impl::onRemoveVehicleComponent);
+        client.RegisterAsRemoteProcedureCall(&rpcLinkVehicleToInterior, &Impl::onLinkVehicleToInterior);
+        client.RegisterAsRemoteProcedureCall(&rpcScmEvent, &Impl::onScmEvent);
+        client.RegisterAsRemoteProcedureCall(&rpcSetVehicleTireStatus, &Impl::onSetVehicleTireStatus);
+        client.RegisterAsRemoteProcedureCall(&rpcAttachTrailerToVehicle, &Impl::onAttachTrailerToVehicle);
+        client.RegisterAsRemoteProcedureCall(&rpcDetachTrailerFromVehicle, &Impl::onDetachTrailerFromVehicle);
+        client.RegisterAsRemoteProcedureCall(&rpcSetVehicleParams, &Impl::onSetVehicleParams);
     }
 
     void unregisterGameplayRPCs(RakClient& client) {
@@ -1177,6 +1209,13 @@ struct SampIOSSession::Impl {
         client.UnregisterAsRemoteProcedureCall(&rpcSetPlayerVelocity);
         client.UnregisterAsRemoteProcedureCall(&rpcSetVehicleVelocity);
         client.UnregisterAsRemoteProcedureCall(&rpcToggleWidescreen);
+        client.UnregisterAsRemoteProcedureCall(&rpcRemoveVehicleComponent);
+        client.UnregisterAsRemoteProcedureCall(&rpcLinkVehicleToInterior);
+        client.UnregisterAsRemoteProcedureCall(&rpcScmEvent);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetVehicleTireStatus);
+        client.UnregisterAsRemoteProcedureCall(&rpcAttachTrailerToVehicle);
+        client.UnregisterAsRemoteProcedureCall(&rpcDetachTrailerFromVehicle);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetVehicleParams);
     }
 
     bool sendRequestClass(int classIndex) {
@@ -2785,6 +2824,195 @@ struct SampIOSSession::Impl {
 #if defined(__APPLE__)
         const bool on = (enable != 0);
         runOnMainSync([on] { GTAIOSMappedEngine::shared().setWidescreenBorders(on); });
+#endif
+    }
+
+    void handleRemoveVehicleComponent(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t vehId = 0, compId = 0;
+        if (!bs.Read(vehId) || !bs.Read(compId)) return;
+        auto it = remoteVehicles.find(vehId);
+        if (it == remoteVehicles.end() || !it->second.vehicle) return;
+#if defined(__APPLE__)
+        void* veh = it->second.vehicle;
+        const int cid = static_cast<int>(compId);
+        runOnMainSync([veh, cid] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            int32_t vh = engine.getVehicleHandle(veh);
+            if (vh) engine.removeVehicleComponent(vh, cid);
+        });
+#endif
+    }
+
+    void handleLinkVehicleToInterior(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t vehId = 0;
+        uint8_t interiorId = 0;
+        if (!bs.Read(vehId) || !bs.Read(interiorId)) return;
+        auto it = remoteVehicles.find(vehId);
+        if (it == remoteVehicles.end() || !it->second.vehicle) return;
+#if defined(__APPLE__)
+        void* veh = it->second.vehicle;
+        const int iid = static_cast<int>(interiorId);
+        runOnMainSync([veh, iid] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            int32_t vh = engine.getVehicleHandle(veh);
+            if (vh) engine.linkVehicleToInterior(vh, iid);
+        });
+#endif
+    }
+
+    void handleScmEvent(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t playerId = 0;
+        int32_t eventType = 0;
+        uint32_t p1 = 0, p2 = 0, p3 = 0;
+        if (!bs.Read(playerId) || !bs.Read(eventType) || !bs.Read(p1) || !bs.Read(p2) || !bs.Read(p3)) return;
+        auto it = remoteVehicles.find(static_cast<uint16_t>(p1));
+        if (it == remoteVehicles.end() || !it->second.vehicle) return;
+#if defined(__APPLE__)
+        void* veh = it->second.vehicle;
+        if (eventType == 1) { // EVENT_TYPE_PAINTJOB
+            const int pj = static_cast<int>(p2);
+            runOnMainSync([veh, pj] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                int32_t vh = engine.getVehicleHandle(veh);
+                if (vh) engine.setVehiclePaintjob(vh, pj);
+            });
+        } else if (eventType == 2) { // EVENT_TYPE_CARCOMPONENT
+            const int comp = static_cast<int>(p2);
+            runOnMainSync([veh, comp] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                int32_t vh = engine.getVehicleHandle(veh);
+                if (vh) engine.addVehicleComponent(vh, comp);
+            });
+        } else if (eventType == 3) { // EVENT_TYPE_CARCOLOR
+            it->second.color1 = static_cast<int>(p2);
+            it->second.color2 = static_cast<int>(p3);
+            const int c1 = static_cast<int>(p2);
+            const int c2 = static_cast<int>(p3);
+            runOnMainSync([veh, c1, c2] {
+                GTAIOSMappedEngine::shared().setVehicleColors(veh, c1, c2);
+            });
+        } else if (eventType == 4) { // EVENT_ENTEREXIT_MODSHOP
+            const int targetInterior = (p2 != 0) ? static_cast<int>(p3) : 0;
+            const bool entering = (p2 != 0);
+            const bool isLocalVeh = (currentLocalVehicleId == static_cast<uint16_t>(p1));
+            runOnMainSync([veh, targetInterior, entering, isLocalVeh] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                int32_t vh = engine.getVehicleHandle(veh);
+                if (vh) engine.linkVehicleToInterior(vh, targetInterior);
+                if (isLocalVeh) {
+                    engine.setPlayerInterior(targetInterior);
+                    engine.setPlayerControllable(!entering);
+                }
+            });
+        }
+#endif
+    }
+
+    void handleSetVehicleTireStatus(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t vehId = 0;
+        uint8_t tires = 0;
+        if (!bs.Read(vehId) || !bs.Read(tires)) return;
+        auto it = remoteVehicles.find(vehId);
+        if (it == remoteVehicles.end()) return;
+        it->second.tireStatus = tires;
+        it->second.hasDamageStatus = true;
+#if defined(__APPLE__)
+        if (it->second.vehicle) {
+            void* veh = it->second.vehicle;
+            runOnMainSync([veh, tires] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                int32_t vh = engine.getVehicleHandle(veh);
+                if (vh) engine.setVehicleTireStatus(vh, tires);
+            });
+        }
+#endif
+    }
+
+    void handleAttachTrailerToVehicle(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t trailerId = 0, vehId = 0;
+        if (!bs.Read(trailerId) || !bs.Read(vehId)) return;
+        auto tit = remoteVehicles.find(trailerId);
+        auto vit = remoteVehicles.find(vehId);
+        if (tit == remoteVehicles.end() || vit == remoteVehicles.end()) return;
+        vit->second.trailerId = trailerId;
+#if defined(__APPLE__)
+        if (tit->second.vehicle && vit->second.vehicle) {
+            void* trVeh = tit->second.vehicle;
+            void* cabVeh = vit->second.vehicle;
+            runOnMainSync([trVeh, cabVeh] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                int32_t th = engine.getVehicleHandle(trVeh);
+                int32_t ch = engine.getVehicleHandle(cabVeh);
+                if (th && ch) engine.attachTrailerToCab(th, ch);
+            });
+        }
+#endif
+    }
+
+    void handleDetachTrailerFromVehicle(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t vehId = 0;
+        if (!bs.Read(vehId)) return;
+        auto vit = remoteVehicles.find(vehId);
+        if (vit == remoteVehicles.end()) return;
+        const uint16_t prevTrailerId = vit->second.trailerId;
+        vit->second.trailerId = 0;
+#if defined(__APPLE__)
+        if (prevTrailerId != 0 && vit->second.vehicle) {
+            auto tit = remoteVehicles.find(prevTrailerId);
+            if (tit != remoteVehicles.end() && tit->second.vehicle) {
+                void* trVeh = tit->second.vehicle;
+                void* cabVeh = vit->second.vehicle;
+                runOnMainSync([trVeh, cabVeh] {
+                    auto& engine = GTAIOSMappedEngine::shared();
+                    int32_t th = engine.getVehicleHandle(trVeh);
+                    int32_t ch = engine.getVehicleHandle(cabVeh);
+                    if (th && ch) engine.detachTrailerFromCab(th, ch);
+                });
+            }
+        }
+#endif
+    }
+
+    void handleSetVehicleParams(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t vehId = 0;
+        uint8_t objective = 0, doorsLocked = 0;
+        if (!bs.Read(vehId) || !bs.Read(objective) || !bs.Read(doorsLocked)) return;
+        auto it = remoteVehicles.find(vehId);
+        if (it == remoteVehicles.end()) return;
+        it->second.paramObjective = static_cast<int>(objective);
+        it->second.paramDoors = static_cast<int>(doorsLocked);
+        it->second.hasParamsEx = true;
+#if defined(__APPLE__)
+        if (it->second.vehicle) {
+            void* veh = it->second.vehicle;
+            const int doors = static_cast<int>(doorsLocked);
+            runOnMainSync([veh, doors] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                int32_t vh = engine.getVehicleHandle(veh);
+                if (vh) engine.setVehicleParams(vh, -1, -1, doors);
+            });
+        }
 #endif
     }
 
@@ -5203,6 +5431,14 @@ struct SampIOSSession::Impl {
                     }
                 });
                 if (!okVeh) continue;
+                if (vhp <= 1.0f && !rv.deathNotified) {
+                    rv.deathNotified = true;
+                    RakNet::BitStream dbs;
+                    dbs.Write(kv.first);
+                    client.RPC(&rpcVehicleDestroyed, &dbs, HIGH_PRIORITY, RELIABLE_SEQUENCED, 0,
+                               false, UNASSIGNED_NETWORK_ID, nullptr);
+                    continue;
+                }
                 if (!rv.hasLastUnoccPos) {
                     rv.lastUnoccX = vpos.x; rv.lastUnoccY = vpos.y; rv.lastUnoccZ = vpos.z;
                     rv.hasLastUnoccPos = true;

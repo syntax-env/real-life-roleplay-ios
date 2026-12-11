@@ -89,6 +89,13 @@ public:
     bool setVehicleParams(int32_t vehHandle, int engine, int lights, int doorsLocked) const;
     bool setVehicleParamsEx(int32_t vehHandle, int engine, int lights, int alarm, int doorsLocked, int siren = -1) const;
     bool setVehicleDamageStatus(int32_t vehHandle, uint32_t panels, uint32_t doors, uint8_t lights, uint8_t tires) const;
+    bool setVehicleTireStatus(int32_t vehHandle, uint8_t tires) const;
+    bool addVehicleComponent(int32_t vehHandle, int componentModelId) const;
+    bool removeVehicleComponent(int32_t vehHandle, int componentModelId) const;
+    bool setVehiclePaintjob(int32_t vehHandle, int paintjobId) const;
+    bool attachTrailerToCab(int32_t trailerHandle, int32_t cabHandle) const;
+    bool detachTrailerFromCab(int32_t trailerHandle, int32_t cabHandle) const;
+    bool linkVehicleToInterior(int32_t vehHandle, int interiorId) const;
 
     // Live local player & vehicle state queries (via CRunningScript opcodes).
     int getLocalPlayerHealth() const;

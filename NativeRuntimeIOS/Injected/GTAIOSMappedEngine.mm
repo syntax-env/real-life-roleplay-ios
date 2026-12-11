@@ -1006,6 +1006,11 @@ bool GTAIOSMappedEngine::setVehicleDamageStatus(int32_t vehHandle, uint32_t pane
         runScriptCommand(0x0A30, "i", vehHandle); // FIX_CAR
         return true;
     }
+    return setVehicleTireStatus(vehHandle, tires);
+}
+
+bool GTAIOSMappedEngine::setVehicleTireStatus(int32_t vehHandle, uint8_t tires) const {
+    if (!isWorldRunning() || !vehHandle) return false;
     // SA-MP tire bits: bit0=RR(3), bit1=FR(1), bit2=RL(2), bit3=FL(0)
     static constexpr int kWheelMap[4] = { 3, 1, 2, 0 };
     for (int bit = 0; bit < 4; ++bit) {
@@ -1013,6 +1018,44 @@ bool GTAIOSMappedEngine::setVehicleDamageStatus(int32_t vehHandle, uint32_t pane
             runScriptCommand(0x04FE, "ii", vehHandle, kWheelMap[bit]); // BURST_CAR_TYRE
         }
     }
+    return true;
+}
+
+bool GTAIOSMappedEngine::addVehicleComponent(int32_t vehHandle, int componentModelId) const {
+    if (!isWorldRunning() || !vehHandle || componentModelId < 1000 || componentModelId > 1193) return false;
+    prepareModel(componentModelId, 8);
+    int32_t outComp = 0;
+    runScriptCommand(0x06E7, "iiv", vehHandle, componentModelId, &outComp); // ADD_CAR_COMPONENT
+    return true;
+}
+
+bool GTAIOSMappedEngine::removeVehicleComponent(int32_t vehHandle, int componentModelId) const {
+    if (!isWorldRunning() || !vehHandle || componentModelId < 1000 || componentModelId > 1193) return false;
+    runScriptCommand(0x06E8, "ii", vehHandle, componentModelId); // REMOVE_CAR_COMPONENT
+    return true;
+}
+
+bool GTAIOSMappedEngine::setVehiclePaintjob(int32_t vehHandle, int paintjobId) const {
+    if (!isWorldRunning() || !vehHandle) return false;
+    runScriptCommand(0x06ED, "ii", vehHandle, paintjobId); // GIVE_VEHICLE_PAINTJOB
+    return true;
+}
+
+bool GTAIOSMappedEngine::attachTrailerToCab(int32_t trailerHandle, int32_t cabHandle) const {
+    if (!isWorldRunning() || !trailerHandle || !cabHandle) return false;
+    runScriptCommand(0x0893, "ii", trailerHandle, cabHandle); // ATTACH_TRAILER_TO_CAB
+    return true;
+}
+
+bool GTAIOSMappedEngine::detachTrailerFromCab(int32_t trailerHandle, int32_t cabHandle) const {
+    if (!isWorldRunning() || !trailerHandle || !cabHandle) return false;
+    runScriptCommand(0x07AC, "ii", trailerHandle, cabHandle); // DETACH_TRAILER_FROM_CAB
+    return true;
+}
+
+bool GTAIOSMappedEngine::linkVehicleToInterior(int32_t vehHandle, int interiorId) const {
+    if (!isWorldRunning() || !vehHandle) return false;
+    runScriptCommand(0x0840, "ii", vehHandle, interiorId); // LINK_VEHICLE_TO_INTERIOR
     return true;
 }
 
