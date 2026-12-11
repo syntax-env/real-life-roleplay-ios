@@ -185,6 +185,156 @@ static BOOL RLIsBikeModel(int modelId) {
 }
 @end
 
+#pragma mark - Glow-Glass Circular HUD Button (Newthings 3.0 Style)
+
+@interface RLGlowGlassButton : UIButton
+@property(nonatomic, assign) BOOL activeGlow;
+@property(nonatomic, assign) BOOL showsThreeDots;
+@property(nonatomic, strong) UIView *glassClipView;
+@property(nonatomic, strong) UIVisualEffectView *blurView;
+@property(nonatomic, strong) UIView *tintOverlay;
+@property(nonatomic, strong) CAGradientLayer *sheenLayer;
+@property(nonatomic, strong) CAShapeLayer *outerRingLayer;
+@property(nonatomic, strong) CAShapeLayer *dotsLayer;
+@end
+
+@implementation RLGlowGlassButton
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.clipsToBounds = NO;
+        self.backgroundColor = UIColor.clearColor;
+        self.layer.shadowColor = UIColor.whiteColor.CGColor;
+        self.layer.shadowOffset = CGSizeZero;
+        self.layer.shadowRadius = 7.0;
+        self.layer.shadowOpacity = 0.45;
+
+        _outerRingLayer = [CAShapeLayer layer];
+        _outerRingLayer.fillColor = UIColor.clearColor.CGColor;
+        _outerRingLayer.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
+        _outerRingLayer.lineWidth = 1.0;
+        [self.layer addSublayer:_outerRingLayer];
+
+        _glassClipView = [[UIView alloc] initWithFrame:self.bounds];
+        _glassClipView.clipsToBounds = YES;
+        _glassClipView.userInteractionEnabled = NO;
+        _glassClipView.layer.borderWidth = 1.25;
+        _glassClipView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.68].CGColor;
+        [self addSubview:_glassClipView];
+
+        UIBlurEffectStyle blurStyle = UIBlurEffectStyleDark;
+        if (@available(iOS 13.0, *)) {
+            blurStyle = UIBlurEffectStyleSystemUltraThinMaterialDark;
+        }
+        _blurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:blurStyle]];
+        _blurView.alpha = 0.68;
+        _blurView.userInteractionEnabled = NO;
+        [_glassClipView addSubview:_blurView];
+
+        _tintOverlay = [[UIView alloc] initWithFrame:self.bounds];
+        _tintOverlay.backgroundColor = [UIColor colorWithWhite:0.14 alpha:0.18];
+        _tintOverlay.userInteractionEnabled = NO;
+        [_glassClipView addSubview:_tintOverlay];
+
+        _sheenLayer = [CAGradientLayer layer];
+        _sheenLayer.colors = @[
+            (id)[UIColor colorWithWhite:1.0 alpha:0.26].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.03].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.11].CGColor
+        ];
+        _sheenLayer.locations = @[@0.0, @0.55, @1.0];
+        _sheenLayer.startPoint = CGPointMake(0.5, 0.0);
+        _sheenLayer.endPoint = CGPointMake(0.5, 1.0);
+        [_glassClipView.layer addSublayer:_sheenLayer];
+
+        _dotsLayer = [CAShapeLayer layer];
+        _dotsLayer.fillColor = UIColor.whiteColor.CGColor;
+        _dotsLayer.shadowColor = UIColor.blackColor.CGColor;
+        _dotsLayer.shadowOffset = CGSizeMake(0, 0.5);
+        _dotsLayer.shadowRadius = 1.5;
+        _dotsLayer.shadowOpacity = 0.45;
+        _dotsLayer.hidden = YES;
+        [self.layer addSublayer:_dotsLayer];
+
+        [self setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        self.titleLabel.layer.shadowColor = UIColor.blackColor.CGColor;
+        self.titleLabel.layer.shadowOffset = CGSizeMake(0, 0.5);
+        self.titleLabel.layer.shadowRadius = 1.5;
+        self.titleLabel.layer.shadowOpacity = 0.45;
+    }
+    return self;
+}
+
+- (void)setActiveGlow:(BOOL)activeGlow {
+    if (_activeGlow == activeGlow) return;
+    _activeGlow = activeGlow;
+    [self refreshGlowAppearance];
+}
+
+- (void)setShowsThreeDots:(BOOL)showsThreeDots {
+    _showsThreeDots = showsThreeDots;
+    self.dotsLayer.hidden = !showsThreeDots;
+}
+
+- (void)refreshGlowAppearance {
+    if (self.activeGlow) {
+        self.tintOverlay.backgroundColor = [UIColor colorWithWhite:0.92 alpha:0.24];
+        self.glassClipView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.94].CGColor;
+        self.outerRingLayer.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.48].CGColor;
+        self.layer.shadowRadius = 9.0;
+        self.layer.shadowOpacity = 0.72;
+    } else {
+        self.tintOverlay.backgroundColor = [UIColor colorWithWhite:0.14 alpha:0.18];
+        self.glassClipView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.68].CGColor;
+        self.outerRingLayer.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
+        self.layer.shadowRadius = 7.0;
+        self.layer.shadowOpacity = 0.45;
+    }
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        self.transform = highlighted ? CGAffineTransformMakeScale(0.90, 0.90) : CGAffineTransformIdentity;
+        self.layer.shadowOpacity = highlighted ? 0.88 : (self.activeGlow ? 0.72 : 0.45);
+    } completion:nil];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect b = self.bounds;
+    if (CGRectIsEmpty(b)) return;
+    CGFloat radius = MIN(b.size.width, b.size.height) * 0.5;
+    self.glassClipView.frame = b;
+    self.glassClipView.layer.cornerRadius = radius;
+    self.blurView.frame = b;
+    self.tintOverlay.frame = b;
+    self.sheenLayer.frame = b;
+
+    CGRect outerRect = CGRectInset(b, -2.5, -2.5);
+    self.outerRingLayer.frame = b;
+    self.outerRingLayer.path = [UIBezierPath bezierPathWithOvalInRect:outerRect].CGPath;
+    self.layer.shadowPath = [UIBezierPath bezierPathWithOvalInRect:b].CGPath;
+
+    self.dotsLayer.frame = b;
+    UIBezierPath *dotsPath = [UIBezierPath bezierPath];
+    CGFloat cx = CGRectGetMidX(b);
+    CGFloat cy = CGRectGetMidY(b);
+    CGFloat dotR = 1.85;
+    CGFloat spacing = 6.6;
+    for (int i = -1; i <= 1; ++i) {
+        CGRect dotRect = CGRectMake(cx + i * spacing - dotR, cy - dotR, dotR * 2.0, dotR * 2.0);
+        [dotsPath appendPath:[UIBezierPath bezierPathWithOvalInRect:dotRect]];
+    }
+    self.dotsLayer.path = dotsPath.CGPath;
+    if (self.titleLabel) {
+        [self bringSubviewToFront:self.titleLabel];
+    }
+}
+
+@end
+
 #pragma mark - In-Game SA-MP Overlay & Session Controller
 
 @interface ZonaAppleRuntimeUI : NSObject <UITextFieldDelegate, UITableViewDataSource, UITableViewDelegate>
@@ -206,8 +356,9 @@ static BOOL RLIsBikeModel(int modelId) {
 @property(nonatomic, strong) UITextField *chatInputField;
 @property(nonatomic, strong) NSLayoutConstraint *chatInputBottomConstraint;
 
-// Mid-left floating (...) toggle + Virtual Keys strip (TAB/ALT/F/H/Y/N/C) + FPS pill
-@property(nonatomic, strong) UIButton *dotsToggleButton;
+// Mid-left floating (...) glow-glass toggle + Virtual Keys strip (TAB/ALT/F/H/Y/N/C) + FPS label
+@property(nonatomic, strong) RLGlowGlassButton *dotsToggleButton;
+@property(nonatomic, strong) UIView *virtualKeysBackdrop;
 @property(nonatomic, strong) UIStackView *virtualKeysStrip;
 @property(nonatomic, strong) UILabel *fpsLabel;
 @property(nonatomic, assign) BOOL virtualKeysExpanded;
@@ -541,18 +692,13 @@ static BOOL RLIsBikeModel(int modelId) {
 }
 
 - (UIButton *)virtualKeyButton:(NSString *)title tag:(NSInteger)tag {
-    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    RLGlowGlassButton *btn = [[RLGlowGlassButton alloc] initWithFrame:CGRectZero];
     [btn setTitle:title forState:UIControlStateNormal];
-    [btn setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    btn.titleLabel.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightHeavy];
-    btn.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.58];
-    btn.layer.cornerRadius = 16;
-    btn.layer.borderWidth = 1.4;
-    btn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.80].CGColor;
+    btn.titleLabel.font = [UIFont systemFontOfSize:(title.length >= 3 ? 9.5 : 11.5) weight:UIFontWeightBold];
     btn.tag = tag;
     btn.translatesAutoresizingMaskIntoConstraints = NO;
-    [btn.widthAnchor constraintEqualToConstant:(title.length >= 3 ? 38 : 32)].active = YES;
-    [btn.heightAnchor constraintEqualToConstant:32].active = YES;
+    [btn.widthAnchor constraintEqualToConstant:36].active = YES;
+    [btn.heightAnchor constraintEqualToConstant:36].active = YES;
     [btn addTarget:self action:@selector(handleVirtualKeyTap:) forControlEvents:UIControlEventTouchUpInside];
     return btn;
 }
@@ -631,19 +777,25 @@ static BOOL RLIsBikeModel(int modelId) {
     UITapGestureRecognizer *chatTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(openChatInput)];
     [self.chatContainer addGestureRecognizer:chatTap];
 
-    // --- 2. Floating (...) Circle (Newthings 3.0 style below radar) + Expandable Virtual Keys + Diagnostic text ---
-    self.dotsToggleButton = [UIButton buttonWithType:UIButtonTypeCustom];
-    [self.dotsToggleButton setTitle:@"•••" forState:UIControlStateNormal];
-    [self.dotsToggleButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    self.dotsToggleButton.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBlack];
-    self.dotsToggleButton.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.52];
-    self.dotsToggleButton.layer.cornerRadius = 18;
-    self.dotsToggleButton.layer.borderWidth = 1.6;
-    self.dotsToggleButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.88].CGColor;
-    self.dotsToggleButton.layer.shadowColor = UIColor.blackColor.CGColor;
-    self.dotsToggleButton.layer.shadowOffset = CGSizeMake(0, 1);
-    self.dotsToggleButton.layer.shadowRadius = 2.5;
-    self.dotsToggleButton.layer.shadowOpacity = 0.55;
+    // --- 2. Floating (...) Glow-Glass Circle (Newthings 3.0 style below radar) + Expandable Virtual Keys + Diagnostic text ---
+    self.virtualKeysBackdrop = [UIView new];
+    self.virtualKeysBackdrop.backgroundColor = [UIColor colorWithWhite:0.10 alpha:0.16];
+    self.virtualKeysBackdrop.layer.cornerRadius = 22;
+    self.virtualKeysBackdrop.layer.borderWidth = 0.9;
+    self.virtualKeysBackdrop.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
+    self.virtualKeysBackdrop.layer.shadowColor = UIColor.whiteColor.CGColor;
+    self.virtualKeysBackdrop.layer.shadowOffset = CGSizeZero;
+    self.virtualKeysBackdrop.layer.shadowRadius = 8.0;
+    self.virtualKeysBackdrop.layer.shadowOpacity = 0.25;
+    self.virtualKeysBackdrop.userInteractionEnabled = NO;
+    self.virtualKeysBackdrop.translatesAutoresizingMaskIntoConstraints = NO;
+    self.virtualKeysBackdrop.hidden = YES;
+    self.virtualKeysBackdrop.layer.zPosition = 9997;
+    [window addSubview:self.virtualKeysBackdrop];
+
+    self.dotsToggleButton = [[RLGlowGlassButton alloc] initWithFrame:CGRectZero];
+    self.dotsToggleButton.showsThreeDots = YES;
+    self.dotsToggleButton.titleLabel.font = [UIFont systemFontOfSize:10.0 weight:UIFontWeightBlack];
     self.dotsToggleButton.translatesAutoresizingMaskIntoConstraints = NO;
     self.dotsToggleButton.layer.zPosition = 9998;
     [self.dotsToggleButton addTarget:self action:@selector(toggleVirtualKeysStrip) forControlEvents:UIControlEventTouchUpInside];
@@ -660,7 +812,7 @@ static BOOL RLIsBikeModel(int modelId) {
         [self virtualKeyButton:@"C"   tag:7]
     ]];
     self.virtualKeysStrip.axis = UILayoutConstraintAxisHorizontal;
-    self.virtualKeysStrip.spacing = 6;
+    self.virtualKeysStrip.spacing = 7;
     self.virtualKeysStrip.alignment = UIStackViewAlignmentCenter;
     self.virtualKeysStrip.translatesAutoresizingMaskIntoConstraints = NO;
     self.virtualKeysStrip.hidden = YES;
@@ -972,17 +1124,22 @@ static BOOL RLIsBikeModel(int modelId) {
         [self.chatTextView.topAnchor constraintEqualToAnchor:self.chatContainer.topAnchor],
         [self.chatTextView.bottomAnchor constraintEqualToAnchor:self.chatContainer.bottomAnchor],
 
-        // Floating (...) circle directly below top-left circular radar + expandable Virtual Keys + diagnostic text
-        [self.dotsToggleButton.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:14],
-        [self.dotsToggleButton.topAnchor constraintEqualToAnchor:safe.topAnchor constant:116],
+        // Floating (...) glow-glass circle directly below left side of circular radar + expandable Virtual Keys + FPS text
+        [self.dotsToggleButton.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:2],
+        [self.dotsToggleButton.topAnchor constraintEqualToAnchor:safe.topAnchor constant:120],
         [self.dotsToggleButton.widthAnchor constraintEqualToConstant:36],
         [self.dotsToggleButton.heightAnchor constraintEqualToConstant:36],
 
-        [self.virtualKeysStrip.leadingAnchor constraintEqualToAnchor:self.dotsToggleButton.trailingAnchor constant:8],
+        [self.virtualKeysStrip.leadingAnchor constraintEqualToAnchor:self.dotsToggleButton.trailingAnchor constant:7],
         [self.virtualKeysStrip.centerYAnchor constraintEqualToAnchor:self.dotsToggleButton.centerYAnchor],
 
+        [self.virtualKeysBackdrop.leadingAnchor constraintEqualToAnchor:self.dotsToggleButton.leadingAnchor constant:-4],
+        [self.virtualKeysBackdrop.trailingAnchor constraintEqualToAnchor:self.virtualKeysStrip.trailingAnchor constant:4],
+        [self.virtualKeysBackdrop.centerYAnchor constraintEqualToAnchor:self.dotsToggleButton.centerYAnchor],
+        [self.virtualKeysBackdrop.heightAnchor constraintEqualToConstant:44],
+
         [self.fpsLabel.leadingAnchor constraintEqualToAnchor:self.dotsToggleButton.leadingAnchor],
-        [self.fpsLabel.topAnchor constraintEqualToAnchor:self.dotsToggleButton.bottomAnchor constant:4],
+        [self.fpsLabel.topAnchor constraintEqualToAnchor:self.dotsToggleButton.bottomAnchor constant:6],
         [self.fpsLabel.widthAnchor constraintLessThanOrEqualToConstant:110],
 
         // Upper-right frosted icon row
@@ -1148,6 +1305,7 @@ static BOOL RLIsBikeModel(int modelId) {
     self.label3DLayer.hidden = menuOpen;
     self.dotsToggleButton.hidden = menuOpen;
     self.virtualKeysStrip.hidden = menuOpen ? YES : !self.virtualKeysExpanded;
+    self.virtualKeysBackdrop.hidden = menuOpen ? YES : !self.virtualKeysExpanded;
     self.fpsLabel.hidden = menuOpen;
     self.moneyPill.hidden = menuOpen;
     self.topRightCapsule.hidden = menuOpen;
@@ -1275,10 +1433,12 @@ static void RLSetOpenALMasterGain(float gain) {
         strongSelf.moneyPill.hidden = !tel.spawned || strongSelf.pauseMenuHiddenActive;
         strongSelf.topRightCapsule.hidden = !tel.spawned || strongSelf.pauseMenuHiddenActive;
         const BOOL escMode = (!strongSelf.textDrawCancelButton.hidden || !strongSelf.panel.hidden);
-        NSString *wantDotsTitle = escMode ? @"ESC" : @"•••";
-        if (![[strongSelf.dotsToggleButton titleForState:UIControlStateNormal] isEqualToString:wantDotsTitle]) {
+        NSString *wantDotsTitle = escMode ? @"ESC" : @"";
+        if (strongSelf.dotsToggleButton.showsThreeDots == escMode ||
+            ![([strongSelf.dotsToggleButton titleForState:UIControlStateNormal] ?: @"") isEqualToString:wantDotsTitle]) {
+            strongSelf.dotsToggleButton.showsThreeDots = !escMode;
             [strongSelf.dotsToggleButton setTitle:wantDotsTitle forState:UIControlStateNormal];
-            strongSelf.dotsToggleButton.titleLabel.font = [UIFont systemFontOfSize:(escMode ? 10.5 : 13.0) weight:UIFontWeightBlack];
+            strongSelf.dotsToggleButton.activeGlow = (escMode || strongSelf.virtualKeysExpanded);
         }
         auto& hudEng = zonaapple::GTAIOSMappedEngine::shared();
         const BOOL menuOpenNow = strongSelf.pauseMenuHiddenActive || hudEng.isMobileMenuOpen();
@@ -1622,7 +1782,32 @@ static void RLSetOpenALMasterGain(float gain) {
         return;
     }
     self.virtualKeysExpanded = !self.virtualKeysExpanded;
-    self.virtualKeysStrip.hidden = !self.virtualKeysExpanded;
+    const BOOL show = self.virtualKeysExpanded;
+    self.dotsToggleButton.activeGlow = show;
+    if (show) {
+        self.virtualKeysBackdrop.alpha = 0.0;
+        self.virtualKeysStrip.alpha = 0.0;
+        self.virtualKeysStrip.transform = CGAffineTransformMakeTranslation(-10, 0);
+        self.virtualKeysBackdrop.hidden = NO;
+        self.virtualKeysStrip.hidden = NO;
+        [UIView animateWithDuration:0.22 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0.4 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+            self.virtualKeysBackdrop.alpha = 1.0;
+            self.virtualKeysStrip.alpha = 1.0;
+            self.virtualKeysStrip.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    } else {
+        [UIView animateWithDuration:0.15 delay:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+            self.virtualKeysBackdrop.alpha = 0.0;
+            self.virtualKeysStrip.alpha = 0.0;
+            self.virtualKeysStrip.transform = CGAffineTransformMakeTranslation(-8, 0);
+        } completion:^(BOOL finished) {
+            if (!self.virtualKeysExpanded) {
+                self.virtualKeysBackdrop.hidden = YES;
+                self.virtualKeysStrip.hidden = YES;
+                self.virtualKeysStrip.transform = CGAffineTransformIdentity;
+            }
+        }];
+    }
 }
 
 - (void)handleVirtualKeyTap:(UIButton *)sender {
