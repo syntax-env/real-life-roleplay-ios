@@ -4364,19 +4364,19 @@ struct SampIOSSession::Impl {
         } else if (moving) {
             if (walkPressed) {
                 targetMode = 1;
-            } else if (sprintPressed) {
+            } else if (sprintPressed && horizSpeed > 0.165f) {
                 targetMode = 3;
             } else if (curMode == 1) {
-                targetMode = (horizSpeed > 0.068f) ? 2 : 1;
+                targetMode = (horizSpeed > 0.075f) ? 2 : 1;
             } else if (curMode == 2) {
-                if (horizSpeed < 0.042f) targetMode = 1;
-                else if (horizSpeed > 0.155f) targetMode = 3;
+                if (horizSpeed < 0.045f) targetMode = 1;
+                else if (sprintPressed && horizSpeed > 0.175f) targetMode = 3;
                 else targetMode = 2;
             } else if (curMode == 3) {
-                targetMode = (horizSpeed < 0.120f) ? 2 : 3;
+                targetMode = (!sprintPressed || horizSpeed < 0.135f) ? 2 : 3;
             } else {
-                if (horizSpeed < 0.055f) targetMode = 1;
-                else if (horizSpeed > 0.145f) targetMode = 3;
+                if (horizSpeed < 0.060f) targetMode = 1;
+                else if (sprintPressed && horizSpeed > 0.175f) targetMode = 3;
                 else targetMode = 2;
             }
         } else if (crouchPressed) {
@@ -4396,7 +4396,7 @@ struct SampIOSSession::Impl {
         if (it->second.animMode == 7 && nowMs < it->second.customAnimUntilMs && targetMode == 0) {
             targetMode = 7;
         } else if (targetMode != it->second.animMode &&
-                   (!bothLocomotion || (nowMs - it->second.lastAnimChangeMs) >= 180)) {
+                   (!bothLocomotion || (nowMs - it->second.lastAnimChangeMs) >= 300)) {
             applyLocomotionAnim = true;
             it->second.animMode = targetMode;
             it->second.lastAnimChangeMs = nowMs;
@@ -5438,11 +5438,11 @@ struct SampIOSSession::Impl {
             const float ageSec = (rp.lastSyncMs > 0 && nowMs >= rp.lastSyncMs)
                 ? static_cast<float>(nowMs - rp.lastSyncMs) * 0.001f
                 : 0.0f;
-            // Gentle dead-reckoning only while actively moving (capped at 100ms), zero when idle
-            const float predSec = (rp.animMode >= 1 && rp.animMode <= 3) ? std::min(ageSec, 0.10f) : 0.0f;
-            float targetX = rp.x + rp.vx * 50.0f * predSec;
-            float targetY = rp.y + rp.vy * 50.0f * predSec;
-            float targetZ = rp.z + rp.vz * 50.0f * predSec;
+            // Interpolate directly toward the latest authoritative position (no forward overshoot
+            // extrapolation that causes fast-lunge / rubberband glitching on turns/stops).
+            float targetX = rp.x;
+            float targetY = rp.y;
+            float targetZ = rp.z;
             if (rp.surfingVehicleId != 0) {
                 auto vit = remoteVehicles.find(rp.surfingVehicleId);
                 if (vit != remoteVehicles.end() && vit->second.hasRenderTransform) {
@@ -5460,7 +5460,7 @@ struct SampIOSSession::Impl {
                 rp.renderZ = rp.z;
                 rp.renderHeading = rp.headingRadians;
             } else {
-                const float posAlpha = 1.0f - std::exp(-16.0f * clampedDt);
+                const float posAlpha = 1.0f - std::exp(-10.5f * clampedDt);
                 rp.renderX += (targetX - rp.renderX) * posAlpha;
                 rp.renderY += (targetY - rp.renderY) * posAlpha;
                 rp.renderZ += (targetZ - rp.renderZ) * posAlpha;
@@ -5469,7 +5469,7 @@ struct SampIOSSession::Impl {
                 float dh = rp.headingRadians - rp.renderHeading;
                 while (dh > kPi) dh -= 2.0f * kPi;
                 while (dh < -kPi) dh += 2.0f * kPi;
-                const float rotAlpha = 1.0f - std::exp(-18.0f * clampedDt);
+                const float rotAlpha = 1.0f - std::exp(-13.0f * clampedDt);
                 rp.renderHeading += dh * rotAlpha;
                 while (rp.renderHeading > kPi) rp.renderHeading -= 2.0f * kPi;
                 while (rp.renderHeading < -kPi) rp.renderHeading += 2.0f * kPi;
