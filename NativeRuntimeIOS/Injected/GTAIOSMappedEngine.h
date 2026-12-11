@@ -123,6 +123,10 @@ public:
 
     // Boot state machine & full SA-MP RP script opcode bridge (GTA SA iOS 2.2.21).
     bool installModelLimitAdjusterHooks() const;
+    using PedDamageCallback = void (*)(void* victimPed, void* damagerPed,
+                                       float damageFactor, int32_t weaponType,
+                                       int32_t bodyPart, bool victimIsLocal);
+    void setPedDamageCallback(PedDamageCallback cb) const;
     uint32_t gameState() const;
     bool isWorldRunning() const;
     bool unblockRockstarBootFlags() const;

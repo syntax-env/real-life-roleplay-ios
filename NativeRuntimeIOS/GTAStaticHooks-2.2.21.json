@@ -172,6 +172,86 @@
       "expected_bytes": ["0x60", "0x02", "0x40", "0xF9"],
       "replacement_bytes": ["0x28", "0x00", "0x00", "0x14"],
       "enabled": true
+    },
+    {
+      "name": "DisableSinglePlayerPopulationAddPed",
+      "rva": "0x0027AA30",
+      "kind": "bytes",
+      "expected_bytes": ["0xFF", "0xC3", "0x01", "0xD1", "0xE9", "0x23", "0x02", "0x6D"],
+      "replacement_bytes": ["0x00", "0x00", "0x80", "0xD2", "0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
+    },
+    {
+      "name": "DisableSinglePlayerWantedCrime",
+      "rva": "0x00180934",
+      "kind": "bytes",
+      "expected_bytes": ["0xE5", "0x03", "0x04", "0xAA"],
+      "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
+    },
+    {
+      "name": "DisableForbiddenTerritoriesWanted",
+      "rva": "0x000B8FA4",
+      "kind": "bytes",
+      "expected_bytes": ["0xED", "0x33", "0xBB", "0x6D"],
+      "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
+    },
+    {
+      "name": "DisableSinglePlayerGarages",
+      "rva": "0x000BEEA8",
+      "kind": "bytes",
+      "expected_bytes": ["0xF6", "0x57", "0xBD", "0xA9"],
+      "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
+    },
+    {
+      "name": "DisableSinglePlayerGangWars",
+      "rva": "0x000BB8A8",
+      "kind": "bytes",
+      "expected_bytes": ["0xFF", "0x83", "0x01", "0xD1"],
+      "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
+    },
+    {
+      "name": "DisableSinglePlayerStuntJumps",
+      "rva": "0x001195E8",
+      "kind": "bytes",
+      "expected_bytes": ["0xFF", "0x03", "0x02", "0xD1"],
+      "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
+    },
+    {
+      "name": "DisableSinglePlayerCheats",
+      "rva": "0x000AF124",
+      "kind": "bytes",
+      "expected_bytes": ["0xF6", "0x57", "0xBD", "0xA9"],
+      "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
+    },
+    {
+      "name": "DisableSinglePlayerAmbientPlanes",
+      "rva": "0x004042C0",
+      "kind": "bytes",
+      "expected_bytes": ["0xFF", "0x43", "0x03", "0xD1"],
+      "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
+    },
+    {
+      "name": "DisableSinglePlayerAmbientHelis",
+      "rva": "0x003FDB68",
+      "kind": "bytes",
+      "expected_bytes": ["0xF8", "0x5F", "0xBC", "0xA9"],
+      "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
+    },
+    {
+      "name": "DisableSinglePlayerAmbientTrains",
+      "rva": "0x0042AFF8",
+      "kind": "bytes",
+      "expected_bytes": ["0xFF", "0xC3", "0x04", "0xD1"],
+      "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
     }
   ],
   "hooks": [
@@ -251,6 +331,18 @@
       "name": "RenderScene",
       "rva": "0x00159798",
       "expected_bytes": ["0xEB", "0x2B", "0xBC", "0x6D", "0xE9", "0x23", "0x01", "0x6D"],
+      "enabled": true
+    },
+    {
+      "name": "CPedDamageResponseCalculator::ComputeDamageResponse",
+      "rva": "0x001A7204",
+      "expected_bytes": ["0xFF", "0x43", "0x02", "0xD1", "0xF8", "0x5F", "0x05", "0xA9"],
+      "enabled": true
+    },
+    {
+      "name": "CEventDamage::ComputeDamageAnim",
+      "rva": "0x001A8F54",
+      "expected_bytes": ["0xFF", "0x03", "0x02", "0xD1", "0xE9", "0x23", "0x01", "0x6D"],
       "enabled": true
     }
   ]

@@ -807,6 +807,18 @@ struct SampIOSSession::Impl {
     int prevLocalWeaponAmmo = -1;
     uint16_t prevSyncedVehicleId = 0;
     int64_t lastMeleeDamageMs = 0;
+    int64_t lastNativeGiveDamageMs = 0;
+    int64_t lastNativeTakeDamageMs = 0;
+    struct PendingDamageEvent {
+        void* victimPed = nullptr;
+        void* damagerPed = nullptr;
+        float damageFactor = 0.0f;
+        int32_t weaponType = 0;
+        int32_t bodyPart = 3;
+        bool victimIsLocal = false;
+    };
+    std::mutex damageEventMutex;
+    std::vector<PendingDamageEvent> pendingDamageEvents;
     std::chrono::steady_clock::time_point lastUnoccSync{};
     std::chrono::steady_clock::time_point lastTrailerSync{};
     int pendingLocalModel = -1;
@@ -5651,7 +5663,7 @@ struct SampIOSSession::Impl {
                         bbs.Write(reinterpret_cast<const char*>(&b), sizeof(b));
                         client.Send(&bbs, HIGH_PRIORITY, RELIABLE, 1);
 
-                        if (b.hitType == 1 && b.hitId != kInvalidPlayerId) {
+                        if (b.hitType == 1 && b.hitId != kInvalidPlayerId && (nowMs - lastNativeGiveDamageMs) > 120) {
                             const uint32_t bodypart = (b.offsetZ > 0.45f) ? 9u : ((b.offsetZ < -0.25f) ? 7u : 3u);
                             sendGiveTakeDamage(client, false, b.hitId, weaponDamageAmount(curWep),
                                                static_cast<uint32_t>(curWep), bodypart);
@@ -5791,7 +5803,7 @@ struct SampIOSSession::Impl {
                 const int prevTotal = static_cast<int>(prevLocalHealthForDamage) + static_cast<int>(prevLocalArmourForDamage);
                 const int curTotal = static_cast<int>(localHealth) + static_cast<int>(localArmour);
                 const int lost = prevTotal - curTotal;
-                if (lost > 0 && lost <= 150) {
+                if (lost > 0 && lost <= 150 && (nowMs - lastNativeTakeDamageMs) > 250) {
                     const bool recentAttacker = (lastAttackerPlayerId != kInvalidPlayerId && (nowMs - lastAttackerMs) < 1500);
                     const uint16_t issuerId = recentAttacker ? lastAttackerPlayerId : kInvalidPlayerId;
                     const uint32_t issuerWeap = recentAttacker ? static_cast<uint32_t>(lastAttackerWeapon) : 54u; // 54=collision/fall
@@ -6222,6 +6234,97 @@ struct SampIOSSession::Impl {
 #endif
     }
 
+    static std::mutex& nativeDamageMutex() {
+        static std::mutex m;
+        return m;
+    }
+
+    static Impl*& nativeDamageImpl() {
+        static Impl* p = nullptr;
+        return p;
+    }
+
+    static void onNativePedDamage(void* victimPed, void* damagerPed,
+                                  float damageFactor, int32_t weaponType,
+                                  int32_t bodyPart, bool victimIsLocal) {
+        std::lock_guard<std::mutex> g(nativeDamageMutex());
+        Impl* self = nativeDamageImpl();
+        if (!self) return;
+        std::lock_guard<std::mutex> lock(self->damageEventMutex);
+        if (self->pendingDamageEvents.size() < 64) {
+            self->pendingDamageEvents.push_back(PendingDamageEvent{
+                victimPed, damagerPed, damageFactor, weaponType, bodyPart, victimIsLocal
+            });
+        }
+    }
+
+    void pumpNativeDamageEvents(RakClient& client, std::chrono::steady_clock::time_point now) {
+        std::vector<PendingDamageEvent> batch;
+        {
+            std::lock_guard<std::mutex> lock(damageEventMutex);
+            if (pendingDamageEvents.empty()) return;
+            batch.swap(pendingDamageEvents);
+        }
+        bool spawned = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            spawned = current.spawned;
+        }
+        if (!spawned || localSpectating) return;
+
+        const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            now.time_since_epoch()).count();
+        for (const auto& ev : batch) {
+            const uint32_t weap = (ev.weaponType >= 0 && ev.weaponType <= 255)
+                ? static_cast<uint32_t>(ev.weaponType) : 54u;
+            const uint32_t bp = (ev.bodyPart >= 3 && ev.bodyPart <= 9)
+                ? static_cast<uint32_t>(ev.bodyPart) : 3u;
+            const float fallbackDmg = (weap <= 1u) ? 2.64f : ((weap <= 15u) ? 6.6f : weaponDamageAmount(static_cast<int>(weap)));
+            const float dmg = (std::isfinite(ev.damageFactor) && ev.damageFactor > 0.01f)
+                ? ev.damageFactor : fallbackDmg;
+
+            if (!ev.victimIsLocal) {
+                uint16_t victimId = kInvalidPlayerId;
+                for (const auto& rp : remotePeds) {
+                    if (rp.second.ped && rp.second.ped == ev.victimPed) {
+                        victimId = rp.first;
+                        break;
+                    }
+                }
+                if (victimId != kInvalidPlayerId) {
+                    sendGiveTakeDamage(client, false, victimId, dmg, weap, bp);
+                    lastNativeGiveDamageMs = nowMs;
+                    if (weap <= 15u) {
+                        lastMeleeDamageMs = nowMs;
+                    }
+                }
+            } else {
+                uint16_t issuerId = kInvalidPlayerId;
+                if (ev.damagerPed) {
+                    for (const auto& rp : remotePeds) {
+                        if (rp.second.ped && rp.second.ped == ev.damagerPed) {
+                            issuerId = rp.first;
+                            break;
+                        }
+                    }
+                }
+                uint32_t issuerWeap = weap;
+                if (issuerId == kInvalidPlayerId &&
+                    lastAttackerPlayerId != kInvalidPlayerId &&
+                    (nowMs - lastAttackerMs) < 1500) {
+                    issuerId = lastAttackerPlayerId;
+                    issuerWeap = static_cast<uint32_t>(lastAttackerWeapon);
+                } else if (issuerId != kInvalidPlayerId) {
+                    lastAttackerPlayerId = issuerId;
+                    lastAttackerWeapon = static_cast<uint8_t>(weap);
+                    lastAttackerMs = nowMs;
+                }
+                sendGiveTakeDamage(client, true, issuerId, dmg, issuerWeap, bp);
+                lastNativeTakeDamageMs = nowMs;
+            }
+        }
+    }
+
     void pumpGameplay(RakClient& client, std::chrono::steady_clock::time_point now) {
         pumpOutgoing(client);
 #if defined(__APPLE__)
@@ -6240,12 +6343,20 @@ struct SampIOSSession::Impl {
         pumpVehicles();
         pumpObjects();
         pumpAttachedObjects();
+        pumpNativeDamageEvents(client, now);
         sendLocalOnFoot(client, now);
     }
 
     void run(std::string host, unsigned short port, std::string nickname, std::string password) {
         isRunning = true;
         shouldStop = false;
+#if defined(__APPLE__)
+        {
+            std::lock_guard<std::mutex> g(nativeDamageMutex());
+            nativeDamageImpl() = this;
+        }
+        GTAIOSMappedEngine::shared().setPedDamageCallback(&onNativePedDamage);
+#endif
         activeHost = host;
         activePort = port;
         cefStarted = false;
@@ -6464,6 +6575,15 @@ struct SampIOSSession::Impl {
             outgoingQueue.clear();
         }
 #if defined(__APPLE__)
+        GTAIOSMappedEngine::shared().setPedDamageCallback(nullptr);
+        {
+            std::lock_guard<std::mutex> g(nativeDamageMutex());
+            if (nativeDamageImpl() == this) nativeDamageImpl() = nullptr;
+        }
+        {
+            std::lock_guard<std::mutex> lock(damageEventMutex);
+            pendingDamageEvents.clear();
+        }
         RLStopOmpCef();
         SampVoiceIOS::shared().onRaknetDisconnect();
         RealLifeEffectsIOS::shared().clearAll();
@@ -6540,6 +6660,8 @@ bool SampIOSSession::start(const std::string& host, unsigned short port, const s
     impl_->currentLocalVehicleId = 0;
     impl_->prevSyncedVehicleId = 0;
     impl_->lastMeleeDamageMs = 0;
+    impl_->lastNativeGiveDamageMs = 0;
+    impl_->lastNativeTakeDamageMs = 0;
     impl_->localCurrentWeapon = 0;
     impl_->pendingLocalModel = -1;
     impl_->pendingLocalModelAttempts = 0;

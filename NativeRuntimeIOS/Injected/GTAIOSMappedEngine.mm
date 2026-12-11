@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <mach-o/dyld.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -1131,6 +1132,16 @@ bool GTAIOSMappedEngine::getLocalPlayerCombatState(bool& aiming, bool& firing, b
     const uint8_t* p = bytes(ped);
     aiming = (p[0x584] & 0x10u) != 0;
     firing = (p[0x586] & 0x01u) != 0;
+    // bFiringWeapon is only set by CTaskSimpleUseGun (firearms), NOT CTaskSimpleFight (melee).
+    // Check CTaskManager::m_aSecondaryTasks[TASK_SECONDARY_ATTACK=0] at m_pIntelligence(+0x538)+0x30
+    // so melee swings (fists, bat, katana, knife, etc.) also report firing=true in ID_PLAYER_SYNC.
+    if (!firing) {
+        void* intel = readPointer(ped, 0x538);
+        void* secAttackTask = intel ? readPointer(intel, 0x30) : nullptr;
+        if (secAttackTask && getLocalPlayerWeapon() <= 15) {
+            firing = true;
+        }
+    }
     int32_t actor = getLocalPlayerActorHandle();
     if (actor) {
         crouching = (runScriptCommand(0x0597, "i", actor) != 0); // IS_CHAR_DUCKING
@@ -1528,6 +1539,85 @@ static void RLHookRenderScene(int flag) {
     }
 }
 
+using ComputeDamageResponseFn = void (*)(void*, void*, void*, uint32_t);
+static ComputeDamageResponseFn gOrigComputeDamageResponse = nullptr;
+
+using ComputeDamageAnimFn = void (*)(void*, void*, uint32_t);
+static ComputeDamageAnimFn gOrigComputeDamageAnim = nullptr;
+
+static std::atomic<GTAIOSMappedEngine::PedDamageCallback> gPedDamageCallback{nullptr};
+
+// Verified in GTA:SA iOS v2.2.21 CPedDamageResponseCalculator::ctor (0x1001A71EC):
+//   +0x00 CEntity* m_pDamager
+//   +0x08 float    m_fDamageFactor
+//   +0x0C int32_t  m_pedPieceType
+//   +0x10 int32_t  m_weaponType
+// Matches Android hooks.cpp CPedDamageResponseCalculator__ComputeDamageResponse_hook:
+//   - Remote peds NEVER lose local GTA HP or collapse/die in singleplayer; exact melee + firearm
+//     GiveDamage is forwarded to SA-MP instead.
+//   - Local player damage is forwarded as TakeDamage and still updates local GTA vitals.
+static void RLHookComputeDamageResponse(void* calcPtr, void* victimPed, void* damageResponse, uint32_t bSpeak) {
+    if (!calcPtr || !victimPed || !damageResponse) return;
+
+    const auto* calcBytes = reinterpret_cast<const uint8_t*>(calcPtr);
+    void* damager = nullptr;
+    float damageFactor = 0.0f;
+    int32_t bodyPart = 3;
+    int32_t weaponType = 0;
+    std::memcpy(&damager, calcBytes + 0x00, sizeof(damager));
+    std::memcpy(&damageFactor, calcBytes + 0x08, sizeof(damageFactor));
+    std::memcpy(&bodyPart, calcBytes + 0x0C, sizeof(bodyPart));
+    std::memcpy(&weaponType, calcBytes + 0x10, sizeof(weaponType));
+
+    void* localPed = GTAIOSMappedEngine::shared().findPlayerPed(-1);
+    const bool victimIsLocal = (localPed != nullptr && victimPed == localPed);
+
+    auto cb = gPedDamageCallback.load(std::memory_order_acquire);
+    if (!victimIsLocal) {
+        if (cb && localPed != nullptr && damager == localPed) {
+            cb(victimPed, damager, damageFactor, weaponType, bodyPart, false);
+        }
+        // Suppress singleplayer HP loss / collapse / death on remote SA-MP peds completely.
+        auto* resp = reinterpret_cast<uint8_t*>(damageResponse);
+        const float zero = 0.0f;
+        std::memcpy(resp + 0x00, &zero, sizeof(zero)); // m_fDamageHealth
+        std::memcpy(resp + 0x04, &zero, sizeof(zero)); // m_fDamageArmour
+        resp[0x08] = 0; // m_bHealthZero
+        resp[0x09] = 0; // m_bForceDeath
+        resp[0x0A] = 1; // m_bDamageCalculated
+        resp[0x0B] = 0; // m_bCheckIfAffectsPed
+        return;
+    }
+
+    if (cb) {
+        cb(victimPed, damager, damageFactor, weaponType, bodyPart, true);
+    }
+    if (gOrigComputeDamageResponse) {
+        gOrigComputeDamageResponse(calcPtr, victimPed, damageResponse, bSpeak);
+    }
+}
+
+// Verified in GTA:SA iOS v2.2.21 CEventDamage::ComputeDamageAnim (0x1001A8F54):
+//   eventDamage + 0x24 = int32_t m_weaponType.
+// Prevents singleplayer collapse / stagger / ragdoll animations when shot or hit in SA-MP.
+static void RLHookComputeDamageAnim(void* eventDamage, void* victimPed, uint32_t bMakePedMove) {
+    if (!eventDamage || !victimPed) return;
+    void* localPed = GTAIOSMappedEngine::shared().findPlayerPed(-1);
+    if (localPed != nullptr && victimPed != localPed) {
+        // Remote SA-MP peds are driven solely by ID_PLAYER_SYNC animations.
+        return;
+    }
+    const int32_t weaponType = *reinterpret_cast<const int32_t*>(
+        reinterpret_cast<const uint8_t*>(eventDamage) + 0x24);
+    if (weaponType >= 0 && weaponType <= 38) {
+        // Never trigger singleplayer shot/melee collapse animations on local player in SA-MP.
+        return;
+    }
+    if (gOrigComputeDamageAnim) {
+        gOrigComputeDamageAnim(eventDamage, victimPed, bMakePedMove);
+    }
+}
+
 static void* RLHookTexDbLoad(const char* name, bool fullLoad, int format) {
     void* res = gOrigTexDbLoad ? gOrigTexDbLoad(name, fullLoad, format) : nullptr;
     if (!gCustomTexDbsLoaded && name && strcasecmp(name, "gta3") == 0) {
@@ -1606,7 +1696,17 @@ bool GTAIOSMappedEngine::installModelLimitAdjusterHooks() const {
     hooks.install("RenderScene",
                   reinterpret_cast<void*>(&RLHookRenderScene),
                   reinterpret_cast<void**>(&gOrigRenderScene));
+    hooks.install("CPedDamageResponseCalculator::ComputeDamageResponse",
+                  reinterpret_cast<void*>(&RLHookComputeDamageResponse),
+                  reinterpret_cast<void**>(&gOrigComputeDamageResponse));
+    hooks.install("CEventDamage::ComputeDamageAnim",
+                  reinterpret_cast<void*>(&RLHookComputeDamageAnim),
+                  reinterpret_cast<void**>(&gOrigComputeDamageAnim));
     return pedOk;
+}
+
+void GTAIOSMappedEngine::setPedDamageCallback(PedDamageCallback cb) const {
+    gPedDamageCallback.store(cb, std::memory_order_release);
 }
 
 uint32_t GTAIOSMappedEngine::gameState() const {
