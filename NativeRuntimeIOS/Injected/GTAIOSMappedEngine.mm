@@ -1149,6 +1149,15 @@ bool GTAIOSMappedEngine::getLocalPlayerCombatState(bool& aiming, bool& firing, b
     return true;
 }
 
+int GTAIOSMappedEngine::getLocalPlayerMoveState() const {
+    if (!isWorldRunning()) return 1;
+    void* ped = findPlayerPed(-1);
+    if (!ped) return 1;
+    // Verified in GTA:SA iOS v2.2.21: CPed::m_nMoveState = +0x550
+    // (1=STILL, 2/3=TURN, 4=WALK, 6=RUN, 7=SPRINT).
+    return static_cast<int>(*reinterpret_cast<const uint32_t*>(bytes(ped) + 0x550));
+}
+
 bool GTAIOSMappedEngine::playBulletImpactEffect(float ox, float oy, float oz,
                                                 float hx, float hy, float hz,
                                                 int weaponId, uint8_t hitType) const {

@@ -104,6 +104,7 @@ public:
     int getLocalPlayerWeaponAmmo(int weaponId) const;
     bool getLocalPlayerWeaponSlots(uint8_t weapons[13], uint16_t ammo[13]) const;
     bool getLocalPlayerCombatState(bool& aiming, bool& firing, bool& crouching) const;
+    int getLocalPlayerMoveState() const;
     bool playBulletImpactEffect(float ox, float oy, float oz, float hx, float hy, float hz, int weaponId, uint8_t hitType) const;
     bool isLocalPlayerDead() const;
     bool isLocalPlayerInAnyVehicle() const;

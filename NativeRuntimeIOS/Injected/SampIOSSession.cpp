@@ -4978,7 +4978,7 @@ struct SampIOSSession::Impl {
         if (!stickMoved && netSpeed < 0.012f) {
             it->second.smoothedSpeed = 0.0f;
         } else {
-            it->second.smoothedSpeed = it->second.smoothedSpeed * 0.70f + rawSpeed * 0.30f;
+            it->second.smoothedSpeed = it->second.smoothedSpeed * 0.45f + rawSpeed * 0.55f;
         }
         const float horizSpeed = it->second.smoothedSpeed;
 
@@ -4988,20 +4988,23 @@ struct SampIOSSession::Impl {
         const bool sprintPressed = (keys & 8u) != 0;
         const bool crouchPressed = (keys & 2u) != 0;
         const bool walkPressed = (keys & 1024u) != 0;
-        const uint8_t curMode = it->second.animMode;
-        const bool wasMoving = (curMode >= 1 && curMode <= 3);
-        const bool moving = wasMoving
-            ? ((horizSpeed > 0.014f) || stickMoved)
-            : ((horizSpeed > 0.025f) || stickMoved);
 
         // Exact SA-MP 0.3.7 animation IDs (verified against Android game/util.cpp anim_names):
-        //   1189 = PED:idle_stance
+        //   1188..1190 = PED:idle_* (1189=idle_stance)
         //   1222..1236 = PED:run_* (1224=run_civi, 1231=run_player), 1276..1280 = PED:woman_run*
         //   1246..1248 = PED:sprint_* (1246=sprint_civi, 1247=sprint_panic, 1248=sprint_wuzi)
         //   1256..1273 = PED:walk_* (1257=walk_civi, 1266=walk_player), 1281..1285 = PED:woman_walk*
+        const bool animIsIdle = hasAnim && (syncAnimId >= 1188 && syncAnimId <= 1190);
         const bool animIsWalk = (syncAnimId >= 1256 && syncAnimId <= 1273) || (syncAnimId >= 1281 && syncAnimId <= 1285);
         const bool animIsRun = (syncAnimId >= 1222 && syncAnimId <= 1236) || (syncAnimId >= 1276 && syncAnimId <= 1280);
         const bool animIsSprint = (syncAnimId >= 1246 && syncAnimId <= 1248);
+
+        const uint8_t curMode = it->second.animMode;
+        const bool wasMoving = (curMode >= 1 && curMode <= 3);
+        const bool explicitlyIdle = animIsIdle && !stickMoved && netSpeed < 0.02f;
+        const bool moving = !explicitlyIdle && (
+            animIsWalk || animIsRun || animIsSprint ||
+            (wasMoving ? ((horizSpeed > 0.012f) || stickMoved) : ((horizSpeed > 0.022f) || stickMoved)));
 
         uint8_t targetMode = 0;
         if (firePressed && currentWeapon <= 15) {
@@ -5011,24 +5014,20 @@ struct SampIOSSession::Impl {
         } else if (jumpPressed) {
             targetMode = 5;
         } else if (moving) {
+            // Trust authoritative SA-MP keys & animation IDs immediately (no laggy speed gating
+            // that previously forced walk_player -> run -> sprint stutter on every movement).
             if (walkPressed || animIsWalk) {
                 targetMode = 1;
-            } else if ((sprintPressed && horizSpeed > 0.135f) || (animIsSprint && horizSpeed > 0.125f)) {
+            } else if (animIsSprint || (sprintPressed && (stickMoved || netSpeed > 0.06f))) {
                 targetMode = 3;
-            } else if (animIsRun && horizSpeed > 0.075f) {
+            } else if (animIsRun) {
                 targetMode = 2;
-            } else if (curMode == 1) {
-                targetMode = (horizSpeed > 0.115f) ? 2 : 1;
-            } else if (curMode == 2) {
-                if (horizSpeed < 0.075f) targetMode = 1;
-                else if (sprintPressed && horizSpeed > 0.135f) targetMode = 3;
-                else targetMode = 2;
-            } else if (curMode == 3) {
-                targetMode = (!sprintPressed || horizSpeed < 0.115f) ? 2 : 3;
+            } else if (horizSpeed < 0.055f) {
+                targetMode = 1;
+            } else if (horizSpeed > 0.145f) {
+                targetMode = 3;
             } else {
-                if (horizSpeed < 0.105f) targetMode = 1;
-                else if (sprintPressed && horizSpeed > 0.135f) targetMode = 3;
-                else targetMode = 2;
+                targetMode = 2;
             }
         } else if (crouchPressed) {
             targetMode = 4;
@@ -5041,13 +5040,14 @@ struct SampIOSSession::Impl {
         }
 
         // Respect active server-applied custom animation unless player starts moving/fighting,
-        // and require a 450ms dwell between walk/run/sprint tiers to prevent leg-restart glitches.
+        // with a short 120ms dwell between walk/run/sprint tiers to absorb 1-frame UDP jitter
+        // without delaying real walk/run/sprint transitions.
         bool applyLocomotionAnim = false;
         const bool bothLocomotion = (curMode >= 1 && curMode <= 3 && targetMode >= 1 && targetMode <= 3);
         if (it->second.animMode == 7 && nowMs < it->second.customAnimUntilMs && targetMode == 0) {
             targetMode = 7;
         } else if (targetMode != it->second.animMode &&
-                   (!bothLocomotion || (nowMs - it->second.lastAnimChangeMs) >= 450)) {
+                   (!bothLocomotion || (nowMs - it->second.lastAnimChangeMs) >= 120)) {
             applyLocomotionAnim = true;
             it->second.animMode = targetMode;
             it->second.lastAnimChangeMs = nowMs;
@@ -5094,7 +5094,7 @@ struct SampIOSSession::Impl {
                             engine.applyPedAnimation(ped, "PED", "walk_player", 4.0f, true, false, false, false, 0);
                             break;
                         case 2:
-                            engine.applyPedAnimation(ped, "PED", "run_civi", 4.0f, true, false, false, false, 0);
+                            engine.applyPedAnimation(ped, "PED", "run_player", 4.0f, true, false, false, false, 0);
                             break;
                         case 3:
                             engine.applyPedAnimation(ped, "PED", "sprint_civi", 4.0f, true, false, false, false, 0);
@@ -5161,6 +5161,7 @@ struct SampIOSSession::Impl {
         bool localAiming = false;
         bool localFiring = false;
         bool localCrouching = false;
+        int localMoveState = 1;
         float liveVehHp = 1000.0f;
         float liveSpeedMps = 0.0f;
 
@@ -5201,6 +5202,7 @@ struct SampIOSSession::Impl {
             hasQuat = engine.getEntityQuaternion(ped, qw, qx, qy, qz);
             hasPhysVel = engine.getPhysicalMoveSpeed(ped, physVel);
             engine.getLocalPlayerCombatState(localAiming, localFiring, localCrouching);
+            localMoveState = engine.getLocalPlayerMoveState();
             ok = true;
         });
         if (!ok) return;
@@ -5407,14 +5409,18 @@ struct SampIOSSession::Impl {
             uint16_t ofKeys = vKeys;
             uint16_t ofLr = 0;
             uint16_t ofUd = 0;
-            if (horizSpeed > 0.015f) {
+            // Drive walk/run/sprint keys & anim ID directly from GTA's authoritative CPed::m_nMoveState
+            // (4=PEDMOVE_WALK, 6=PEDMOVE_RUN, 7=PEDMOVE_SPRINT) so PC & Android never see flickering
+            // walk/sprint glitches during acceleration, turning, or deceleration.
+            const bool isMovingState = (localMoveState == 4 || localMoveState == 6 || localMoveState == 7) || (horizSpeed > 0.02f);
+            if (isMovingState) {
                 ofUd = static_cast<uint16_t>(static_cast<int16_t>(fwdSpeed >= -0.01f ? -128 : 128));
                 if (std::fabs(sideSpeed) > std::fabs(fwdSpeed) * 0.65f && std::fabs(sideSpeed) > 0.015f) {
                     ofLr = static_cast<uint16_t>(static_cast<int16_t>(sideSpeed > 0.0f ? 128 : -128));
                 }
-                if (horizSpeed < 0.055f) {
+                if (localMoveState == 4) {
                     ofKeys |= 1024u; // KEY_WALK
-                } else if (horizSpeed > 0.135f) {
+                } else if (localMoveState == 7) {
                     ofKeys |= 8u; // KEY_SPRINT
                 }
             }
@@ -5444,9 +5450,9 @@ struct SampIOSSession::Impl {
             uint16_t outAnimId = 1189; // PED:idle_stance
             if (localCrouching) {
                 outAnimId = 1274; // PED:weapon_crouch
-            } else if (horizSpeed > 0.015f) {
-                if ((ofKeys & 1024u) != 0) outAnimId = 1266;      // PED:walk_player
-                else if ((ofKeys & 8u) != 0) outAnimId = 1246;    // PED:sprint_civi
+            } else if (isMovingState) {
+                if (localMoveState == 4) outAnimId = 1266;        // PED:walk_player
+                else if (localMoveState == 7) outAnimId = 1246;   // PED:sprint_civi
                 else outAnimId = 1231;                            // PED:run_player
             }
             sync.animation = (0x8004u << 16) | static_cast<uint32_t>(outAnimId);
@@ -6186,13 +6192,13 @@ struct SampIOSSession::Impl {
             }
 
             const float dist = std::hypot(targetX - rp.renderX, targetY - rp.renderY);
-            if (dist > 8.0f) {
-                rp.renderX = rp.x;
-                rp.renderY = rp.y;
-                rp.renderZ = rp.z;
+            if (dist > 8.0f || (dist < 0.015f && rp.animMode == 0)) {
+                rp.renderX = targetX;
+                rp.renderY = targetY;
+                rp.renderZ = targetZ;
                 rp.renderHeading = rp.headingRadians;
             } else {
-                const float posAlpha = 1.0f - std::exp(-8.5f * clampedDt);
+                const float posAlpha = 1.0f - std::exp(-16.0f * clampedDt);
                 rp.renderX += (targetX - rp.renderX) * posAlpha;
                 rp.renderY += (targetY - rp.renderY) * posAlpha;
                 rp.renderZ += (targetZ - rp.renderZ) * posAlpha;
@@ -6201,14 +6207,14 @@ struct SampIOSSession::Impl {
                 float dh = rp.headingRadians - rp.renderHeading;
                 while (dh > kPi) dh -= 2.0f * kPi;
                 while (dh < -kPi) dh += 2.0f * kPi;
-                const float rotAlpha = 1.0f - std::exp(-11.0f * clampedDt);
+                const float rotAlpha = 1.0f - std::exp(-16.0f * clampedDt);
                 rp.renderHeading += dh * rotAlpha;
                 while (rp.renderHeading > kPi) rp.renderHeading -= 2.0f * kPi;
                 while (rp.renderHeading < -kPi) rp.renderHeading += 2.0f * kPi;
             }
 
             bool clearAnim = false;
-            if (rp.animMode >= 1 && rp.animMode <= 3 && ageSec > 0.50f) {
+            if (rp.animMode >= 1 && rp.animMode <= 3 && ageSec > 0.28f) {
                 rp.animMode = 0;
                 rp.vx = rp.vy = rp.vz = 0.0f;
                 clearAnim = true;
