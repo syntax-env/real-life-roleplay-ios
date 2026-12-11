@@ -190,14 +190,12 @@ static BOOL RLIsBikeModel(int modelId) {
 @interface RLGlowGlassButton : UIButton
 @property(nonatomic, assign) BOOL activeGlow;
 @property(nonatomic, assign) BOOL showsThreeDots;
-@property(nonatomic, assign) BOOL showsWeaponSwitchIcon;
 @property(nonatomic, strong) UIView *glassClipView;
 @property(nonatomic, strong) UIVisualEffectView *blurView;
 @property(nonatomic, strong) UIView *tintOverlay;
 @property(nonatomic, strong) CAGradientLayer *sheenLayer;
 @property(nonatomic, strong) CAShapeLayer *outerRingLayer;
 @property(nonatomic, strong) CAShapeLayer *dotsLayer;
-@property(nonatomic, strong) CAShapeLayer *weaponIconLayer;
 @end
 
 @implementation RLGlowGlassButton
@@ -259,19 +257,6 @@ static BOOL RLIsBikeModel(int modelId) {
         _dotsLayer.hidden = YES;
         [self.layer addSublayer:_dotsLayer];
 
-        _weaponIconLayer = [CAShapeLayer layer];
-        _weaponIconLayer.fillColor = UIColor.whiteColor.CGColor;
-        _weaponIconLayer.strokeColor = UIColor.whiteColor.CGColor;
-        _weaponIconLayer.lineWidth = 1.8;
-        _weaponIconLayer.lineCap = kCALineCapRound;
-        _weaponIconLayer.lineJoin = kCALineJoinRound;
-        _weaponIconLayer.shadowColor = UIColor.blackColor.CGColor;
-        _weaponIconLayer.shadowOffset = CGSizeMake(0, 0.8);
-        _weaponIconLayer.shadowRadius = 1.8;
-        _weaponIconLayer.shadowOpacity = 0.55;
-        _weaponIconLayer.hidden = YES;
-        [self.layer addSublayer:_weaponIconLayer];
-
         [self setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
         self.titleLabel.layer.shadowColor = UIColor.blackColor.CGColor;
         self.titleLabel.layer.shadowOffset = CGSizeMake(0, 0.5);
@@ -290,11 +275,6 @@ static BOOL RLIsBikeModel(int modelId) {
 - (void)setShowsThreeDots:(BOOL)showsThreeDots {
     _showsThreeDots = showsThreeDots;
     self.dotsLayer.hidden = !showsThreeDots;
-}
-
-- (void)setShowsWeaponSwitchIcon:(BOOL)showsWeaponSwitchIcon {
-    _showsWeaponSwitchIcon = showsWeaponSwitchIcon;
-    self.weaponIconLayer.hidden = !showsWeaponSwitchIcon;
 }
 
 - (void)refreshGlowAppearance {
@@ -348,60 +328,127 @@ static BOOL RLIsBikeModel(int modelId) {
         [dotsPath appendPath:[UIBezierPath bezierPathWithOvalInRect:dotRect]];
     }
     self.dotsLayer.path = dotsPath.CGPath;
-
-    if (self.showsWeaponSwitchIcon) {
-        self.weaponIconLayer.frame = b;
-        CGFloat s = MIN(b.size.width, b.size.height);
-        UIBezierPath *iconPath = [UIBezierPath bezierPath];
-        // Crisp pistol silhouette in upper half (matching reference icon)
-        CGFloat gx = cx - s * 0.23;
-        CGFloat gy = cy - s * 0.26;
-        [iconPath moveToPoint:CGPointMake(gx, gy)];
-        [iconPath addLineToPoint:CGPointMake(gx + s * 0.44, gy)];
-        [iconPath addLineToPoint:CGPointMake(gx + s * 0.46, gy - s * 0.035)];
-        [iconPath addLineToPoint:CGPointMake(gx + s * 0.48, gy)];
-        [iconPath addLineToPoint:CGPointMake(gx + s * 0.48, gy + s * 0.115)];
-        [iconPath addLineToPoint:CGPointMake(gx + s * 0.22, gy + s * 0.115)];
-        [iconPath addLineToPoint:CGPointMake(gx + s * 0.19, gy + s * 0.17)];
-        [iconPath addLineToPoint:CGPointMake(gx + s * 0.13, gy + s * 0.17)];
-        [iconPath addLineToPoint:CGPointMake(gx + s * 0.11, gy + s * 0.27)];
-        [iconPath addLineToPoint:CGPointMake(gx - s * 0.01, gy + s * 0.27)];
-        [iconPath addLineToPoint:CGPointMake(gx + s * 0.03, gy + s * 0.115)];
-        [iconPath addLineToPoint:CGPointMake(gx, gy + s * 0.115)];
-        [iconPath closePath];
-
-        // Dual circular swap arrows below pistol
-        CGFloat ay = cy + s * 0.19;
-        CGFloat ar = s * 0.125;
-        UIBezierPath *topArc = [UIBezierPath bezierPathWithArcCenter:CGPointMake(cx, ay)
-                                                              radius:ar
-                                                          startAngle:(CGFloat)(M_PI * 1.08)
-                                                            endAngle:(CGFloat)(M_PI * 1.92)
-                                                           clockwise:YES];
-        // Arrowhead on right end of top arc
-        CGPoint ta = CGPointMake(cx + ar * cos(M_PI * 1.92), ay + ar * sin(M_PI * 1.92));
-        [topArc moveToPoint:CGPointMake(ta.x - s * 0.065, ta.y - s * 0.015)];
-        [topArc addLineToPoint:ta];
-        [topArc addLineToPoint:CGPointMake(ta.x + s * 0.005, ta.y - s * 0.075)];
-
-        UIBezierPath *botArc = [UIBezierPath bezierPathWithArcCenter:CGPointMake(cx, ay)
-                                                              radius:ar
-                                                          startAngle:(CGFloat)(M_PI * 0.08)
-                                                            endAngle:(CGFloat)(M_PI * 0.92)
-                                                           clockwise:YES];
-        // Arrowhead on left end of bottom arc
-        CGPoint ba = CGPointMake(cx + ar * cos(M_PI * 0.92), ay + ar * sin(M_PI * 0.92));
-        [botArc moveToPoint:CGPointMake(ba.x + s * 0.065, ba.y + s * 0.015)];
-        [botArc addLineToPoint:ba];
-        [botArc addLineToPoint:CGPointMake(ba.x - s * 0.005, ba.y + s * 0.075)];
-
-        [iconPath appendPath:topArc];
-        [iconPath appendPath:botArc];
-        self.weaponIconLayer.path = iconPath.CGPath;
-    }
     if (self.titleLabel) {
         [self bringSubviewToFront:self.titleLabel];
     }
+}
+
+@end
+
+#pragma mark - Native GTA:SA Style Circular Weapon Switcher Button
+
+@interface RLGtaWeaponSwitchButton : UIButton
+@property(nonatomic, strong) CAShapeLayer *gunLayer;
+@property(nonatomic, strong) CAShapeLayer *arrowsOutlineLayer;
+@property(nonatomic, strong) CAShapeLayer *arrowsFillLayer;
+@end
+
+@implementation RLGtaWeaponSwitchButton
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.14];
+        self.layer.borderWidth = 2.8;
+        self.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.95].CGColor;
+        self.clipsToBounds = YES;
+
+        _gunLayer = [CAShapeLayer layer];
+        _gunLayer.fillColor = UIColor.whiteColor.CGColor;
+        _gunLayer.strokeColor = UIColor.blackColor.CGColor;
+        _gunLayer.lineWidth = 1.6;
+        _gunLayer.lineJoin = kCALineJoinRound;
+        [self.layer addSublayer:_gunLayer];
+
+        _arrowsOutlineLayer = [CAShapeLayer layer];
+        _arrowsOutlineLayer.fillColor = UIColor.clearColor.CGColor;
+        _arrowsOutlineLayer.strokeColor = UIColor.blackColor.CGColor;
+        _arrowsOutlineLayer.lineWidth = 5.4;
+        _arrowsOutlineLayer.lineCap = kCALineCapRound;
+        _arrowsOutlineLayer.lineJoin = kCALineJoinRound;
+        [self.layer addSublayer:_arrowsOutlineLayer];
+
+        _arrowsFillLayer = [CAShapeLayer layer];
+        _arrowsFillLayer.fillColor = UIColor.clearColor.CGColor;
+        _arrowsFillLayer.strokeColor = UIColor.whiteColor.CGColor;
+        _arrowsFillLayer.lineWidth = 2.6;
+        _arrowsFillLayer.lineCap = kCALineCapRound;
+        _arrowsFillLayer.lineJoin = kCALineJoinRound;
+        [self.layer addSublayer:_arrowsFillLayer];
+    }
+    return self;
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    UIColor *fill = highlighted ? [UIColor colorWithRed:0.94 green:0.34 blue:0.34 alpha:1.0] : UIColor.whiteColor;
+    self.gunLayer.fillColor = fill.CGColor;
+    self.arrowsFillLayer.strokeColor = fill.CGColor;
+    [UIView animateWithDuration:0.10 delay:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        self.transform = highlighted ? CGAffineTransformMakeScale(0.91, 0.91) : CGAffineTransformIdentity;
+    } completion:nil];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect b = self.bounds;
+    if (CGRectIsEmpty(b)) return;
+    CGFloat s = MIN(b.size.width, b.size.height);
+    self.layer.cornerRadius = s * 0.5;
+    CGFloat cx = CGRectGetMidX(b);
+    CGFloat cy = CGRectGetMidY(b);
+
+    // Bold GTA-style pistol silhouette (upper half)
+    UIBezierPath *gun = [UIBezierPath bezierPath];
+    CGFloat gx = cx - s * 0.24;
+    CGFloat gy = cy - s * 0.28;
+    [gun moveToPoint:CGPointMake(gx, gy)];
+    [gun addLineToPoint:CGPointMake(gx + s * 0.43, gy)];
+    [gun addLineToPoint:CGPointMake(gx + s * 0.45, gy - s * 0.035)];
+    [gun addLineToPoint:CGPointMake(gx + s * 0.48, gy)];
+    [gun addLineToPoint:CGPointMake(gx + s * 0.48, gy + s * 0.125)];
+    [gun addLineToPoint:CGPointMake(gx + s * 0.24, gy + s * 0.125)];
+    [gun addLineToPoint:CGPointMake(gx + s * 0.20, gy + s * 0.19)];
+    [gun addLineToPoint:CGPointMake(gx + s * 0.135, gy + s * 0.19)];
+    [gun addLineToPoint:CGPointMake(gx + s * 0.11, gy + s * 0.285)];
+    [gun addLineToPoint:CGPointMake(gx - s * 0.02, gy + s * 0.285)];
+    [gun addLineToPoint:CGPointMake(gx + s * 0.025, gy + s * 0.125)];
+    [gun addLineToPoint:CGPointMake(gx, gy + s * 0.125)];
+    [gun closePath];
+    self.gunLayer.frame = b;
+    self.gunLayer.path = gun.CGPath;
+
+    // Bold twin curved swap arrows (lower half)
+    CGFloat ay = cy + s * 0.18;
+    CGFloat ar = s * 0.13;
+    UIBezierPath *arrows = [UIBezierPath bezierPath];
+
+    UIBezierPath *topArc = [UIBezierPath bezierPathWithArcCenter:CGPointMake(cx, ay)
+                                                          radius:ar
+                                                      startAngle:(CGFloat)(M_PI * 1.12)
+                                                        endAngle:(CGFloat)(M_PI * 1.90)
+                                                       clockwise:YES];
+    CGPoint ta = CGPointMake(cx + ar * cos(M_PI * 1.90), ay + ar * sin(M_PI * 1.90));
+    [topArc moveToPoint:CGPointMake(ta.x - s * 0.075, ta.y - s * 0.01)];
+    [topArc addLineToPoint:ta];
+    [topArc addLineToPoint:CGPointMake(ta.x + s * 0.005, ta.y - s * 0.08)];
+
+    UIBezierPath *botArc = [UIBezierPath bezierPathWithArcCenter:CGPointMake(cx, ay)
+                                                          radius:ar
+                                                      startAngle:(CGFloat)(M_PI * 0.12)
+                                                        endAngle:(CGFloat)(M_PI * 0.90)
+                                                       clockwise:YES];
+    CGPoint ba = CGPointMake(cx + ar * cos(M_PI * 0.90), ay + ar * sin(M_PI * 0.90));
+    [botArc moveToPoint:CGPointMake(ba.x + s * 0.075, ba.y + s * 0.01)];
+    [botArc addLineToPoint:ba];
+    [botArc addLineToPoint:CGPointMake(ba.x - s * 0.005, ba.y + s * 0.08)];
+
+    [arrows appendPath:topArc];
+    [arrows appendPath:botArc];
+    self.arrowsOutlineLayer.frame = b;
+    self.arrowsOutlineLayer.path = arrows.CGPath;
+    self.arrowsFillLayer.frame = b;
+    self.arrowsFillLayer.path = arrows.CGPath;
 }
 
 @end
@@ -440,7 +487,7 @@ static BOOL RLIsBikeModel(int modelId) {
 @property(nonatomic, strong) UILabel *moneyLabel;
 @property(nonatomic, strong) UIView *topRightCapsule;
 @property(nonatomic, strong) UIButton *micButton;
-@property(nonatomic, strong) RLGlowGlassButton *weaponSwitchButton;
+@property(nonatomic, strong) RLGtaWeaponSwitchButton *weaponSwitchButton;
 
 
 // Quick Connection / Settings Modal
@@ -989,9 +1036,8 @@ static BOOL RLIsBikeModel(int modelId) {
     self.micButton.hidden = YES;
     [window addSubview:self.micButton];
 
-    // Floating circular Quick Weapon Switcher button (right side, above aim/combat buttons)
-    self.weaponSwitchButton = [[RLGlowGlassButton alloc] initWithFrame:CGRectZero];
-    self.weaponSwitchButton.showsWeaponSwitchIcon = YES;
+    // Floating circular Quick Weapon Switcher button (native GTA:SA touch style, right side above aim/combat buttons)
+    self.weaponSwitchButton = [[RLGtaWeaponSwitchButton alloc] initWithFrame:CGRectZero];
     [self.weaponSwitchButton addTarget:self action:@selector(handleWeaponSwitchTap) forControlEvents:UIControlEventTouchUpInside];
     self.weaponSwitchButton.translatesAutoresizingMaskIntoConstraints = NO;
     self.weaponSwitchButton.layer.zPosition = 9998;
@@ -1235,11 +1281,11 @@ static BOOL RLIsBikeModel(int modelId) {
         [self.micButton.widthAnchor constraintEqualToConstant:50],
         [self.micButton.heightAnchor constraintEqualToConstant:50],
 
-        // Floating circular Quick Weapon Switcher button (right side, above aim/combat buttons)
+        // Floating circular Quick Weapon Switcher button (native GTA:SA touch style, right side above aim/combat buttons)
         [self.weaponSwitchButton.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-64],
         [self.weaponSwitchButton.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor constant:-42],
-        [self.weaponSwitchButton.widthAnchor constraintEqualToConstant:48],
-        [self.weaponSwitchButton.heightAnchor constraintEqualToConstant:48],
+        [self.weaponSwitchButton.widthAnchor constraintEqualToConstant:50],
+        [self.weaponSwitchButton.heightAnchor constraintEqualToConstant:50],
         [self.killFeedLabel.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
         [self.killFeedLabel.topAnchor constraintEqualToAnchor:self.topRightCapsule.bottomAnchor constant:8],
         [self.killFeedLabel.widthAnchor constraintLessThanOrEqualToConstant:240],
