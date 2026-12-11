@@ -140,6 +140,7 @@ public:
     bool setPlayerMoney(int32_t money) const;
     bool givePlayerWeapon(int weaponId, int ammo) const;
     bool resetPlayerWeapons() const;
+    int cycleLocalPlayerWeapon() const;
     bool setPlayerSpecialAction(int action) const;
     int32_t getPedHandle(void* ped) const;
     bool spectateActorHandle(int32_t actorHandle, int mode = 4) const;

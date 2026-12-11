@@ -1846,6 +1846,44 @@ bool GTAIOSMappedEngine::resetPlayerWeapons() const {
     return true;
 }
 
+static bool weaponNeedsNoAmmo(int weaponId) {
+    return (weaponId >= 0 && weaponId <= 15) || weaponId == 44 || weaponId == 45 || weaponId == 46;
+}
+
+int GTAIOSMappedEngine::cycleLocalPlayerWeapon() const {
+    if (!isWorldRunning() || isMobileMenuOpen()) return -1;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return -1;
+    const int curWeapon = getLocalPlayerWeapon();
+    std::vector<int> owned;
+    owned.reserve(13);
+    for (int slot = 1; slot <= 13; ++slot) {
+        int32_t wType = 0, wAmmo = 0, wModel = 0;
+        runScriptCommand(0x04B8, "iivvv", actor, slot, &wType, &wAmmo, &wModel); // GET_CHAR_WEAPON_IN_SLOT
+        if (slot == 1) {
+            owned.push_back(wType == 1 ? 1 : 0);
+        } else if (wType > 0 && wType <= 46 && (wAmmo > 0 || weaponNeedsNoAmmo(wType))) {
+            owned.push_back(static_cast<int>(wType));
+        }
+    }
+    if (owned.size() <= 1) return curWeapon;
+    size_t curIdx = 0;
+    bool found = false;
+    for (size_t i = 0; i < owned.size(); ++i) {
+        if (owned[i] == curWeapon) {
+            curIdx = i;
+            found = true;
+            break;
+        }
+    }
+    const int nextWeapon = found ? owned[(curIdx + 1) % owned.size()] : owned[0];
+    if (nextWeapon == curWeapon) return curWeapon;
+    const int modelId = weaponModelIdForWeapon(nextWeapon);
+    if (modelId > 0) prepareModel(modelId, 4);
+    runScriptCommand(0x01B9, "ii", actor, nextWeapon); // SET_CURRENT_CHAR_WEAPON
+    return nextWeapon;
+}
+
 bool GTAIOSMappedEngine::setPlayerSpecialAction(int action) const {
     if (!isWorldRunning() || isMobileMenuOpen()) return false;
     int32_t actor = getLocalPlayerActorHandle();
