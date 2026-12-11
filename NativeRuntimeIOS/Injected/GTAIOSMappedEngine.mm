@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <strings.h>
 #include <limits>
+#include <vector>
 #include "GTAIOSMappedEngine.h"
 #include "GTAIOSStaticHooks.h"
 #include "PedClothesIOS.h"
@@ -2423,6 +2425,288 @@ bool GTAIOSMappedEngine::loadCustomTextureDatabase(const char* name) const {
     // to SIGSEGV with toc == NULL. Only DF_PVR (4, texdb/<name>/<name>.pvr.{tmb,dat,toc})
     // is supported by GTA:SA iOS (note: individual records inside .pvr.{tmb,dat} can use
     // either PVRTC or uncompressed RGBA8888 0x1401).
+    //
+    // To support Android .dxt-only packs seamlessly on iOS (like Newthings iOS), if .pvr
+    // is missing/invalid or older than .dxt.dat, decode .dxt -> .pvr (RGBA8888 0x1401) once.
+    auto needsDxtToPvrConvert = [&]() -> bool {
+        if (!hasValidTriplet(@"dxt")) return false;
+        if (!hasValidTriplet(@"pvr")) return true;
+        uint64_t dxtSz = 0, pvrSz = 0;
+        NSString *dxtDat = resolveNonEmptyFile(@[
+            [NSString stringWithFormat:@"texdb/%@/%@.dxt.dat", nsName, nsName],
+            [NSString stringWithFormat:@"texdb/%@.dxt.dat", nsName]
+        ], &dxtSz);
+        NSString *pvrDat = resolveNonEmptyFile(@[
+            [NSString stringWithFormat:@"texdb/%@/%@.pvr.dat", nsName, nsName],
+            [NSString stringWithFormat:@"texdb/%@.pvr.dat", nsName]
+        ], &pvrSz);
+        if (!dxtDat || !pvrDat) return false;
+        NSDate *dxtMtime = [fm attributesOfItemAtPath:dxtDat error:nil][NSFileModificationDate];
+        NSDate *pvrMtime = [fm attributesOfItemAtPath:pvrDat error:nil][NSFileModificationDate];
+        return (dxtMtime && pvrMtime && [dxtMtime compare:pvrMtime] == NSOrderedDescending);
+    };
+
+    if (needsDxtToPvrConvert()) {
+        uint64_t dxtDatSz = 0, dxtTocSz = 0;
+        NSString *dxtDatPath = resolveNonEmptyFile(@[
+            [NSString stringWithFormat:@"texdb/%@/%@.dxt.dat", nsName, nsName],
+            [NSString stringWithFormat:@"texdb/%@.dxt.dat", nsName]
+        ], &dxtDatSz);
+        NSString *dxtTocPath = resolveNonEmptyFile(@[
+            [NSString stringWithFormat:@"texdb/%@/%@.dxt.toc", nsName, nsName],
+            [NSString stringWithFormat:@"texdb/%@.dxt.toc", nsName]
+        ], &dxtTocSz);
+        if (dxtDatPath && dxtTocPath) {
+            NSString *baseDir = [dxtDatPath stringByDeletingLastPathComponent];
+            NSString *pvrDatPath = [baseDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.pvr.dat", nsName]];
+            NSString *pvrTocPath = [baseDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.pvr.toc", nsName]];
+            NSString *pvrTmbPath = [baseDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.pvr.tmb", nsName]];
+
+            std::vector<bool> entryNoMip;
+            entryNoMip.push_back(false); // index 0 = header
+            for (NSString *rawLine in [txtContent componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+                NSString *line = [rawLine stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                if (line.length == 0 || [line hasPrefix:@"cat="] || [line hasPrefix:@"#"] || [line hasPrefix:@";"]) continue;
+                if (![line containsString:@"\""]) continue;
+                entryNoMip.push_back([line containsString:@"mipmode=0"]);
+            }
+
+            NSData *dxtTocData = [NSData dataWithContentsOfFile:dxtTocPath];
+            NSData *dxtDatData = [NSData dataWithContentsOfFile:dxtDatPath options:NSDataReadingMappedIfSafe error:nil];
+            if (dxtTocData && dxtDatData && dxtTocData.length >= 8) {
+                const int32_t *inToc = static_cast<const int32_t *>(dxtTocData.bytes);
+                const size_t tocCount = dxtTocData.length / sizeof(int32_t);
+                const uint8_t *datBytes = static_cast<const uint8_t *>(dxtDatData.bytes);
+                const size_t datLen = dxtDatData.length;
+
+                auto decodeWarDrumRle = [](const uint8_t *payload, size_t payloadLen, size_t blockBytes,
+                                           size_t maxOutBytes, std::vector<uint8_t> &out) {
+                    out.clear();
+                    if (payloadLen < 4 || blockBytes == 0) return;
+                    uint32_t esc = 0;
+                    std::memcpy(&esc, payload, 4);
+                    const uint8_t escByte = static_cast<uint8_t>(esc & 0xFFu);
+                    out.reserve(maxOutBytes);
+                    size_t pos = 4;
+                    while (pos < payloadLen && out.size() < maxOutBytes) {
+                        if (payload[pos] == escByte) {
+                            if (pos + 2 + blockBytes > payloadLen) break;
+                            const size_t cnt = payload[pos + 1];
+                            for (size_t c = 0; c < cnt && out.size() < maxOutBytes; ++c) {
+                                out.insert(out.end(), payload + pos + 2, payload + pos + 2 + blockBytes);
+                            }
+                            pos += 2 + blockBytes;
+                        } else {
+                            if (pos + blockBytes > payloadLen) break;
+                            out.insert(out.end(), payload + pos, payload + pos + blockBytes);
+                            pos += blockBytes;
+                        }
+                    }
+                };
+
+                auto decodeDxtToRgba = [](const uint8_t *dxt, size_t dxtLen, int w, int h, bool isDxt5,
+                                          std::vector<uint8_t> &rgba) {
+                    rgba.assign(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u, 0);
+                    const int bxCount = std::max(1, (w + 3) / 4);
+                    const int byCount = std::max(1, (h + 3) / 4);
+                    const size_t blockBytes = isDxt5 ? 16u : 8u;
+                    size_t pos = 0;
+                    uint8_t aLut[8]{};
+                    uint8_t cLut[4][4]{};
+                    for (int by = 0; by < byCount; ++by) {
+                        for (int bx = 0; bx < bxCount; ++bx) {
+                            if (pos + blockBytes > dxtLen) return;
+                            uint64_t aBits = 0;
+                            if (isDxt5) {
+                                const uint8_t a0 = dxt[pos], a1 = dxt[pos + 1];
+                                aLut[0] = a0; aLut[1] = a1;
+                                if (a0 > a1) {
+                                    for (int k = 1; k <= 6; ++k) aLut[k + 1] = static_cast<uint8_t>(((7 - k) * a0 + k * a1) / 7);
+                                } else {
+                                    for (int k = 1; k <= 4; ++k) aLut[k + 1] = static_cast<uint8_t>(((5 - k) * a0 + k * a1) / 5);
+                                    aLut[6] = 0; aLut[7] = 255;
+                                }
+                                for (int k = 0; k < 6; ++k) aBits |= static_cast<uint64_t>(dxt[pos + 2 + k]) << (k * 8);
+                            }
+                            const size_t cOff = isDxt5 ? (pos + 8) : pos;
+                            uint16_t c0 = 0, c1 = 0;
+                            uint32_t cBits = 0;
+                            std::memcpy(&c0, dxt + cOff, 2);
+                            std::memcpy(&c1, dxt + cOff + 2, 2);
+                            std::memcpy(&cBits, dxt + cOff + 4, 4);
+                            cLut[0][0] = static_cast<uint8_t>(((c0 >> 11) & 31) * 255 / 31);
+                            cLut[0][1] = static_cast<uint8_t>(((c0 >> 5) & 63) * 255 / 63);
+                            cLut[0][2] = static_cast<uint8_t>((c0 & 31) * 255 / 31);
+                            cLut[0][3] = 255;
+                            cLut[1][0] = static_cast<uint8_t>(((c1 >> 11) & 31) * 255 / 31);
+                            cLut[1][1] = static_cast<uint8_t>(((c1 >> 5) & 63) * 255 / 63);
+                            cLut[1][2] = static_cast<uint8_t>((c1 & 31) * 255 / 31);
+                            cLut[1][3] = 255;
+                            if (isDxt5 || c0 > c1) {
+                                for (int ch = 0; ch < 3; ++ch) {
+                                    cLut[2][ch] = static_cast<uint8_t>((2 * cLut[0][ch] + cLut[1][ch]) / 3);
+                                    cLut[3][ch] = static_cast<uint8_t>((cLut[0][ch] + 2 * cLut[1][ch]) / 3);
+                                }
+                                cLut[2][3] = 255; cLut[3][3] = 255;
+                            } else {
+                                for (int ch = 0; ch < 3; ++ch) {
+                                    cLut[2][ch] = static_cast<uint8_t>((cLut[0][ch] + cLut[1][ch]) / 2);
+                                    cLut[3][ch] = 0;
+                                }
+                                cLut[2][3] = 255; cLut[3][3] = 0;
+                            }
+                            for (int py = 0; py < 4; ++py) {
+                                const int yy = by * 4 + py;
+                                if (yy >= h) continue;
+                                for (int px = 0; px < 4; ++px) {
+                                    const int xx = bx * 4 + px;
+                                    if (xx >= w) continue;
+                                    const int pi = py * 4 + px;
+                                    const int ci = static_cast<int>((cBits >> (pi * 2)) & 3u);
+                                    const size_t dstIdx = (static_cast<size_t>(yy) * static_cast<size_t>(w) + static_cast<size_t>(xx)) * 4u;
+                                    rgba[dstIdx + 0] = cLut[ci][0];
+                                    rgba[dstIdx + 1] = cLut[ci][1];
+                                    rgba[dstIdx + 2] = cLut[ci][2];
+                                    rgba[dstIdx + 3] = isDxt5 ? aLut[(aBits >> (pi * 3)) & 7ull] : cLut[ci][3];
+                                }
+                            }
+                            pos += blockBytes;
+                        }
+                    }
+                };
+
+                FILE *fDat = std::fopen(pvrDatPath.UTF8String, "wb");
+                FILE *fTmb = std::fopen(pvrTmbPath.UTF8String, "wb");
+                if (fDat && fTmb) {
+                    std::vector<int32_t> outToc(tocCount, -1);
+                    std::vector<uint8_t> dxtRaw, mip0, mipCur, mipNext, thumb(8 * 8 * 4);
+                    uint32_t curDatOff = 0;
+                    bool okConv = true;
+
+                    for (size_t i = 1; i < tocCount; ++i) {
+                        const int32_t off = inToc[i];
+                        if (off < 0 || static_cast<size_t>(off) + 12 > datLen) {
+                            outToc[i] = -1;
+                            continue;
+                        }
+                        uint16_t crc = 0, glFmt = 0, w = 0, hRaw = 0;
+                        uint32_t psz = 0;
+                        std::memcpy(&crc, datBytes + off + 0, 2);
+                        std::memcpy(&glFmt, datBytes + off + 2, 2);
+                        std::memcpy(&w, datBytes + off + 4, 2);
+                        std::memcpy(&hRaw, datBytes + off + 6, 2);
+                        std::memcpy(&psz, datBytes + off + 8, 4);
+                        const uint16_t h = static_cast<uint16_t>(hRaw & 0x7FFFu);
+                        const bool rle = (hRaw & 0x8000u) != 0;
+                        if (w == 0 || h == 0 || w > 4096 || h > 4096 ||
+                            static_cast<size_t>(off) + 12 + psz > datLen) {
+                            okConv = false;
+                            break;
+                        }
+                        const bool isDxt5 = (glFmt == 0x83F3u);
+                        const size_t blockBytes = isDxt5 ? 16u : 8u;
+                        const size_t mip0DxtBytes = static_cast<size_t>(std::max(1, (w + 3) / 4)) *
+                                                    static_cast<size_t>(std::max(1, (h + 3) / 4)) * blockBytes;
+                        const uint8_t *dxtPtr = datBytes + off + 12;
+                        size_t dxtPtrLen = psz;
+                        if (rle) {
+                            decodeWarDrumRle(dxtPtr, psz, blockBytes, mip0DxtBytes, dxtRaw);
+                            dxtPtr = dxtRaw.data();
+                            dxtPtrLen = dxtRaw.size();
+                        } else if (psz >= 4) {
+                            dxtPtr += 4;
+                            dxtPtrLen -= 4;
+                        }
+                        decodeDxtToRgba(dxtPtr, dxtPtrLen, w, h, isDxt5, mip0);
+
+                        const bool noMip = (i < entryNoMip.size() && entryNoMip[i]);
+                        std::vector<uint8_t> uncPayload;
+                        uncPayload.resize(4, 0); // 4-byte uncompressed prefix
+                        uncPayload.insert(uncPayload.end(), mip0.begin(), mip0.end());
+                        if (!noMip) {
+                            int cw = w, ch = h;
+                            mipCur = mip0;
+                            while (cw > 1 || ch > 1) {
+                                const int nw = std::max(1, cw / 2);
+                                const int nh = std::max(1, ch / 2);
+                                mipNext.resize(static_cast<size_t>(nw) * static_cast<size_t>(nh) * 4u);
+                                for (int y = 0; y < nh; ++y) {
+                                    for (int x = 0; x < nw; ++x) {
+                                        int r = 0, g = 0, b = 0, a = 0;
+                                        for (int dy = 0; dy < 2; ++dy) {
+                                            const int sy = std::min(ch - 1, y * 2 + dy);
+                                            for (int dx = 0; dx < 2; ++dx) {
+                                                const int sx = std::min(cw - 1, x * 2 + dx);
+                                                const size_t si = (static_cast<size_t>(sy) * cw + sx) * 4u;
+                                                r += mipCur[si + 0]; g += mipCur[si + 1];
+                                                b += mipCur[si + 2]; a += mipCur[si + 3];
+                                            }
+                                        }
+                                        const size_t di = (static_cast<size_t>(y) * nw + x) * 4u;
+                                        mipNext[di + 0] = static_cast<uint8_t>(r >> 2);
+                                        mipNext[di + 1] = static_cast<uint8_t>(g >> 2);
+                                        mipNext[di + 2] = static_cast<uint8_t>(b >> 2);
+                                        mipNext[di + 3] = static_cast<uint8_t>(a >> 2);
+                                    }
+                                }
+                                uncPayload.insert(uncPayload.end(), mipNext.begin(), mipNext.end());
+                                mipCur.swap(mipNext);
+                                cw = nw; ch = nh;
+                            }
+                        }
+
+                        outToc[i] = static_cast<int32_t>(curDatOff);
+                        const uint16_t outFmt = 0x1401u; // GL_UNSIGNED_BYTE (RGBA8888)
+                        const uint32_t outPsz = static_cast<uint32_t>(uncPayload.size());
+                        std::fwrite(&crc, 2, 1, fDat);
+                        std::fwrite(&outFmt, 2, 1, fDat);
+                        std::fwrite(&w, 2, 1, fDat);
+                        std::fwrite(&h, 2, 1, fDat);
+                        std::fwrite(&outPsz, 4, 1, fDat);
+                        std::fwrite(uncPayload.data(), 1, uncPayload.size(), fDat);
+                        curDatOff += 12u + outPsz;
+
+                        for (int y = 0; y < 8; ++y) {
+                            const int sy = y * h / 8;
+                            for (int x = 0; x < 8; ++x) {
+                                const int sx = x * w / 8;
+                                const size_t si = (static_cast<size_t>(sy) * w + sx) * 4u;
+                                const size_t di = (static_cast<size_t>(y) * 8u + x) * 4u;
+                                std::memcpy(thumb.data() + di, mip0.data() + si, 4);
+                            }
+                        }
+                        const uint16_t tw = 8u, th = 8u;
+                        const uint32_t tPsz = 4u + static_cast<uint32_t>(thumb.size());
+                        const uint32_t tZero = 0u;
+                        std::fwrite(&crc, 2, 1, fTmb);
+                        std::fwrite(&outFmt, 2, 1, fTmb);
+                        std::fwrite(&tw, 2, 1, fTmb);
+                        std::fwrite(&th, 2, 1, fTmb);
+                        std::fwrite(&tPsz, 4, 1, fTmb);
+                        std::fwrite(&tZero, 4, 1, fTmb);
+                        std::fwrite(thumb.data(), 1, thumb.size(), fTmb);
+                    }
+                    std::fclose(fDat);
+                    std::fclose(fTmb);
+
+                    if (okConv) {
+                        outToc[0] = static_cast<int32_t>(curDatOff);
+                        FILE *fToc = std::fopen(pvrTocPath.UTF8String, "wb");
+                        if (fToc) {
+                            std::fwrite(outToc.data(), sizeof(int32_t), outToc.size(), fToc);
+                            std::fclose(fToc);
+                            NSLog(@"[RealLifeTexDB] Auto-converted %@.dxt -> %@.pvr (RGBA8888, %u bytes)",
+                                  nsName, nsName, curDatOff);
+                        }
+                    }
+                } else {
+                    if (fDat) std::fclose(fDat);
+                    if (fTmb) std::fclose(fTmb);
+                }
+            }
+        }
+    }
+
     struct FmtCandidate { const char* ext; int fmt; };
     static const FmtCandidate kCandidates[] = {
         { "pvr", 4 }, // DF_PVR
