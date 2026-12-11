@@ -153,6 +153,7 @@ public:
     bool setWidescreenBorders(bool enable) const;
     bool createExplosion(float x, float y, float z, int type) const;
     bool setPlayerHealth(float health) const;
+    bool reviveLocalPlayer(float health = 100.0f) const;
     bool restartIfWastedAt(float x, float y, float z, float angleDeg) const;
     bool setPlayerArmour(float armour) const;
     bool setPlayerMoney(int32_t money) const;

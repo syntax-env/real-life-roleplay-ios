@@ -618,6 +618,7 @@ struct SampIOSSession::Impl {
     uint8_t localSpecialAction = 0;
     bool localSpectating = false;
     bool localDeathSent = false;
+    int64_t localDeathAtMs = 0;
     bool rejectedBadVersion = false;
     uint16_t currentLocalVehicleId = 0;
     bool hasPrevLocalPos = false;
@@ -1897,7 +1898,14 @@ struct SampIOSSession::Impl {
         if (!bs.Read(hp) || !std::isfinite(hp)) return;
         localHealth = static_cast<uint8_t>(std::max(0.0f, std::min(255.0f, hp)));
 #if defined(__APPLE__)
-        runOnMainSync([hp] { GTAIOSMappedEngine::shared().setPlayerHealth(hp); });
+        const bool wasDead = localDeathSent;
+        if (wasDead && hp > 0.0f) {
+            localDeathSent = false;
+            localDeathAtMs = 0;
+            runOnMainSync([hp] { GTAIOSMappedEngine::shared().reviveLocalPlayer(hp); });
+        } else {
+            runOnMainSync([hp] { GTAIOSMappedEngine::shared().setPlayerHealth(hp); });
+        }
 #endif
     }
 
@@ -4974,11 +4982,14 @@ struct SampIOSSession::Impl {
             ? ((horizSpeed > 0.014f) || stickMoved)
             : ((horizSpeed > 0.025f) || stickMoved);
 
-        // Use authoritative GTA:SA animation ID from ID_PLAYER_SYNC when available so normal
-        // walking never gets misclassified as fast running or sprinting.
-        const bool animIsWalk = (syncAnimId >= 1229 && syncAnimId <= 1236);
-        const bool animIsRun = (syncAnimId >= 1223 && syncAnimId <= 1228);
-        const bool animIsSprint = (syncAnimId == 1266 || syncAnimId == 1267);
+        // Exact SA-MP 0.3.7 animation IDs (verified against Android game/util.cpp anim_names):
+        //   1189 = PED:idle_stance
+        //   1222..1236 = PED:run_* (1224=run_civi, 1231=run_player), 1276..1280 = PED:woman_run*
+        //   1246..1248 = PED:sprint_* (1246=sprint_civi, 1247=sprint_panic, 1248=sprint_wuzi)
+        //   1256..1273 = PED:walk_* (1257=walk_civi, 1266=walk_player), 1281..1285 = PED:woman_walk*
+        const bool animIsWalk = (syncAnimId >= 1256 && syncAnimId <= 1273) || (syncAnimId >= 1281 && syncAnimId <= 1285);
+        const bool animIsRun = (syncAnimId >= 1222 && syncAnimId <= 1236) || (syncAnimId >= 1276 && syncAnimId <= 1280);
+        const bool animIsSprint = (syncAnimId >= 1246 && syncAnimId <= 1248);
 
         uint8_t targetMode = 0;
         if (firePressed && currentWeapon <= 15) {
@@ -5186,19 +5197,12 @@ struct SampIOSSession::Impl {
         localArmour = static_cast<uint8_t>(std::max(0, std::min(255, liveAr)));
         localCurrentWeapon = static_cast<uint8_t>(liveWeap & 0x3F);
 
-        // Handle local player death & post-Wasted respawn (matches Android CLocalPlayer::Process).
+        // Handle local player death cleanly without triggering GTA:SA singleplayer Wasted/Hospital
+        // resurrection (which crashes under SAMP/main.scm; blocked via DisableGameLogicWastedBusted).
         if (isDead) {
             if (!localDeathSent) {
                 localDeathSent = true;
-                const float rx = hasLocalSpawnInfo ? localSpawnInfo.x : pos.x;
-                const float ry = hasLocalSpawnInfo ? localSpawnInfo.y : pos.y;
-                const float rz = hasLocalSpawnInfo ? localSpawnInfo.z : pos.z;
-                const float rrot = hasLocalSpawnInfo ? localSpawnInfo.rotationDegrees : 0.0f;
-                runOnMainSync([rx, ry, rz, rrot] {
-                    auto& engine = GTAIOSMappedEngine::shared();
-                    engine.restartIfWastedAt(rx, ry, rz, rrot);
-                    engine.setPlayerControllable(true);
-                });
+                localDeathAtMs = nowMs;
                 RakNet::BitStream bsDeath;
                 const bool hasRecentKiller = (lastAttackerPlayerId != kInvalidPlayerId && (nowMs - lastAttackerMs) < 5000);
                 const uint8_t deathReason = hasRecentKiller ? lastAttackerWeapon : 255u;
@@ -5207,12 +5211,24 @@ struct SampIOSSession::Impl {
                 bsDeath.Write(deathKiller);
                 client.RPC(&rpcDeath, &bsDeath, HIGH_PRIORITY, RELIABLE_ORDERED, 0,
                            false, UNASSIGNED_NETWORK_ID, nullptr);
+            } else if (nowMs - localDeathAtMs >= 2800) {
+                localDeathSent = false;
+                localDeathAtMs = 0;
+                runOnMainSync([] {
+                    GTAIOSMappedEngine::shared().reviveLocalPlayer(100.0f);
+                });
+                if (hasLocalSpawnInfo) {
+                    localSpawnPending = true;
+                    pumpLocalSpawn();
+                }
             }
-            // Do not send OnFoot/InCar sync while ped is in GTA's Wasted/Restart sequence.
             return;
         } else if (localDeathSent && liveHp > 0) {
-            // GTA finished restarting the ped after Wasted; re-apply SA-MP spawn & send RPC_Spawn.
             localDeathSent = false;
+            localDeathAtMs = 0;
+            runOnMainSync([liveHp] {
+                GTAIOSMappedEngine::shared().reviveLocalPlayer(static_cast<float>(liveHp));
+            });
             if (hasLocalSpawnInfo) {
                 localSpawnPending = true;
                 pumpLocalSpawn();
@@ -5412,14 +5428,14 @@ struct SampIOSSession::Impl {
             sync.currentWeapon = weapWithEx;
             sync.specialAction = localSpecialAction;
             sync.moveX = vx; sync.moveY = vy; sync.moveZ = vz;
-            // Populate authoritative GTA:SA anim ID so PC, Android & iOS peers see exact posture.
-            uint16_t outAnimId = 1189; // IDLE_stance
+            // Populate exact SA-MP 0.3.7 anim ID so PC, Android & iOS peers see exact posture.
+            uint16_t outAnimId = 1189; // PED:idle_stance
             if (localCrouching) {
-                outAnimId = 1158; // weapon_crouch
+                outAnimId = 1274; // PED:weapon_crouch
             } else if (horizSpeed > 0.015f) {
-                if ((ofKeys & 1024u) != 0) outAnimId = 1231;      // walk_player
-                else if ((ofKeys & 8u) != 0) outAnimId = 1266;    // sprint_civi
-                else outAnimId = 1223;                            // run_player
+                if ((ofKeys & 1024u) != 0) outAnimId = 1266;      // PED:walk_player
+                else if ((ofKeys & 8u) != 0) outAnimId = 1246;    // PED:sprint_civi
+                else outAnimId = 1231;                            // PED:run_player
             }
             sync.animation = (0x8004u << 16) | static_cast<uint32_t>(outAnimId);
 
@@ -6516,6 +6532,7 @@ bool SampIOSSession::start(const std::string& host, unsigned short port, const s
     impl_->hasLocalSpawnInfo = false;
     impl_->localSpawnPending = false;
     impl_->localDeathSent = false;
+    impl_->localDeathAtMs = 0;
     impl_->localSpectating = false;
     impl_->localSpecialAction = 0;
     impl_->rejectedBadVersion = false;

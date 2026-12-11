@@ -164,6 +164,14 @@
       "expected_bytes": ["0xFD", "0x7B", "0xBF", "0xA9"],
       "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
       "enabled": true
+    },
+    {
+      "name": "DisableGameLogicWastedBusted",
+      "rva": "0x000B7EB4",
+      "kind": "bytes",
+      "expected_bytes": ["0x60", "0x02", "0x40", "0xF9"],
+      "replacement_bytes": ["0x28", "0x00", "0x00", "0x14"],
+      "enabled": true
     }
   ],
   "hooks": [

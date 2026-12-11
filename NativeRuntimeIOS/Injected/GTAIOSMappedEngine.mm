@@ -1986,6 +1986,23 @@ bool GTAIOSMappedEngine::setPlayerHealth(float health) const {
     return true;
 }
 
+bool GTAIOSMappedEngine::reviveLocalPlayer(float health) const {
+    if (!isWorldRunning()) return false;
+    const uintptr_t base = imageBase();
+    void* ped = findPlayerPed(-1);
+    if (!base || !ped) return false;
+    // Verified in gtasa v2.2.21 CGameLogic::Update (0x1000B7EB8) & CPlayerInfo::KillPlayer (0x100191914):
+    // CPed::m_nPedState = +0x54C (1 = PEDSTATE_IDLE), CPed::m_nMoveState = +0x550 (1 = PEDMOVE_STILL),
+    // CPlayerInfo::m_nPlayerState = kPlayerInfoArrayRVA + 0x118 (0 = PLAYERSTATE_PLAYING).
+    *reinterpret_cast<uint32_t*>(bytes(ped) + 0x54C) = 1u;
+    *reinterpret_cast<uint32_t*>(bytes(ped) + 0x550) = 1u;
+    *reinterpret_cast<uint8_t*>(base + kPlayerInfoArrayRVA + 0x118) = 0u;
+    clearLocalAnimations();
+    setPlayerHealth(std::max(1.0f, health));
+    setPlayerControllable(true);
+    return true;
+}
+
 bool GTAIOSMappedEngine::restartIfWastedAt(float x, float y, float z, float angleDeg) const {
     if (!isWorldRunning() || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || !std::isfinite(angleDeg)) {
         return false;
