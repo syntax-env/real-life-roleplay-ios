@@ -1412,6 +1412,13 @@ static BOOL RLIsBikeModel(int modelId) {
 
     if (!self.fpsLink) {
         self.fpsLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onFpsDisplayLink:)];
+        if (UIScreen.mainScreen.maximumFramesPerSecond >= 120) {
+            if (@available(iOS 15.0, *)) {
+                self.fpsLink.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
+            } else {
+                self.fpsLink.preferredFramesPerSecond = 120;
+            }
+        }
         [self.fpsLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     }
 
@@ -2989,8 +2996,65 @@ extern "C" __attribute__((visibility("default"))) int zonaapple_runtime_gameplay
     return zonaapple::GTAIOSBridge::shared().inspect().gameplayBridgeReady ? 1 : 0;
 }
 
+typedef id (*RLDisplayLinkCreateIMP)(id, SEL, id, SEL);
+typedef void (*RLSetPreferredFpsIMP)(id, SEL, NSInteger);
+static RLDisplayLinkCreateIMP gOrigDisplayLinkCreate = nullptr;
+static RLSetPreferredFpsIMP gOrigSetPreferredFps = nullptr;
+
+static void RLApply120FpsToDisplayLink(CADisplayLink *link) {
+    if (!link) return;
+    const NSInteger maxFps = UIScreen.mainScreen.maximumFramesPerSecond;
+    if (maxFps >= 120) {
+        if (@available(iOS 15.0, *)) {
+            link.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
+        } else if (gOrigSetPreferredFps) {
+            gOrigSetPreferredFps(link, @selector(setPreferredFramesPerSecond:), 120);
+        }
+    }
+}
+
+static id RLHookedDisplayLinkCreate(id self, SEL _cmd, id target, SEL sel) {
+    id res = gOrigDisplayLinkCreate ? gOrigDisplayLinkCreate(self, _cmd, target, sel) : nil;
+    if ([res isKindOfClass:CADisplayLink.class]) {
+        RLApply120FpsToDisplayLink((CADisplayLink *)res);
+    }
+    return res;
+}
+
+static void RLHookedSetPreferredFps(id self, SEL _cmd, NSInteger fps) {
+    const NSInteger maxFps = UIScreen.mainScreen.maximumFramesPerSecond;
+    if (maxFps >= 120 && fps >= 0) {
+        if (@available(iOS 15.0, *)) {
+            ((CADisplayLink *)self).preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
+        } else if (gOrigSetPreferredFps) {
+            gOrigSetPreferredFps(self, _cmd, 120);
+        }
+        return;
+    }
+    if (gOrigSetPreferredFps) {
+        gOrigSetPreferredFps(self, _cmd, fps);
+    }
+}
+
+static void RLInstall120FpsDisplayLinkHook(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        Method mCreate = class_getClassMethod(CADisplayLink.class, @selector(displayLinkWithTarget:selector:));
+        if (mCreate) {
+            gOrigDisplayLinkCreate = (RLDisplayLinkCreateIMP)method_getImplementation(mCreate);
+            method_setImplementation(mCreate, (IMP)RLHookedDisplayLinkCreate);
+        }
+        Method mFps = class_getInstanceMethod(CADisplayLink.class, @selector(setPreferredFramesPerSecond:));
+        if (mFps) {
+            gOrigSetPreferredFps = (RLSetPreferredFpsIMP)method_getImplementation(mFps);
+            method_setImplementation(mFps, (IMP)RLHookedSetPreferredFps);
+        }
+    });
+}
+
 __attribute__((constructor)) static void ZonaAppleInjectedBootstrap(void) {
     @autoreleasepool {
+        RLInstall120FpsDisplayLinkHook();
         if (RLNeedsPrebootLauncherGate()) {
             Method m = class_getInstanceMethod(UIApplication.class, @selector(setDelegate:));
             if (m) {

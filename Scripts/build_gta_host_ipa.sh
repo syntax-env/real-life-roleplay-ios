@@ -80,6 +80,7 @@ d['NSMicrophoneUsageDescription'] = 'Real Life Roleplay uses your microphone for
 d['NSAppTransportSecurity'] = {'NSAllowsArbitraryLoads': True, 'NSAllowsLocalNetworking': True}
 d['UIFileSharingEnabled'] = True
 d['LSSupportsOpeningDocumentsInPlace'] = True
+d['CADisableMinimumFrameDurationOnPhone'] = True
 # Override GTA:SA's Assets.car AppIcon by removing CFBundleIconName and pointing
 # CFBundleIcons / CFBundleIcons~ipad at our bundled RLAppIcon*.png files.
 d.pop('CFBundleIconFile', None)
