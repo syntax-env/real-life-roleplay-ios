@@ -158,6 +158,10 @@ constexpr int kRpcVehicleDestroyed = 136;
 constexpr int kRpcAttachTrailerToVehicle = 148;
 constexpr int kRpcDetachTrailerFromVehicle = 149;
 constexpr int kRpcSetVehicleParams = 161;
+// Step 3 Android-parity world mapping & attach RPCs
+constexpr int kRpcRemoveBuilding = 43;
+constexpr int kRpcAttachObjectToPlayer = 75;
+constexpr int kRpcAttachCameraToObject = 81;
 constexpr uint8_t kPktVehicleSync = 200;
 constexpr uint8_t kPktAimSync = 203;
 constexpr uint8_t kPktWeaponsUpdate = 204;
@@ -768,6 +772,17 @@ struct SampIOSSession::Impl {
     int rpcAttachTrailerToVehicle = kRpcAttachTrailerToVehicle;
     int rpcDetachTrailerFromVehicle = kRpcDetachTrailerFromVehicle;
     int rpcSetVehicleParams = kRpcSetVehicleParams;
+    int rpcRemoveBuilding = kRpcRemoveBuilding;
+    int rpcAttachObjectToPlayer = kRpcAttachObjectToPlayer;
+    int rpcAttachCameraToObject = kRpcAttachCameraToObject;
+
+    struct RemovedBuildingRule {
+        int32_t modelId = -1;
+        float x = 0.0f, y = 0.0f, z = 0.0f, radius = 0.0f;
+        bool applied = false;
+    };
+    std::vector<RemovedBuildingRule> removedBuildings;
+    uint16_t attachedCameraObjectId = kInvalidPlayerId;
 
     std::unordered_map<uint16_t, RemotePedState> remotePeds;
     std::unordered_map<uint16_t, RemoteVehicleState> remoteVehicles;
@@ -999,6 +1014,9 @@ struct SampIOSSession::Impl {
     static void onAttachTrailerToVehicle(RPCParameters* p) { if (auto* impl = active()) impl->handleAttachTrailerToVehicle(p); }
     static void onDetachTrailerFromVehicle(RPCParameters* p) { if (auto* impl = active()) impl->handleDetachTrailerFromVehicle(p); }
     static void onSetVehicleParams(RPCParameters* p) { if (auto* impl = active()) impl->handleSetVehicleParams(p); }
+    static void onRemoveBuilding(RPCParameters* p) { if (auto* impl = active()) impl->handleRemoveBuilding(p); }
+    static void onAttachObjectToPlayer(RPCParameters* p) { if (auto* impl = active()) impl->handleAttachObjectToPlayer(p); }
+    static void onAttachCameraToObject(RPCParameters* p) { if (auto* impl = active()) impl->handleAttachCameraToObject(p); }
 
     void registerGameplayRPCs(RakClient& client) {
         client.RegisterAsRemoteProcedureCall(&rpcInitGame, &Impl::onInitGame);
@@ -1107,6 +1125,9 @@ struct SampIOSSession::Impl {
         client.RegisterAsRemoteProcedureCall(&rpcAttachTrailerToVehicle, &Impl::onAttachTrailerToVehicle);
         client.RegisterAsRemoteProcedureCall(&rpcDetachTrailerFromVehicle, &Impl::onDetachTrailerFromVehicle);
         client.RegisterAsRemoteProcedureCall(&rpcSetVehicleParams, &Impl::onSetVehicleParams);
+        client.RegisterAsRemoteProcedureCall(&rpcRemoveBuilding, &Impl::onRemoveBuilding);
+        client.RegisterAsRemoteProcedureCall(&rpcAttachObjectToPlayer, &Impl::onAttachObjectToPlayer);
+        client.RegisterAsRemoteProcedureCall(&rpcAttachCameraToObject, &Impl::onAttachCameraToObject);
     }
 
     void unregisterGameplayRPCs(RakClient& client) {
@@ -1216,6 +1237,9 @@ struct SampIOSSession::Impl {
         client.UnregisterAsRemoteProcedureCall(&rpcAttachTrailerToVehicle);
         client.UnregisterAsRemoteProcedureCall(&rpcDetachTrailerFromVehicle);
         client.UnregisterAsRemoteProcedureCall(&rpcSetVehicleParams);
+        client.UnregisterAsRemoteProcedureCall(&rpcRemoveBuilding);
+        client.UnregisterAsRemoteProcedureCall(&rpcAttachObjectToPlayer);
+        client.UnregisterAsRemoteProcedureCall(&rpcAttachCameraToObject);
     }
 
     bool sendRequestClass(int classIndex) {
@@ -2055,6 +2079,7 @@ struct SampIOSSession::Impl {
 
     void handleSetCameraBehindPlayer(RPCParameters* params) {
         (void)params;
+        attachedCameraObjectId = kInvalidPlayerId;
 #if defined(__APPLE__)
         bool applied = false;
         runOnMainSync([&] {
@@ -3013,6 +3038,83 @@ struct SampIOSSession::Impl {
                 if (vh) engine.setVehicleParams(vh, -1, -1, doors);
             });
         }
+#endif
+    }
+
+    void handleRemoveBuilding(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint32_t modelIdRaw = 0;
+        float x = 0.0f, y = 0.0f, z = 0.0f, radius = 0.0f;
+        if (!bs.Read(modelIdRaw) || !bs.Read(x) || !bs.Read(y) || !bs.Read(z) || !bs.Read(radius)) return;
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || !std::isfinite(radius) || radius <= 0.0f) return;
+        const int32_t modelId = static_cast<int32_t>(modelIdRaw);
+        bool appliedNow = false;
+#if defined(__APPLE__)
+        runOnMainSync([modelId, x, y, z, radius, &appliedNow] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            if (engine.isWorldRunning()) {
+                engine.removeBuildingInSphere(modelId, x, y, z, radius);
+                appliedNow = true;
+            }
+        });
+#endif
+        if (removedBuildings.size() < 1000) {
+            removedBuildings.push_back({ modelId, x, y, z, radius, appliedNow });
+        }
+    }
+
+    void handleAttachObjectToPlayer(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t objId = 0, playerId = kInvalidPlayerId;
+        float ox = 0.0f, oy = 0.0f, oz = 0.0f, rx = 0.0f, ry = 0.0f, rz = 0.0f;
+        if (!bs.Read(objId) || !bs.Read(playerId) ||
+            !bs.Read(ox) || !bs.Read(oy) || !bs.Read(oz) ||
+            !bs.Read(rx) || !bs.Read(ry) || !bs.Read(rz)) return;
+        auto oit = worldObjects.find(objId);
+        if (oit == worldObjects.end() || !oit->second.object) return;
+        uint16_t localId = kInvalidPlayerId;
+        { std::lock_guard<std::mutex> lock(mutex); localId = current.localPlayerId; }
+        void* obj = oit->second.object;
+        void* remotePed = nullptr;
+        const bool isLocal = (playerId == localId);
+        if (!isLocal) {
+            auto pit = remotePeds.find(playerId);
+            if (pit == remotePeds.end() || !pit->second.ped) return;
+            remotePed = pit->second.ped;
+        }
+#if defined(__APPLE__)
+        runOnMainSync([obj, remotePed, isLocal, ox, oy, oz, rx, ry, rz] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            void* targetPed = isLocal ? engine.findPlayerPed(-1) : remotePed;
+            if (targetPed) {
+                engine.attachObjectToPed(obj, targetPed, ox, oy, oz, rx, ry, rz);
+            }
+        });
+#endif
+    }
+
+    void handleAttachCameraToObject(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t objId = kInvalidPlayerId;
+        if (!bs.Read(objId)) return;
+        attachedCameraObjectId = objId;
+        auto oit = worldObjects.find(objId);
+        if (oit == worldObjects.end()) return;
+        const float cx = oit->second.x, cy = oit->second.y, cz = oit->second.z;
+#if defined(__APPLE__)
+        runOnMainSync([cx, cy, cz] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            if (engine.isWorldRunning()) {
+                RLNotifyServerCameraActive();
+                engine.setCameraPos(cx, cy, cz);
+            }
+        });
 #endif
     }
 
@@ -4136,6 +4238,7 @@ struct SampIOSSession::Impl {
                              (params->numberOfBitsOfData / 8) + 1, false);
         uint16_t objId = 0;
         if (!bs.Read(objId)) return;
+        if (attachedCameraObjectId == objId) attachedCameraObjectId = kInvalidPlayerId;
         auto it = worldObjects.find(objId);
         if (it == worldObjects.end()) return;
 #if defined(__APPLE__)
@@ -4276,6 +4379,34 @@ struct SampIOSSession::Impl {
             }
         });
         if (!hasLocal) return;
+        // Apply any RemoveBuildingForPlayer rules that arrived before the world finished loading.
+        bool hasUnappliedBuildings = false;
+        for (const auto& rule : removedBuildings) {
+            if (!rule.applied) { hasUnappliedBuildings = true; break; }
+        }
+        if (hasUnappliedBuildings) {
+            runOnMainSync([&] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                if (!engine.isWorldRunning()) return;
+                for (auto& rule : removedBuildings) {
+                    if (!rule.applied) {
+                        engine.removeBuildingInSphere(rule.modelId, rule.x, rule.y, rule.z, rule.radius);
+                        rule.applied = true;
+                    }
+                }
+            });
+        }
+        // Keep camera locked to attached object when RPC_AttachCameraToObject (81) is active.
+        if (attachedCameraObjectId != kInvalidPlayerId) {
+            auto coit = worldObjects.find(attachedCameraObjectId);
+            if (coit != worldObjects.end()) {
+                const float cx = coit->second.x, cy = coit->second.y, cz = coit->second.z;
+                runOnMainSync([cx, cy, cz] {
+                    auto& engine = GTAIOSMappedEngine::shared();
+                    if (engine.isWorldRunning()) engine.setCameraPos(cx, cy, cz);
+                });
+            }
+        }
         int spawnedThisTick = 0;
         for (auto& pair : worldObjects) {
             auto& st = pair.second;
@@ -6235,6 +6366,8 @@ bool SampIOSSession::start(const std::string& host, unsigned short port, const s
     impl_->localCurrentWeapon = 0;
     impl_->pendingLocalModel = -1;
     impl_->pendingLocalModelAttempts = 0;
+    impl_->removedBuildings.clear();
+    impl_->attachedCameraObjectId = kInvalidPlayerId;
     impl_->worker = std::thread([this, host, port, nickname, password] {
         impl_->run(host, port, nickname.empty() ? "RealLifePlayer" : nickname, password);
     });

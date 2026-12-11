@@ -60,7 +60,13 @@ constexpr uintptr_t kScriptBucket0FnRVA         = 0x000DD1B4; // ProcessCommands
 constexpr uintptr_t kPtrNodeDoubleLinkPoolPtrRVA = 0x00734FC8; // CPools::ms_pPtrNodeDoubleLinkPool
 constexpr uintptr_t kPedPoolPtrRVA              = 0x00734FD8; // CPools::ms_pPedPool
 constexpr uintptr_t kVehiclePoolPtrRVA          = 0x00734FE0; // CPools::ms_pVehiclePool
+constexpr uintptr_t kBuildingPoolPtrRVA         = 0x00734FE8; // CPools::ms_pBuildingPool
+constexpr uintptr_t kObjectPoolPtrRVA           = 0x00734FF0; // CPools::ms_pObjectPool
+constexpr uintptr_t kDummyPoolPtrRVA            = 0x00734FF8; // CPools::ms_pDummyPool
 constexpr size_t    kVehiclePoolStride          = 0xC68;
+constexpr size_t    kBuildingPoolStride         = 0x60;
+constexpr size_t    kObjectPoolStride           = 0x220;
+constexpr size_t    kDummyPoolStride            = 0x60;
 // CModelInfo fixed CStore addresses, capacities, and constructors (GTA SA iOS 2.2.21).
 constexpr uintptr_t kModelInfoPtrsRVA           = 0x007BC170; // CBaseModelInfo* ms_modelInfoPtrs[20000]
 constexpr uintptr_t kBaseModelInfoCtorRVA       = 0x0022C470;
@@ -137,6 +143,9 @@ constexpr size_t kSimplePosZOffset    = 0x10;
 constexpr size_t kSimpleHeadingOffset = 0x14;
 constexpr size_t kMatrixPtrOffset     = 0x18;
 constexpr size_t kRwObjectPtrOffset   = 0x20;
+constexpr size_t kEntityFlagsOffset   = 0x28;
+constexpr size_t kEntityModelIndexOffset = 0x32;
+constexpr size_t kEntityAreaCodeOffset   = 0x4B;
 constexpr size_t kMatrixPosXOffset    = 0x30;
 constexpr size_t kMatrixPosYOffset    = 0x34;
 constexpr size_t kMatrixPosZOffset    = 0x38;
@@ -1259,6 +1268,85 @@ bool GTAIOSMappedEngine::destroyWorldObject(void* object) const {
     using DeleteFn = void (*)(void*);
     reinterpret_cast<DeleteFn>(imageBase() + kObjectDeletingDtorRVA)(object);
     return true;
+}
+
+int32_t GTAIOSMappedEngine::getObjectHandle(void* object) const {
+    if (!object) return 0;
+    const uintptr_t base = imageBase();
+    if (!base) return 0;
+    const void* pool = *reinterpret_cast<void* const*>(base + kObjectPoolPtrRVA);
+    if (!pool) return 0;
+    const uint8_t* objs = *reinterpret_cast<const uint8_t* const*>(bytes(pool) + 0x00);
+    const uint8_t* flags = *reinterpret_cast<const uint8_t* const*>(bytes(pool) + 0x08);
+    const int32_t size = *reinterpret_cast<const int32_t*>(bytes(pool) + 0x10);
+    if (!objs || !flags || size <= 0) return 0;
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(object);
+    const uintptr_t oaddr = reinterpret_cast<uintptr_t>(objs);
+    if (addr < oaddr) return 0;
+    const uintptr_t diff = addr - oaddr;
+    if (diff % kObjectPoolStride != 0) return 0;
+    const int32_t idx = static_cast<int32_t>(diff / kObjectPoolStride);
+    if (idx < 0 || idx >= size) return 0;
+    return (idx << 8) | static_cast<int32_t>(flags[idx]);
+}
+
+bool GTAIOSMappedEngine::attachObjectToPed(void* object, void* ped, float ox, float oy, float oz,
+                                           float rx, float ry, float rz) const {
+    if (!isWorldRunning() || !object || !ped) return false;
+    const int32_t objHandle = getObjectHandle(object);
+    const int32_t pedHandle = getPedHandle(ped);
+    if (!objHandle || !pedHandle) return false;
+    runScriptCommand(0x069B, "iiffffff", objHandle, pedHandle,
+                     (double)ox, (double)oy, (double)oz, (double)rx, (double)ry, (double)rz);
+    return true;
+}
+
+int GTAIOSMappedEngine::removeBuildingInSphere(int32_t modelId, float x, float y, float z, float radius) const {
+    if (!isWorldRunning() || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) ||
+        !std::isfinite(radius) || radius <= 0.0f) return 0;
+    const uintptr_t base = imageBase();
+    if (!base) return 0;
+    const float radiusSq = radius * radius;
+    int removed = 0;
+
+    auto scanPool = [&](uintptr_t poolPtrRVA, size_t stride) {
+        const void* pool = *reinterpret_cast<void* const*>(base + poolPtrRVA);
+        if (!pool) return;
+        uint8_t* objs = *reinterpret_cast<uint8_t* const*>(bytes(pool) + 0x00);
+        const uint8_t* flags = *reinterpret_cast<const uint8_t* const*>(bytes(pool) + 0x08);
+        const int32_t size = *reinterpret_cast<const int32_t*>(bytes(pool) + 0x10);
+        if (!objs || !flags || size <= 0 || size > 65536) return;
+        for (int32_t i = 0; i < size; ++i) {
+            if ((flags[i] & 0x80) != 0) continue; // free slot
+            uint8_t* ent = objs + static_cast<size_t>(i) * stride;
+            const uintptr_t vtable = *reinterpret_cast<const uintptr_t*>(ent);
+            if (!vtable) continue;
+            uint32_t& entFlags = *reinterpret_cast<uint32_t*>(ent + kEntityFlagsOffset);
+            if ((entFlags & 0x80u) == 0) continue; // already hidden
+            const int16_t entModel = *reinterpret_cast<const int16_t*>(ent + kEntityModelIndexOffset);
+            if (modelId != -1 && static_cast<int32_t>(entModel) != modelId) continue;
+
+            GTAVec3 pos{};
+            if (!getEntityPosition(ent, pos)) continue;
+            const float dx = pos.x - x;
+            const float dy = pos.y - y;
+            const float dz = pos.z - z;
+            if (dx * dx + dy * dy + dz * dz > radiusSq) continue;
+
+            // Match Android CBuildingRemoval::RemoveBuildingByPtr: move underground, disable collision & visibility.
+            writeFloat(ent, kSimplePosZOffset, readFloat(ent, kSimplePosZOffset) - 2000.0f);
+            if (void* mat = readPointer(ent, kMatrixPtrOffset)) {
+                writeFloat(mat, kMatrixPosZOffset, readFloat(mat, kMatrixPosZOffset) - 2000.0f);
+            }
+            entFlags &= ~(0x01u | 0x80u); // clear m_bUsesCollision & m_bIsVisible
+            ent[kEntityAreaCodeOffset] = 1;
+            ++removed;
+        }
+    };
+
+    scanPool(kBuildingPoolPtrRVA, kBuildingPoolStride);
+    scanPool(kDummyPoolPtrRVA, kDummyPoolStride);
+    return removed;
 }
 
 namespace {

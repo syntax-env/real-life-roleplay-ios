@@ -116,6 +116,10 @@ public:
     void* createWorldObject(int modelId, const GTAVec3& position,
                             float rxDeg, float ryDeg, float rzDeg) const;
     bool destroyWorldObject(void* object) const;
+    int32_t getObjectHandle(void* object) const;
+    bool attachObjectToPed(void* object, void* ped, float ox, float oy, float oz,
+                           float rx, float ry, float rz) const;
+    int removeBuildingInSphere(int32_t modelId, float x, float y, float z, float radius) const;
 
     // Boot state machine & full SA-MP RP script opcode bridge (GTA SA iOS 2.2.21).
     bool installModelLimitAdjusterHooks() const;
