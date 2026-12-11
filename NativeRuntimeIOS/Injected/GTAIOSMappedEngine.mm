@@ -825,18 +825,13 @@ void* GTAIOSMappedEngine::createRemoteCivilianPed(int model, int pedType, const 
     reinterpret_cast<PostFn>(imageBase() + kPostCreateWorldRVA)(ped);
     const int32_t actor = getPedHandle(ped);
     if (actor) {
-        static int32_t sEmptyDecisionMaker = -1;
-        if (sEmptyDecisionMaker < 0) {
-            int32_t dm = -1;
-            runScriptCommand(0x060A, "iv", 4, &dm); // LOAD_CHAR_DECISION_MAKER(DM_PED_EMPTY=4)
-            if (dm >= 0) sEmptyDecisionMaker = dm;
-        }
-        if (sEmptyDecisionMaker >= 0) {
-            runScriptCommand(0x060B, "ii", actor, sEmptyDecisionMaker); // SET_CHAR_DECISION_MAKER
-        }
-        runScriptCommand(0x0446, "ii", actor, 0);   // SET_CHAR_SUFFERS_CRITICAL_HITS(false)
-        runScriptCommand(0x0792, "i", actor);       // CLEAR_CHAR_TASKS_IMMEDIATELY
-        runScriptCommand(0x05BA, "ii", actor, -1);  // TASK_STAND_STILL (blocks singleplayer wander/flee/fight AI)
+        // 65543 (0x10007) = DM_PED_EMPTY (m_empty.ped, verified in gtasa v2.2.21 @ 0x100157868).
+        // Completely disables singleplayer NPC AI reactions (fleeing, fighting back, cowering, wandering).
+        runScriptCommand(0x060B, "ii", actor, 65543); // SET_CHAR_DECISION_MAKER(actor, DM_PED_EMPTY)
+        runScriptCommand(0x0619, "ii", actor, 1);     // SET_CHAR_STAY_IN_SAME_PLACE(actor, true)
+        runScriptCommand(0x0446, "ii", actor, 0);     // SET_CHAR_SUFFERS_CRITICAL_HITS(actor, false)
+        runScriptCommand(0x0792, "i", actor);         // CLEAR_CHAR_TASKS_IMMEDIATELY
+        runScriptCommand(0x05BA, "ii", actor, -1);    // TASK_STAND_STILL
     }
     return ped;
 }
