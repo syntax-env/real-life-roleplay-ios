@@ -4561,15 +4561,6 @@ struct SampIOSSession::Impl {
                 }
             }
             if (!state.pendingSpawn || state.ped) {
-                if (state.ped && state.animMode >= 1 && state.animMode <= 6) {
-                    const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                        std::chrono::steady_clock::now().time_since_epoch()).count();
-                    if (nowMs - state.lastSyncMs > 380) {
-                        state.animMode = 0;
-                        void* ped = state.ped;
-                        runOnMainSync([ped] { GTAIOSMappedEngine::shared().clearPedAnimations(ped); });
-                    }
-                }
                 continue;
             }
             void* created = nullptr;
@@ -4910,7 +4901,9 @@ struct SampIOSSession::Impl {
             if (!bs.Read(surf) || !bs.Read(sx) || !bs.Read(sy) || !bs.Read(sz)) return;
         }
         if (!bs.Read(hasAnim)) return;
-        if (hasAnim) { uint32_t anim = 0; if (!bs.Read(anim)) return; }
+        uint32_t syncAnim = 0;
+        if (hasAnim) { if (!bs.Read(syncAnim)) return; }
+        const uint16_t syncAnimId = hasAnim ? static_cast<uint16_t>(syncAnim & 0xFFFFu) : 0;
 
         auto it = remotePeds.find(playerId);
         if (it == remotePeds.end()) return;
@@ -4945,29 +4938,30 @@ struct SampIOSSession::Impl {
             it->second.equippedWeapon = it->second.weapon;
         }
 
-        // Compute horizontal speed from network velocity with EMA smoothing + hysteresis
-        // so tiny packet jitter never causes leg-snapping / glitchy walk-run-idle flapping.
+        // Compute horizontal speed strictly from authoritative network velocity (moveX/moveY).
+        // Never let UDP burst dt spikes overwrite netSpeed with posSpeed — only fall back to
+        // posSpeed if the sender did not populate moveSpeed and dt is stable (>= 80ms).
         const float netSpeed = std::hypot(moveX, moveY);
         const int16_t sLr = static_cast<int16_t>(lr);
         const int16_t sUd = static_cast<int16_t>(ud);
         const bool stickMoved = (std::abs(sLr) >= 32) || (std::abs(sUd) >= 32);
         float rawSpeed = netSpeed;
-        if ((netSpeed > 0.008f || stickMoved) && prevSyncMs > 0 && nowMs > prevSyncMs && (nowMs - prevSyncMs) < 1000) {
+        if (netSpeed < 0.002f && stickMoved && prevSyncMs > 0 && nowMs > prevSyncMs && (nowMs - prevSyncMs) < 1000) {
             const float dt = static_cast<float>(nowMs - prevSyncMs) * 0.001f;
-            if (dt > 0.015f) {
+            if (dt >= 0.08f) {
                 const float posSpeed = (std::hypot(x - prevX, y - prevY) / dt) * (1.0f / 50.0f);
-                if (posSpeed > rawSpeed && posSpeed < 0.45f) rawSpeed = posSpeed;
+                rawSpeed = std::min(posSpeed, 0.14f);
             }
         }
         if (!stickMoved && netSpeed < 0.012f) {
             it->second.smoothedSpeed = 0.0f;
         } else {
-            it->second.smoothedSpeed = it->second.smoothedSpeed * 0.55f + rawSpeed * 0.45f;
+            it->second.smoothedSpeed = it->second.smoothedSpeed * 0.70f + rawSpeed * 0.30f;
         }
         const float horizSpeed = it->second.smoothedSpeed;
 
         const bool firePressed = ((keys & 4u) != 0) || ((keys & 16u) != 0);
-        const bool jumpPressed = ((keys & 32u) != 0) || (moveZ > 0.08f);
+        const bool jumpPressed = ((keys & 32u) != 0) || (moveZ > 0.14f);
         const bool sprintPressed = (keys & 8u) != 0;
         const bool crouchPressed = (keys & 2u) != 0;
         const bool walkPressed = (keys & 1024u) != 0;
@@ -4975,7 +4969,13 @@ struct SampIOSSession::Impl {
         const bool wasMoving = (curMode >= 1 && curMode <= 3);
         const bool moving = wasMoving
             ? ((horizSpeed > 0.014f) || stickMoved)
-            : ((horizSpeed > 0.030f) || stickMoved);
+            : ((horizSpeed > 0.025f) || stickMoved);
+
+        // Use authoritative GTA:SA animation ID from ID_PLAYER_SYNC when available so normal
+        // walking never gets misclassified as fast running or sprinting.
+        const bool animIsWalk = (syncAnimId >= 1229 && syncAnimId <= 1236);
+        const bool animIsRun = (syncAnimId >= 1223 && syncAnimId <= 1228);
+        const bool animIsSprint = (syncAnimId == 1266 || syncAnimId == 1267);
 
         uint8_t targetMode = 0;
         if (firePressed && currentWeapon <= 15) {
@@ -4983,21 +4983,23 @@ struct SampIOSSession::Impl {
         } else if (jumpPressed) {
             targetMode = 5;
         } else if (moving) {
-            if (walkPressed) {
+            if (walkPressed || animIsWalk) {
                 targetMode = 1;
-            } else if (sprintPressed && horizSpeed > 0.165f) {
+            } else if ((sprintPressed && horizSpeed > 0.135f) || (animIsSprint && horizSpeed > 0.125f)) {
                 targetMode = 3;
+            } else if (animIsRun && horizSpeed > 0.075f) {
+                targetMode = 2;
             } else if (curMode == 1) {
-                targetMode = (horizSpeed > 0.075f) ? 2 : 1;
+                targetMode = (horizSpeed > 0.115f) ? 2 : 1;
             } else if (curMode == 2) {
-                if (horizSpeed < 0.045f) targetMode = 1;
-                else if (sprintPressed && horizSpeed > 0.175f) targetMode = 3;
+                if (horizSpeed < 0.075f) targetMode = 1;
+                else if (sprintPressed && horizSpeed > 0.135f) targetMode = 3;
                 else targetMode = 2;
             } else if (curMode == 3) {
-                targetMode = (!sprintPressed || horizSpeed < 0.135f) ? 2 : 3;
+                targetMode = (!sprintPressed || horizSpeed < 0.115f) ? 2 : 3;
             } else {
-                if (horizSpeed < 0.060f) targetMode = 1;
-                else if (sprintPressed && horizSpeed > 0.175f) targetMode = 3;
+                if (horizSpeed < 0.105f) targetMode = 1;
+                else if (sprintPressed && horizSpeed > 0.135f) targetMode = 3;
                 else targetMode = 2;
             }
         } else if (crouchPressed) {
@@ -5011,13 +5013,13 @@ struct SampIOSSession::Impl {
         }
 
         // Respect active server-applied custom animation unless player starts moving/fighting,
-        // and require a short 180ms dwell between walk/run/sprint tiers to prevent leg-restart glitches.
+        // and require a 450ms dwell between walk/run/sprint tiers to prevent leg-restart glitches.
         bool applyLocomotionAnim = false;
         const bool bothLocomotion = (curMode >= 1 && curMode <= 3 && targetMode >= 1 && targetMode <= 3);
         if (it->second.animMode == 7 && nowMs < it->second.customAnimUntilMs && targetMode == 0) {
             targetMode = 7;
         } else if (targetMode != it->second.animMode &&
-                   (!bothLocomotion || (nowMs - it->second.lastAnimChangeMs) >= 300)) {
+                   (!bothLocomotion || (nowMs - it->second.lastAnimChangeMs) >= 450)) {
             applyLocomotionAnim = true;
             it->second.animMode = targetMode;
             it->second.lastAnimChangeMs = nowMs;
@@ -5061,13 +5063,13 @@ struct SampIOSSession::Impl {
                 if (applyLocomotionAnim) {
                     switch (targetMode) {
                         case 1:
-                            engine.applyPedAnimation(ped, "PED", "walk_player", 4.1f, true, false, false, false, 0);
+                            engine.applyPedAnimation(ped, "PED", "walk_player", 4.0f, true, false, false, false, 0);
                             break;
                         case 2:
-                            engine.applyPedAnimation(ped, "PED", "run_player", 4.1f, true, false, false, false, 0);
+                            engine.applyPedAnimation(ped, "PED", "run_civi", 4.0f, true, false, false, false, 0);
                             break;
                         case 3:
-                            engine.applyPedAnimation(ped, "PED", "sprint_civi", 4.1f, true, false, false, false, 0);
+                            engine.applyPedAnimation(ped, "PED", "sprint_civi", 4.0f, true, false, false, false, 0);
                             break;
                         case 4:
                             engine.applyPedAnimation(ped, "PED", "weapon_crouch", 4.1f, true, false, false, true, 0);
@@ -6089,7 +6091,7 @@ struct SampIOSSession::Impl {
                 rp.renderZ = rp.z;
                 rp.renderHeading = rp.headingRadians;
             } else {
-                const float posAlpha = 1.0f - std::exp(-10.5f * clampedDt);
+                const float posAlpha = 1.0f - std::exp(-8.5f * clampedDt);
                 rp.renderX += (targetX - rp.renderX) * posAlpha;
                 rp.renderY += (targetY - rp.renderY) * posAlpha;
                 rp.renderZ += (targetZ - rp.renderZ) * posAlpha;
@@ -6098,14 +6100,14 @@ struct SampIOSSession::Impl {
                 float dh = rp.headingRadians - rp.renderHeading;
                 while (dh > kPi) dh -= 2.0f * kPi;
                 while (dh < -kPi) dh += 2.0f * kPi;
-                const float rotAlpha = 1.0f - std::exp(-13.0f * clampedDt);
+                const float rotAlpha = 1.0f - std::exp(-11.0f * clampedDt);
                 rp.renderHeading += dh * rotAlpha;
                 while (rp.renderHeading > kPi) rp.renderHeading -= 2.0f * kPi;
                 while (rp.renderHeading < -kPi) rp.renderHeading += 2.0f * kPi;
             }
 
             bool clearAnim = false;
-            if (rp.animMode >= 1 && rp.animMode <= 3 && ageSec > 0.35f) {
+            if (rp.animMode >= 1 && rp.animMode <= 3 && ageSec > 0.50f) {
                 rp.animMode = 0;
                 rp.vx = rp.vy = rp.vz = 0.0f;
                 clearAnim = true;
