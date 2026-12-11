@@ -804,6 +804,8 @@ struct SampIOSSession::Impl {
     uint8_t localCurrentWeapon = 0;
     int prevLocalWeapon = 0;
     int prevLocalWeaponAmmo = -1;
+    uint16_t prevSyncedVehicleId = 0;
+    int64_t lastMeleeDamageMs = 0;
     std::chrono::steady_clock::time_point lastUnoccSync{};
     std::chrono::steady_clock::time_point lastTrailerSync{};
     int pendingLocalModel = -1;
@@ -4961,6 +4963,7 @@ struct SampIOSSession::Impl {
         const float horizSpeed = it->second.smoothedSpeed;
 
         const bool firePressed = ((keys & 4u) != 0) || ((keys & 16u) != 0);
+        const bool aimPressed = (keys & 128u) != 0;
         const bool jumpPressed = ((keys & 32u) != 0) || (moveZ > 0.14f);
         const bool sprintPressed = (keys & 8u) != 0;
         const bool crouchPressed = (keys & 2u) != 0;
@@ -4980,6 +4983,8 @@ struct SampIOSSession::Impl {
         uint8_t targetMode = 0;
         if (firePressed && currentWeapon <= 15) {
             targetMode = 6; // melee / fist / pool cue swing
+        } else if ((firePressed || aimPressed) && currentWeapon >= 22 && currentWeapon <= 38) {
+            targetMode = crouchPressed ? 4 : 8; // firearm aim/shoot stance (crouched or standing)
         } else if (jumpPressed) {
             targetMode = 5;
         } else if (moving) {
@@ -5079,6 +5084,9 @@ struct SampIOSSession::Impl {
                             break;
                         case 6:
                             engine.applyPedAnimation(ped, "PED", "fighta_1", 4.1f, false, false, false, false, 420);
+                            break;
+                        case 8:
+                            engine.applyPedAnimation(ped, "PED", "Gun_stand", 4.0f, true, false, false, true, 0);
                             break;
                         default:
                             engine.clearPedAnimations(ped);
@@ -5192,8 +5200,11 @@ struct SampIOSSession::Impl {
                     engine.setPlayerControllable(true);
                 });
                 RakNet::BitStream bsDeath;
-                bsDeath.Write(static_cast<uint8_t>(255));       // reason: suicide/generic
-                bsDeath.Write(static_cast<uint16_t>(0xFFFF));   // killerId: INVALID_PLAYER_ID
+                const bool hasRecentKiller = (lastAttackerPlayerId != kInvalidPlayerId && (nowMs - lastAttackerMs) < 5000);
+                const uint8_t deathReason = hasRecentKiller ? lastAttackerWeapon : 255u;
+                const uint16_t deathKiller = hasRecentKiller ? lastAttackerPlayerId : kInvalidPlayerId;
+                bsDeath.Write(deathReason);
+                bsDeath.Write(deathKiller);
                 client.RPC(&rpcDeath, &bsDeath, HIGH_PRIORITY, RELIABLE_ORDERED, 0,
                            false, UNASSIGNED_NETWORK_ID, nullptr);
             }
@@ -5278,8 +5289,32 @@ struct SampIOSSession::Impl {
                     vit->second.z = pos.z;
                     vit->second.headingRadians = heading;
                     vit->second.health = liveVehHp;
+                    if (isDriver && liveVehHp <= 1.0f && !vit->second.deathNotified) {
+                        vit->second.deathNotified = true;
+                        RakNet::BitStream dbs;
+                        dbs.Write(sampVehId);
+                        client.RPC(&rpcVehicleDestroyed, &dbs, HIGH_PRIORITY, RELIABLE_SEQUENCED, 0,
+                                   false, UNASSIGNED_NETWORK_ID, nullptr);
+                    }
                 }
             }
+        }
+        // Automatically notify server when entering/exiting a vehicle via native GTA touch button
+        // (matches Android CLocalPlayer::SendEnterVehicleNotification / SendExitVehicleNotification).
+        if (spawned && !localSpectating && sampVehId != prevSyncedVehicleId) {
+            if (prevSyncedVehicleId != 0 && sampVehId == 0) {
+                RakNet::BitStream ebs;
+                ebs.Write(prevSyncedVehicleId);
+                client.RPC(&rpcExitVehicle, &ebs, HIGH_PRIORITY, RELIABLE_SEQUENCED, 0,
+                           false, UNASSIGNED_NETWORK_ID, nullptr);
+            } else if (sampVehId != 0) {
+                RakNet::BitStream ebs;
+                ebs.Write(sampVehId);
+                ebs.Write(static_cast<uint8_t>(isDriver ? 0 : 1));
+                client.RPC(&rpcEnterVehicle, &ebs, HIGH_PRIORITY, RELIABLE_SEQUENCED, 0,
+                           false, UNASSIGNED_NETWORK_ID, nullptr);
+            }
+            prevSyncedVehicleId = sampVehId;
         }
         currentLocalVehicleId = sampVehId;
 
@@ -5377,7 +5412,16 @@ struct SampIOSSession::Impl {
             sync.currentWeapon = weapWithEx;
             sync.specialAction = localSpecialAction;
             sync.moveX = vx; sync.moveY = vy; sync.moveZ = vz;
-            sync.animation = 0;
+            // Populate authoritative GTA:SA anim ID so PC, Android & iOS peers see exact posture.
+            uint16_t outAnimId = 1189; // IDLE_stance
+            if (localCrouching) {
+                outAnimId = 1158; // weapon_crouch
+            } else if (horizSpeed > 0.015f) {
+                if ((ofKeys & 1024u) != 0) outAnimId = 1231;      // walk_player
+                else if ((ofKeys & 8u) != 0) outAnimId = 1266;    // sprint_civi
+                else outAnimId = 1223;                            // run_player
+            }
+            sync.animation = (0x8004u << 16) | static_cast<uint32_t>(outAnimId);
 
             RakNet::BitStream packet;
             packet.Write(static_cast<uint8_t>(ID_PLAYER_SYNC));
@@ -5452,8 +5496,11 @@ struct SampIOSSession::Impl {
         }
         lastMoveTick = now;
 
-        // 3. Send periodic ID_AIM_SYNC (203) every 400ms from active 3D camera
-        if (spawned && !localSpectating && now - lastAimSync >= std::chrono::milliseconds(400)) {
+        // 3. Send ID_AIM_SYNC (203): 100ms while aiming/firing (matching PC/Android), 400ms idle
+        const auto aimInterval = (localAiming || localFiring)
+            ? std::chrono::milliseconds(100)
+            : std::chrono::milliseconds(400);
+        if (spawned && !localSpectating && now - lastAimSync >= aimInterval) {
             GTAVec3 camPos{}, camLook{};
             bool gotCam = false;
             runOnMainSync([&] {
@@ -5474,11 +5521,12 @@ struct SampIOSSession::Impl {
                         uint8_t aspectRatio;
                     } aim{};
                     #pragma pack(pop)
-                    aim.camMode = localAiming ? 53 : 4; // 53=MODE_AIMWEAPON, 4=MODE_FOLLOWPED
+                    aim.camMode = (localAiming || localFiring) ? 53 : 4; // 53=MODE_AIMWEAPON, 4=MODE_FOLLOWPED
                     aim.f1x = fx; aim.f1y = fy; aim.f1z = fz;
                     aim.posX = camPos.x; aim.posY = camPos.y; aim.posZ = camPos.z;
-                    aim.aimZ = 0.0f;
-                    aim.camExtZoomWeaponState = 0x3F;
+                    aim.aimZ = std::asin(std::max(-1.0f, std::min(1.0f, fz)));
+                    const uint8_t wepState = localFiring ? 2u : 0u; // 2=WS_MORE_BULLETS
+                    aim.camExtZoomWeaponState = static_cast<uint8_t>((wepState << 6) | 0x3Fu);
                     aim.aspectRatio = 0x55;
                     RakNet::BitStream abs;
                     abs.Write(static_cast<uint8_t>(kPktAimSync));
@@ -5490,8 +5538,33 @@ struct SampIOSSession::Impl {
         }
 
         // 4. Outgoing bullet synchronization (ID_BULLET_SYNC = 206) on firearm ammo drop
+        //    + outgoing melee GiveDamage (RPC 115) for cross-platform fist/melee PvP
         if (spawned && !localSpectating) {
             const int curWep = static_cast<int>(localCurrentWeapon);
+            if (!inVeh && localFiring && curWep <= 15 && (nowMs - lastMeleeDamageMs) >= 420) {
+                uint16_t bestVictim = kInvalidPlayerId;
+                float bestDistSq = 2.3f * 2.3f;
+                for (const auto& rp : remotePeds) {
+                    if (rp.second.inVehicleId != 0) continue;
+                    const float rx = rp.second.x - pos.x;
+                    const float ry = rp.second.y - pos.y;
+                    const float rz = rp.second.z - pos.z;
+                    const float d2 = rx * rx + ry * ry + rz * rz;
+                    if (d2 >= bestDistSq || d2 < 0.01f) continue;
+                    const float invD = 1.0f / std::sqrt(d2);
+                    const float dot = (rx * upX + ry * upY) * invD;
+                    if (dot > 0.35f) {
+                        bestDistSq = d2;
+                        bestVictim = rp.first;
+                    }
+                }
+                if (bestVictim != kInvalidPlayerId) {
+                    lastMeleeDamageMs = nowMs;
+                    const float meleeDmg = (curWep == 0 || curWep == 1) ? 2.64f : 6.6f;
+                    sendGiveTakeDamage(client, false, bestVictim, meleeDmg,
+                                       static_cast<uint32_t>(curWep), 3u);
+                }
+            }
             if (curWep >= 22 && curWep <= 38) {
                 int curAmmo = -1;
                 GTAVec3 camPos{}, camLook{};
@@ -6448,6 +6521,8 @@ bool SampIOSSession::start(const std::string& host, unsigned short port, const s
     impl_->rejectedBadVersion = false;
     impl_->hasPrevLocalPos = false;
     impl_->currentLocalVehicleId = 0;
+    impl_->prevSyncedVehicleId = 0;
+    impl_->lastMeleeDamageMs = 0;
     impl_->localCurrentWeapon = 0;
     impl_->pendingLocalModel = -1;
     impl_->pendingLocalModelAttempts = 0;
