@@ -116,6 +116,38 @@
       "expected_bytes": ["0xE9", "0x23", "0xBB", "0x6D"],
       "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
       "enabled": true
+    },
+    {
+      "name": "DisableDeadPedMoneyDrop",
+      "rva": "0x000D1518",
+      "kind": "bytes",
+      "expected_bytes": ["0xF4", "0x4F", "0xBE", "0xA9"],
+      "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
+    },
+    {
+      "name": "DisableDeadPedWeaponDrop",
+      "rva": "0x000D16FC",
+      "kind": "bytes",
+      "expected_bytes": ["0xFF", "0x83", "0x02", "0xD1"],
+      "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
+    },
+    {
+      "name": "DisableWastedBigMessage",
+      "rva": "0x00191938",
+      "kind": "bytes",
+      "expected_bytes": ["0x94", "0x10", "0x09", "0x94"],
+      "replacement_bytes": ["0x1F", "0x20", "0x03", "0xD5"],
+      "enabled": true
+    },
+    {
+      "name": "DisableSinglePlayerConversations",
+      "rva": "0x000AFB18",
+      "kind": "bytes",
+      "expected_bytes": ["0xF4", "0x4F", "0xBE", "0xA9"],
+      "replacement_bytes": ["0xC0", "0x03", "0x5F", "0xD6"],
+      "enabled": true
     }
   ],
   "hooks": [
