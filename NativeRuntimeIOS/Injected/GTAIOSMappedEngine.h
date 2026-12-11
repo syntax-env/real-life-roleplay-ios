@@ -138,6 +138,8 @@ public:
     bool setPlayerInterior(int interiorId) const;
     bool setPlayerWantedLevel(int level) const;
     bool setLocalFightingStyle(int style) const;
+    bool setLocalWeaponSkill(int skillType, int level) const;
+    bool setWidescreenBorders(bool enable) const;
     bool createExplosion(float x, float y, float z, int type) const;
     bool setPlayerHealth(float health) const;
     bool restartIfWastedAt(float x, float y, float z, float angleDeg) const;

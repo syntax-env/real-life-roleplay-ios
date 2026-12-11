@@ -140,6 +140,15 @@ constexpr int kRpcSetFightingStyle = 89;
 constexpr int kRpcSetPlayerWantedLevel = 133;
 constexpr int kRpcDamageVehicle = 106;
 constexpr int kRpcGiveTakeDamage = 115;
+// Step 1 Android-parity player, combat & world RPCs
+constexpr int kRpcSetPlayerName = 11;
+constexpr int kRpcSetPlayerSkillLevel = 34;
+constexpr int kRpcSetPlayerTeam = 69;
+constexpr int kRpcSetPlayerColor = 72;
+constexpr int kRpcShowNameTag = 80;
+constexpr int kRpcSetPlayerVelocity = 90;
+constexpr int kRpcSetVehicleVelocity = 91;
+constexpr int kRpcToggleWidescreen = 111;
 constexpr uint8_t kPktVehicleSync = 200;
 constexpr uint8_t kPktAimSync = 203;
 constexpr uint8_t kPktWeaponsUpdate = 204;
@@ -422,6 +431,7 @@ struct SampIOSSession::Impl {
         uint32_t chatBubbleColor = 0xFFFFFFFF;
         float chatBubbleDistance = 30.0f;
         int64_t chatBubbleExpiryMs = 0;
+        bool showNameTag = true;
     };
 
     struct RemoteVehicleState {
@@ -732,6 +742,14 @@ struct SampIOSSession::Impl {
     int rpcSetPlayerAmmo = kRpcSetPlayerAmmo;
     int rpcDamageVehicle = kRpcDamageVehicle;
     int rpcGiveTakeDamage = kRpcGiveTakeDamage;
+    int rpcSetPlayerName = kRpcSetPlayerName;
+    int rpcSetPlayerSkillLevel = kRpcSetPlayerSkillLevel;
+    int rpcSetPlayerTeam = kRpcSetPlayerTeam;
+    int rpcSetPlayerColor = kRpcSetPlayerColor;
+    int rpcShowNameTag = kRpcShowNameTag;
+    int rpcSetPlayerVelocity = kRpcSetPlayerVelocity;
+    int rpcSetVehicleVelocity = kRpcSetVehicleVelocity;
+    int rpcToggleWidescreen = kRpcToggleWidescreen;
 
     std::unordered_map<uint16_t, RemotePedState> remotePeds;
     std::unordered_map<uint16_t, RemoteVehicleState> remoteVehicles;
@@ -948,6 +966,14 @@ struct SampIOSSession::Impl {
     static void onDamageVehicle(RPCParameters* p) { if (auto* impl = active()) impl->handleDamageVehicle(p); }
     static void onEnterVehicle(RPCParameters* p) { if (auto* impl = active()) impl->handleEnterVehicle(p); }
     static void onExitVehicle(RPCParameters* p) { if (auto* impl = active()) impl->handleExitVehicle(p); }
+    static void onSetPlayerName(RPCParameters* p) { if (auto* impl = active()) impl->handleSetPlayerName(p); }
+    static void onSetPlayerSkillLevel(RPCParameters* p) { if (auto* impl = active()) impl->handleSetPlayerSkillLevel(p); }
+    static void onSetPlayerTeam(RPCParameters* p) { if (auto* impl = active()) impl->handleSetPlayerTeam(p); }
+    static void onSetPlayerColor(RPCParameters* p) { if (auto* impl = active()) impl->handleSetPlayerColor(p); }
+    static void onShowNameTag(RPCParameters* p) { if (auto* impl = active()) impl->handleShowNameTag(p); }
+    static void onSetPlayerVelocity(RPCParameters* p) { if (auto* impl = active()) impl->handleSetPlayerVelocity(p); }
+    static void onSetVehicleVelocity(RPCParameters* p) { if (auto* impl = active()) impl->handleSetVehicleVelocity(p); }
+    static void onToggleWidescreen(RPCParameters* p) { if (auto* impl = active()) impl->handleToggleWidescreen(p); }
 
     void registerGameplayRPCs(RakClient& client) {
         client.RegisterAsRemoteProcedureCall(&rpcInitGame, &Impl::onInitGame);
@@ -1041,6 +1067,14 @@ struct SampIOSSession::Impl {
         client.RegisterAsRemoteProcedureCall(&rpcDamageVehicle, &Impl::onDamageVehicle);
         client.RegisterAsRemoteProcedureCall(&rpcEnterVehicle, &Impl::onEnterVehicle);
         client.RegisterAsRemoteProcedureCall(&rpcExitVehicle, &Impl::onExitVehicle);
+        client.RegisterAsRemoteProcedureCall(&rpcSetPlayerName, &Impl::onSetPlayerName);
+        client.RegisterAsRemoteProcedureCall(&rpcSetPlayerSkillLevel, &Impl::onSetPlayerSkillLevel);
+        client.RegisterAsRemoteProcedureCall(&rpcSetPlayerTeam, &Impl::onSetPlayerTeam);
+        client.RegisterAsRemoteProcedureCall(&rpcSetPlayerColor, &Impl::onSetPlayerColor);
+        client.RegisterAsRemoteProcedureCall(&rpcShowNameTag, &Impl::onShowNameTag);
+        client.RegisterAsRemoteProcedureCall(&rpcSetPlayerVelocity, &Impl::onSetPlayerVelocity);
+        client.RegisterAsRemoteProcedureCall(&rpcSetVehicleVelocity, &Impl::onSetVehicleVelocity);
+        client.RegisterAsRemoteProcedureCall(&rpcToggleWidescreen, &Impl::onToggleWidescreen);
     }
 
     void unregisterGameplayRPCs(RakClient& client) {
@@ -1135,6 +1169,14 @@ struct SampIOSSession::Impl {
         client.UnregisterAsRemoteProcedureCall(&rpcDamageVehicle);
         client.UnregisterAsRemoteProcedureCall(&rpcEnterVehicle);
         client.UnregisterAsRemoteProcedureCall(&rpcExitVehicle);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetPlayerName);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetPlayerSkillLevel);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetPlayerTeam);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetPlayerColor);
+        client.UnregisterAsRemoteProcedureCall(&rpcShowNameTag);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetPlayerVelocity);
+        client.UnregisterAsRemoteProcedureCall(&rpcSetVehicleVelocity);
+        client.UnregisterAsRemoteProcedureCall(&rpcToggleWidescreen);
     }
 
     bool sendRequestClass(int classIndex) {
@@ -2606,6 +2648,144 @@ struct SampIOSSession::Impl {
 
     void handleSetActorHealth(RPCParameters* params) {
         (void)params; // Server actors are invulnerable client-side in SA-MP 0.3.7
+    }
+
+    void handleSetPlayerName(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t playerId = kInvalidPlayerId;
+        uint8_t nameLen = 0;
+        if (!bs.Read(playerId) || !bs.Read(nameLen) || nameLen > 24) return;
+        char nameBuf[25] = {};
+        if (nameLen > 0 && !bs.Read(nameBuf, nameLen)) return;
+        uint8_t success = 1;
+        bs.Read(success);
+        if (!success) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        playerDirectory[playerId].name = std::string(nameBuf, nameLen);
+        if (playerId == current.localPlayerId) {
+            localNickname = playerDirectory[playerId].name;
+        }
+    }
+
+    void handleSetPlayerSkillLevel(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t playerId = kInvalidPlayerId;
+        uint32_t skillType = 0;
+        uint16_t level = 0;
+        if (!bs.Read(playerId) || !bs.Read(skillType) || !bs.Read(level)) return;
+        if (skillType > 10) return;
+        uint16_t localId = kInvalidPlayerId;
+        { std::lock_guard<std::mutex> lock(mutex); localId = current.localPlayerId; }
+        if (playerId != localId) return;
+#if defined(__APPLE__)
+        const int st = static_cast<int>(skillType);
+        const int lv = static_cast<int>(level);
+        runOnMainSync([st, lv] { GTAIOSMappedEngine::shared().setLocalWeaponSkill(st, lv); });
+#endif
+    }
+
+    void handleSetPlayerTeam(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t playerId = kInvalidPlayerId;
+        uint8_t team = 0;
+        if (!bs.Read(playerId) || !bs.Read(team)) return;
+        uint16_t localId = kInvalidPlayerId;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            localId = current.localPlayerId;
+            if (playerId == localId) {
+                localSpawnInfo.team = team;
+            } else {
+                auto it = remotePeds.find(playerId);
+                if (it != remotePeds.end()) it->second.team = team;
+            }
+        }
+    }
+
+    void handleSetPlayerColor(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t playerId = kInvalidPlayerId;
+        uint32_t rgbaColor = 0xFFFFFFFF;
+        if (!bs.Read(playerId) || !bs.Read(rgbaColor)) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        playerDirectory[playerId].color = rgbaColor;
+    }
+
+    void handleShowNameTag(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint16_t playerId = kInvalidPlayerId;
+        uint8_t show = 1;
+        if (!bs.Read(playerId) || !bs.Read(show)) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        auto it = remotePeds.find(playerId);
+        if (it != remotePeds.end()) {
+            it->second.showNameTag = (show != 0);
+        }
+    }
+
+    void handleSetPlayerVelocity(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        float vx = 0.0f, vy = 0.0f, vz = 0.0f;
+        if (!bs.Read(vx) || !bs.Read(vy) || !bs.Read(vz)) return;
+        if (!std::isfinite(vx) || !std::isfinite(vy) || !std::isfinite(vz)) return;
+#if defined(__APPLE__)
+        runOnMainSync([vx, vy, vz] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            if (!engine.isWorldRunning()) return;
+            if (void* ped = engine.findPlayerPed(-1)) {
+                engine.setPhysicalMoveSpeed(ped, vx, vy, vz);
+            }
+        });
+#endif
+    }
+
+    void handleSetVehicleVelocity(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint8_t turn = 0;
+        float vx = 0.0f, vy = 0.0f, vz = 0.0f;
+        if (!bs.Read(turn) || !bs.Read(vx) || !bs.Read(vy) || !bs.Read(vz)) return;
+        if (!std::isfinite(vx) || !std::isfinite(vy) || !std::isfinite(vz)) return;
+#if defined(__APPLE__)
+        runOnMainSync([turn, vx, vy, vz] {
+            auto& engine = GTAIOSMappedEngine::shared();
+            if (!engine.isWorldRunning()) return;
+            int32_t vh = engine.getLocalPlayerVehicleHandle();
+            if (!vh) return;
+            if (void* veh = engine.getVehicleByHandle(vh)) {
+                if (turn) {
+                    engine.setPhysicalTurnSpeed(veh, vx, vy, vz);
+                } else {
+                    engine.setPhysicalMoveSpeed(veh, vx, vy, vz);
+                }
+            }
+        });
+#endif
+    }
+
+    void handleToggleWidescreen(RPCParameters* params) {
+        if (!params || !params->input) return;
+        RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
+                             (params->numberOfBitsOfData / 8) + 1, false);
+        uint8_t enable = 0;
+        if (!bs.Read(enable)) return;
+#if defined(__APPLE__)
+        const bool on = (enable != 0);
+        runOnMainSync([on] { GTAIOSMappedEngine::shared().setWidescreenBorders(on); });
+#endif
     }
 
     void handleSetPlayerAttachedObject(RPCParameters* params) {
@@ -5860,12 +6040,12 @@ std::vector<SampRemoteNameTag> SampIOSSession::remoteNameTags() const {
         std::chrono::steady_clock::now().time_since_epoch()).count();
     for (const auto& kv : impl_->remotePeds) {
         const auto& st = kv.second;
-        if (!st.ped) continue;
+        if (!st.ped || !st.showNameTag) continue;
         SampRemoteNameTag tag{};
         tag.playerId = st.playerId;
-        tag.x = st.x;
-        tag.y = st.y;
-        tag.z = st.z;
+        tag.x = st.hasRenderPos ? st.renderX : st.x;
+        tag.y = st.hasRenderPos ? st.renderY : st.y;
+        tag.z = st.hasRenderPos ? st.renderZ : st.z;
         tag.health = st.health;
         tag.armour = st.armour;
         auto dit = impl_->playerDirectory.find(st.playerId);

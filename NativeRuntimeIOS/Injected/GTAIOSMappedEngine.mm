@@ -1827,6 +1827,19 @@ bool GTAIOSMappedEngine::setLocalFightingStyle(int style) const {
     return true;
 }
 
+bool GTAIOSMappedEngine::setLocalWeaponSkill(int skillType, int level) const {
+    if (!isWorldRunning() || skillType < 0 || skillType > 10) return false;
+    const int clamped = std::max(0, std::min(1000, level));
+    runScriptCommand(0x0629, "ii", 69 + skillType, clamped); // SET_INT_STAT (WEAPONTYPE_PISTOL_SKILL..SNIPER)
+    return true;
+}
+
+bool GTAIOSMappedEngine::setWidescreenBorders(bool enable) const {
+    if (!isWorldRunning()) return false;
+    runScriptCommand(0x02A3, "i", enable ? 1 : 0); // SET_WIDESCREEN_BORDERS
+    return true;
+}
+
 bool GTAIOSMappedEngine::createExplosion(float x, float y, float z, int type) const {
     if (!isWorldRunning()) return false;
     runScriptCommand(0x020C, "fffi", (double)x, (double)y, (double)z, type); // ADD_EXPLOSION
