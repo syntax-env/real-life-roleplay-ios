@@ -586,7 +586,7 @@ bool GTAIOSMappedEngine::getEntityQuaternion(void* entity, float& qw, float& qx,
     return true;
 }
 
-bool GTAIOSMappedEngine::syncEntityRenderAndSectors(void* entity) const {
+bool GTAIOSMappedEngine::syncEntityRenderOnly(void* entity) const {
     if (!entity) return false;
     const uintptr_t base = imageBase();
     void* matrix = readPointer(entity, kMatrixPtrOffset);
@@ -608,8 +608,15 @@ bool GTAIOSMappedEngine::syncEntityRenderAndSectors(void* entity) const {
 
     using EntityFn = void (*)(void*);
     reinterpret_cast<EntityFn>(base + kEntityRenderPostSyncRVA)(entity);
+    return true;
+}
+
+bool GTAIOSMappedEngine::syncEntityRenderAndSectors(void* entity) const {
+    if (!syncEntityRenderOnly(entity)) return false;
+    const uintptr_t base = imageBase();
     const int16_t modelIndex = *reinterpret_cast<const int16_t*>(bytes(entity) + 0x32);
     if (hasValidColModel(base, static_cast<int>(modelIndex))) {
+        using EntityFn = void (*)(void*);
         reinterpret_cast<EntityFn>(base + kEntityUpdateSectorsRVA)(entity);
     }
     return true;
@@ -960,6 +967,7 @@ int32_t GTAIOSMappedEngine::getVehicleHandle(void* vehicle) const {
     if (diff % kVehiclePoolStride != 0) return 0;
     const int32_t idx = static_cast<int32_t>(diff / kVehiclePoolStride);
     if (idx < 0 || idx >= size) return 0;
+    if ((flags[idx] & 0x80u) != 0) return 0; // freed pool slot
     return (idx << 8) | static_cast<int32_t>(flags[idx]);
 }
 
@@ -2257,6 +2265,7 @@ int32_t GTAIOSMappedEngine::getPedHandle(void* ped) const {
     if (diff % kPedPoolStride != 0) return 0;
     const int32_t idx = static_cast<int32_t>(diff / kPedPoolStride);
     if (idx < 0 || idx >= size) return 0;
+    if ((flags[idx] & 0x80u) != 0) return 0; // freed pool slot
     return (idx << 8) | static_cast<int32_t>(flags[idx]);
 }
 

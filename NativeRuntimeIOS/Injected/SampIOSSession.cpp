@@ -6399,15 +6399,19 @@ struct SampIOSSession::Impl {
 
         // 1. Frame-locked remote vehicles (eliminates physics-vs-interp stutter & keeps driver seated cleanly)
         const float vehPosAlpha = 1.0f - std::exp(-15.0f * clampedDt);
-        for (auto& kv : self->renderVehiclePoses) {
-            void* veh = kv.first;
-            auto& vp = kv.second;
-            if (!veh || !vp.hasRenderTransform) continue;
+        for (auto vit = self->renderVehiclePoses.begin(); vit != self->renderVehiclePoses.end(); ) {
+            void* veh = vit->first;
+            auto& vp = vit->second;
+            if (!veh || engine.getVehicleHandle(veh) == 0) {
+                vit = self->renderVehiclePoses.erase(vit);
+                continue;
+            }
+            if (!vp.hasRenderTransform) { ++vit; continue; }
 
             const float ageSec = (vp.lastSyncMs > 0 && nowMs >= vp.lastSyncMs)
                 ? static_cast<float>(nowMs - vp.lastSyncMs) * 0.001f
                 : 0.0f;
-            if (ageSec > 1.5f) continue;
+            if (ageSec > 1.5f) { ++vit; continue; }
 
             const float predSec = std::min(ageSec, 0.12f);
             const float tx = vp.targetX + vp.vx * 50.0f * predSec;
@@ -6443,23 +6447,34 @@ struct SampIOSSession::Impl {
             engine.setEntityTransformQuat(veh, newVehPos, vp.renderQw, vp.renderQx, vp.renderQy, vp.renderQz, true);
             engine.setPhysicalMoveSpeed(veh, vp.vx, vp.vy, vp.vz);
             engine.setPhysicalTurnSpeed(veh, 0.0f, 0.0f, 0.0f);
-            if (vp.driverPed && hadOldPos) {
-                GTAVec3 pedPos{};
-                if (engine.getEntityPosition(vp.driverPed, pedPos)) {
-                    const GTAVec3 shifted{
-                        pedPos.x + (newVehPos.x - oldVehPos.x),
-                        pedPos.y + (newVehPos.y - oldVehPos.y),
-                        pedPos.z + (newVehPos.z - oldVehPos.z)
-                    };
-                    engine.setEntityPosition(vp.driverPed, shifted, true);
+            if (vp.driverPed) {
+                if (engine.getPedHandle(vp.driverPed) == 0) {
+                    vp.driverPed = nullptr;
+                } else if (hadOldPos) {
+                    GTAVec3 pedPos{};
+                    if (engine.getEntityPosition(vp.driverPed, pedPos)) {
+                        const GTAVec3 shifted{
+                            pedPos.x + (newVehPos.x - oldVehPos.x),
+                            pedPos.y + (newVehPos.y - oldVehPos.y),
+                            pedPos.z + (newVehPos.z - oldVehPos.z)
+                        };
+                        // Never call UpdateSectors on a seated ped — only sync its RW frame!
+                        engine.setEntityPosition(vp.driverPed, shifted, false);
+                        engine.syncEntityRenderOnly(vp.driverPed);
+                    }
                 }
             }
+            ++vit;
         }
 
-        for (auto& kv : self->renderPedPoses) {
-            void* ped = kv.first;
-            auto& pose = kv.second;
-            if (!ped || !pose.hasRenderPos) continue;
+        for (auto pit = self->renderPedPoses.begin(); pit != self->renderPedPoses.end(); ) {
+            void* ped = pit->first;
+            auto& pose = pit->second;
+            if (!ped || engine.getPedHandle(ped) == 0) {
+                pit = self->renderPedPoses.erase(pit);
+                continue;
+            }
+            if (!pose.hasRenderPos) { ++pit; continue; }
 
             const float ageSec = (pose.lastSyncMs > 0 && nowMs >= pose.lastSyncMs)
                 ? static_cast<float>(nowMs - pose.lastSyncMs) * 0.001f
@@ -6494,6 +6509,7 @@ struct SampIOSSession::Impl {
             engine.setPedTransform(ped, GTAVec3{pose.renderX, pose.renderY, pose.renderZ}, pose.renderHeading, true);
             engine.setPhysicalMoveSpeed(ped, 0.0f, 0.0f, 0.0f);
             engine.setPhysicalTurnSpeed(ped, 0.0f, 0.0f, 0.0f);
+            ++pit;
         }
 #endif
     }

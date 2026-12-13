@@ -234,6 +234,7 @@ private:
     bool validateRemotePedLayout() const;
     bool validateVehicleAndObjectLayouts() const;
     bool syncEntityRenderAndSectors(void* entity) const;
+    bool syncEntityRenderOnly(void* entity) const;
 };
 
 } // namespace zonaapple
