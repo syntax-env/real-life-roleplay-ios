@@ -488,6 +488,7 @@ static BOOL RLIsBikeModel(int modelId) {
 @property(nonatomic, strong) UILabel *moneyLabel;
 @property(nonatomic, strong) UIView *topRightCapsule;
 @property(nonatomic, strong) UIButton *micButton;
+@property(nonatomic, assign) NSInteger lastMicVisualState;
 @property(nonatomic, strong) RLGtaWeaponSwitchButton *weaponSwitchButton;
 
 
@@ -1013,23 +1014,17 @@ static BOOL RLIsBikeModel(int modelId) {
     capsuleStack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.topRightCapsule addSubview:capsuleStack];
 
-    // --- 3b. Standalone Circular Voice Mic Button (right-mid HUD, matches Newthings/SA-MP style) ---
+    // --- 3b. Standalone Circular Voice Mic Button (original GTA:SA black-stroked circle) ---
     self.micButton = [UIButton buttonWithType:UIButtonTypeCustom];
-    self.micButton.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.28];
+    self.micButton.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.14];
     self.micButton.layer.cornerRadius = 25.0;
-    self.micButton.layer.borderWidth = 2.6;
+    self.micButton.layer.borderWidth = 2.8;
     self.micButton.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.95].CGColor;
-    self.micButton.layer.shadowColor = UIColor.blackColor.CGColor;
-    self.micButton.layer.shadowOffset = CGSizeMake(0, 1);
-    self.micButton.layer.shadowRadius = 3.0;
-    self.micButton.layer.shadowOpacity = 0.55;
-    self.micButton.tintColor = UIColor.whiteColor;
-    if (@available(iOS 13.0, *)) {
-        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:22.0 weight:UIImageSymbolWeightBold];
-        [self.micButton setImage:[UIImage systemImageNamed:@"mic.fill" withConfiguration:cfg] forState:UIControlStateNormal];
-    } else {
-        [self.micButton setTitle:@"MIC" forState:UIControlStateNormal];
-    }
+    self.micButton.clipsToBounds = YES;
+    self.micButton.imageView.contentMode = UIViewContentModeScaleAspectFit;
+    self.micButton.imageEdgeInsets = UIEdgeInsetsMake(9, 9, 9, 9);
+    self.lastMicVisualState = -1;
+    [self updateVoiceMicButtonVisual];
     [self.micButton addTarget:self action:@selector(toggleVoiceMic) forControlEvents:UIControlEventTouchUpInside];
     self.micButton.translatesAutoresizingMaskIntoConstraints = NO;
     self.micButton.layer.zPosition = 10000;
@@ -1699,6 +1694,9 @@ static void RLSetOpenALMasterGain(float gain) {
             return;
         }
         strongSelf.micButton.hidden = !tel.spawned;
+        if (!strongSelf.micButton.hidden) {
+            [strongSelf updateVoiceMicButtonVisual];
+        }
         strongSelf.weaponSwitchButton.hidden = !tel.spawned;
         if (tel.spawned) {
             if (hudEng.isWorldRunning() && !hudEng.isMobileMenuOpen() && !hudEng.isHudDrawingEnabled()) {
@@ -2279,30 +2277,51 @@ static void RLSetOpenALMasterGain(float gain) {
 
 #pragma mark - Quick Menu & Connection Flow
 
+- (void)updateVoiceMicButtonVisual {
+    if (!self.micButton) return;
+    auto& voice = zonaapple::SampVoiceIOS::shared();
+    const BOOL muted = voice.isServerMuted() ? YES : NO;
+    const BOOL active = (!muted && voice.isTalking()) ? YES : NO;
+    const NSInteger state = muted ? 2 : (active ? 1 : 0);
+    if (state == self.lastMicVisualState) return;
+    self.lastMicVisualState = state;
+
+    NSString *assetName = muted ? @"hud_voice_muted.png" : (active ? @"hud_voice_active.png" : @"hud_voice_passive.png");
+    UIImage *img = RLAssetImage(@"HUD", assetName);
+    if (img) {
+        [self.micButton setTitle:nil forState:UIControlStateNormal];
+        [self.micButton setImage:[img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal] forState:UIControlStateNormal];
+    } else if (@available(iOS 13.0, *)) {
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:22.0 weight:UIImageSymbolWeightBold];
+        NSString *sym = muted ? @"mic.slash.fill" : @"mic.fill";
+        UIColor *tint = muted
+            ? [UIColor colorWithRed:0.98 green:0.24 blue:0.34 alpha:1.0]
+            : (active ? [UIColor colorWithRed:0.22 green:0.89 blue:0.46 alpha:1.0] : UIColor.whiteColor);
+        self.micButton.tintColor = tint;
+        [self.micButton setImage:[UIImage systemImageNamed:sym withConfiguration:cfg] forState:UIControlStateNormal];
+    } else {
+        [self.micButton setTitle:(muted ? @"MUTE" : @"MIC") forState:UIControlStateNormal];
+    }
+    self.micButton.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.14];
+    self.micButton.layer.borderWidth = 2.8;
+    self.micButton.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.95].CGColor;
+}
+
 - (void)toggleVoiceMic {
     auto& voice = zonaapple::SampVoiceIOS::shared();
     if (!voice.isConnected()) {
         [self appendChatText:@"SampVoice is not connected to this server yet." rgba:0xFFAA44FFu];
+        [self updateVoiceMicButtonVisual];
+        return;
+    }
+    if (voice.isServerMuted()) {
+        [self appendChatText:@"Your microphone is muted by the server." rgba:0xFF5566FFu];
+        [self updateVoiceMicButtonVisual];
         return;
     }
     const bool next = !voice.isTalking();
     voice.setTalking(next);
-    const BOOL active = voice.isTalking() ? YES : NO;
-    if (active) {
-        self.micButton.backgroundColor = [UIColor colorWithRed:0.08 green:0.32 blue:0.18 alpha:0.72];
-        self.micButton.layer.borderColor = [UIColor colorWithRed:0.20 green:0.92 blue:0.48 alpha:1.0].CGColor;
-        self.micButton.layer.shadowColor = [UIColor colorWithRed:0.20 green:0.92 blue:0.48 alpha:1.0].CGColor;
-        self.micButton.layer.shadowRadius = 8.0;
-        self.micButton.layer.shadowOpacity = 0.85;
-        self.micButton.tintColor = [UIColor colorWithRed:0.35 green:1.0 blue:0.60 alpha:1.0];
-    } else {
-        self.micButton.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.28];
-        self.micButton.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.95].CGColor;
-        self.micButton.layer.shadowColor = UIColor.blackColor.CGColor;
-        self.micButton.layer.shadowRadius = 3.0;
-        self.micButton.layer.shadowOpacity = 0.55;
-        self.micButton.tintColor = UIColor.whiteColor;
-    }
+    [self updateVoiceMicButtonVisual];
 }
 
 - (void)togglePanel {
