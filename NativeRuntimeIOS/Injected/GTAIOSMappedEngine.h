@@ -128,6 +128,8 @@ public:
                                        float damageFactor, int32_t weaponType,
                                        int32_t bodyPart, bool victimIsLocal);
     void setPedDamageCallback(PedDamageCallback cb) const;
+    using PreRenderCallback = void (*)();
+    void setPreRenderCallback(PreRenderCallback cb) const;
     uint32_t gameState() const;
     bool isWorldRunning() const;
     bool unblockRockstarBootFlags() const;

@@ -1541,8 +1541,12 @@ static void RLHookPedRender(void* ped) {
 
 using RenderSceneFn = void (*)(int);
 static RenderSceneFn gOrigRenderScene = nullptr;
+static std::atomic<GTAIOSMappedEngine::PreRenderCallback> gPreRenderCallback{nullptr};
 
 static void RLHookRenderScene(int flag) {
+    if (auto cb = gPreRenderCallback.load(std::memory_order_acquire)) {
+        cb();
+    }
     if (gOrigRenderScene) gOrigRenderScene(flag);
     if (flag != 0) {
         RealLifeEffectsIOS::shared().renderZoneDomes3D();
@@ -1717,6 +1721,10 @@ bool GTAIOSMappedEngine::installModelLimitAdjusterHooks() const {
 
 void GTAIOSMappedEngine::setPedDamageCallback(PedDamageCallback cb) const {
     gPedDamageCallback.store(cb, std::memory_order_release);
+}
+
+void GTAIOSMappedEngine::setPreRenderCallback(PreRenderCallback cb) const {
+    gPreRenderCallback.store(cb, std::memory_order_release);
 }
 
 uint32_t GTAIOSMappedEngine::gameState() const {

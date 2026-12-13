@@ -824,6 +824,25 @@ struct SampIOSSession::Impl {
         int32_t bodyPart = 3;
         bool victimIsLocal = false;
     };
+    struct RenderPedPose {
+        float targetX = 0.0f, targetY = 0.0f, targetZ = 0.0f;
+        float vx = 0.0f, vy = 0.0f, vz = 0.0f;
+        float targetHeading = 0.0f;
+        float renderX = 0.0f, renderY = 0.0f, renderZ = 0.0f;
+        float renderHeading = 0.0f;
+        bool hasRenderPos = false;
+        uint8_t animMode = 0;
+        int64_t lastSyncMs = 0;
+    };
+    std::mutex renderPedPosesMutex;
+    std::unordered_map<void*, RenderPedPose> renderPedPoses;
+    std::chrono::steady_clock::time_point lastPreRenderTick{};
+
+    void removeRenderPed(void* ped) {
+        if (!ped) return;
+        std::lock_guard<std::mutex> lock(renderPedPosesMutex);
+        renderPedPoses.erase(ped);
+    }
     std::mutex damageEventMutex;
     std::vector<PendingDamageEvent> pendingDamageEvents;
     std::chrono::steady_clock::time_point lastUnoccSync{};
@@ -1749,6 +1768,7 @@ struct SampIOSSession::Impl {
 #if defined(__APPLE__)
             if (old->second.ped) {
                 void* ped = old->second.ped;
+                removeRenderPed(ped);
                 runOnMainSync([ped] {
                     auto& engine = GTAIOSMappedEngine::shared();
                     engine.clearPedAnimations(ped);
@@ -3743,6 +3763,7 @@ struct SampIOSSession::Impl {
         }
         if (it->second.ped) {
             void* ped = it->second.ped;
+            removeRenderPed(ped);
             PedClothesIOS::shared().unbindPed(ped);
             WeaponSkinIOS::shared().unbindPed(ped);
             runOnMainSync([ped] {
@@ -3760,6 +3781,10 @@ struct SampIOSSession::Impl {
 
     void clearRemotePlayers() {
 #if defined(__APPLE__)
+        {
+            std::lock_guard<std::mutex> lock(renderPedPosesMutex);
+            renderPedPoses.clear();
+        }
         std::vector<void*> peds;
         for (auto& entry : remotePeds) if (entry.second.ped) peds.push_back(entry.second.ped);
         for (auto& entry : serverActors) if (entry.second.ped) peds.push_back(entry.second.ped);
@@ -5050,6 +5075,7 @@ struct SampIOSSession::Impl {
             (wasMoving ? ((horizSpeed > 0.012f) || stickMoved) : ((horizSpeed > 0.022f) || stickMoved)));
 
         uint8_t targetMode = 0;
+        const bool explicitLocomotionSignal = walkPressed || sprintPressed || animIsWalk || animIsRun || animIsSprint;
         if (hasCustomSyncAnim) {
             targetMode = 9; // authoritative SA-MP synced animation from ID_PLAYER_SYNC
         } else if (firePressed && currentWeapon <= 15) {
@@ -5059,20 +5085,22 @@ struct SampIOSSession::Impl {
         } else if (jumpPressed) {
             targetMode = 5;
         } else if (moving) {
-            // Trust authoritative SA-MP keys & animation IDs immediately (no laggy speed gating
-            // that previously forced walk_player -> run -> sprint stutter on every movement).
+            // Trust authoritative SA-MP keys & animation IDs immediately; apply speed hysteresis
+            // when inferring tier from velocity alone so walk/run/sprint never oscillate & restart.
             if (walkPressed || animIsWalk) {
                 targetMode = 1;
             } else if (animIsSprint || (sprintPressed && (stickMoved || netSpeed > 0.06f))) {
                 targetMode = 3;
             } else if (animIsRun) {
                 targetMode = 2;
-            } else if (horizSpeed < 0.055f) {
-                targetMode = 1;
-            } else if (horizSpeed > 0.145f) {
-                targetMode = 3;
+            } else if (curMode == 1) {
+                targetMode = (horizSpeed > 0.068f) ? 2 : 1;
+            } else if (curMode == 3) {
+                targetMode = (horizSpeed < 0.115f) ? 2 : 3;
             } else {
-                targetMode = 2;
+                if (horizSpeed < 0.042f) targetMode = 1;
+                else if (horizSpeed > 0.155f) targetMode = 3;
+                else targetMode = 2;
             }
         } else if (crouchPressed || animIsCrouch) {
             targetMode = 4;
@@ -5084,11 +5112,12 @@ struct SampIOSSession::Impl {
             it->second.vz = 0.0f;
         }
 
-        // Respect active server-applied custom animation unless player starts moving/fighting,
-        // with a short 120ms dwell between walk/run/sprint tiers to absorb 1-frame UDP jitter
-        // without delaying real walk/run/sprint transitions.
+        // Respect active server-applied custom animation unless player starts moving/fighting.
+        // Allow immediate transitions on explicit keys/anim IDs; use a 260ms dwell for speed-only
+        // walk/run/sprint tier changes so animations complete smooth strides without restarting.
         bool applyLocomotionAnim = false;
         const bool bothLocomotion = (curMode >= 1 && curMode <= 3 && targetMode >= 1 && targetMode <= 3);
+        const int64_t tierDwellMs = explicitLocomotionSignal ? 100 : 260;
         if (it->second.animMode == 7 && nowMs < it->second.customAnimUntilMs && targetMode == 0) {
             targetMode = 7;
         } else if (targetMode == 9) {
@@ -5099,7 +5128,7 @@ struct SampIOSSession::Impl {
                 it->second.lastAnimChangeMs = nowMs;
             }
         } else if (targetMode != it->second.animMode &&
-                   (!bothLocomotion || (nowMs - it->second.lastAnimChangeMs) >= 120)) {
+                   (!bothLocomotion || (nowMs - it->second.lastAnimChangeMs) >= tierDwellMs)) {
             applyLocomotionAnim = true;
             it->second.animMode = targetMode;
             it->second.syncedAnimId = 0;
@@ -5126,6 +5155,26 @@ struct SampIOSSession::Impl {
             it->second.renderZ = z;
             it->second.renderHeading = heading;
             it->second.hasRenderPos = true;
+        }
+        {
+            std::lock_guard<std::mutex> lock(renderPedPosesMutex);
+            auto& pose = renderPedPoses[ped];
+            pose.targetX = x;
+            pose.targetY = y;
+            pose.targetZ = z;
+            pose.vx = it->second.vx;
+            pose.vy = it->second.vy;
+            pose.vz = it->second.vz;
+            pose.targetHeading = heading;
+            pose.animMode = it->second.animMode;
+            pose.lastSyncMs = nowMs;
+            if (!pose.hasRenderPos || snapTransform) {
+                pose.renderX = x;
+                pose.renderY = y;
+                pose.renderZ = z;
+                pose.renderHeading = heading;
+                pose.hasRenderPos = true;
+            }
         }
 
         if (snapTransform || weaponChanged || applyLocomotionAnim || wasInVehicle) {
@@ -6218,97 +6267,145 @@ struct SampIOSSession::Impl {
         const float dt = (lastRemotePedInterp.time_since_epoch().count() > 0)
             ? std::chrono::duration<float>(now - lastRemotePedInterp).count()
             : 0.008f;
-        if (dt < 0.007f) return;
+        if (dt < 0.016f) return;
         lastRemotePedInterp = now;
-        const float clampedDt = std::min(dt, 0.05f);
         const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             now.time_since_epoch()).count();
 
-        struct PedStep {
-            void* ped;
-            GTAVec3 pos;
-            float heading;
-            bool clearAnim;
-        };
-        std::vector<PedStep> steps;
-        steps.reserve(remotePeds.size());
+        std::vector<void*> toClearAnim;
+        {
+            std::lock_guard<std::mutex> lock(renderPedPosesMutex);
+            for (auto& kv : remotePeds) {
+                auto& rp = kv.second;
+                if (!rp.ped) continue;
+                if (rp.seatedInVehicle || rp.inVehicleId != 0) {
+                    renderPedPoses.erase(rp.ped);
+                    continue;
+                }
 
-        for (auto& kv : remotePeds) {
-            auto& rp = kv.second;
-            if (!rp.ped || rp.seatedInVehicle || rp.inVehicleId != 0) continue;
+                const float ageSec = (rp.lastSyncMs > 0 && nowMs >= rp.lastSyncMs)
+                    ? static_cast<float>(nowMs - rp.lastSyncMs) * 0.001f
+                    : 0.0f;
 
-            if (!rp.hasRenderPos) {
-                rp.renderX = rp.x;
-                rp.renderY = rp.y;
-                rp.renderZ = rp.z;
-                rp.renderHeading = rp.headingRadians;
+                if (rp.animMode >= 1 && rp.animMode <= 3 && ageSec > 0.65f) {
+                    rp.animMode = 0;
+                    rp.vx = rp.vy = rp.vz = 0.0f;
+                    toClearAnim.push_back(rp.ped);
+                }
+
+                auto& pose = renderPedPoses[rp.ped];
+                if (rp.surfingVehicleId != 0) {
+                    auto vit = remoteVehicles.find(rp.surfingVehicleId);
+                    if (vit != remoteVehicles.end() && vit->second.hasRenderTransform) {
+                        const auto& rv = vit->second;
+                        pose.targetX = rv.renderX + rp.surfX;
+                        pose.targetY = rv.renderY + rp.surfY;
+                        pose.targetZ = rv.renderZ + rp.surfZ;
+                        pose.vx = pose.vy = pose.vz = 0.0f;
+                    }
+                }
+                if (!pose.hasRenderPos) {
+                    pose.targetX = rp.x;
+                    pose.targetY = rp.y;
+                    pose.targetZ = rp.z;
+                    pose.targetHeading = rp.headingRadians;
+                    pose.renderX = rp.x;
+                    pose.renderY = rp.y;
+                    pose.renderZ = rp.z;
+                    pose.renderHeading = rp.headingRadians;
+                    pose.hasRenderPos = true;
+                    pose.lastSyncMs = rp.lastSyncMs;
+                }
+                pose.animMode = rp.animMode;
+                // Keep rp.render* synced with frame-locked render pose for overhead name tags.
+                rp.renderX = pose.renderX;
+                rp.renderY = pose.renderY;
+                rp.renderZ = pose.renderZ;
+                rp.renderHeading = pose.renderHeading;
                 rp.hasRenderPos = true;
             }
-
-            const float ageSec = (rp.lastSyncMs > 0 && nowMs >= rp.lastSyncMs)
-                ? static_cast<float>(nowMs - rp.lastSyncMs) * 0.001f
-                : 0.0f;
-            // Interpolate directly toward the latest authoritative position (no forward overshoot
-            // extrapolation that causes fast-lunge / rubberband glitching on turns/stops).
-            float targetX = rp.x;
-            float targetY = rp.y;
-            float targetZ = rp.z;
-            if (rp.surfingVehicleId != 0) {
-                auto vit = remoteVehicles.find(rp.surfingVehicleId);
-                if (vit != remoteVehicles.end() && vit->second.hasRenderTransform) {
-                    const auto& rv = vit->second;
-                    targetX = rv.renderX + rp.surfX;
-                    targetY = rv.renderY + rp.surfY;
-                    targetZ = rv.renderZ + rp.surfZ;
-                }
-            }
-
-            const float dist = std::hypot(targetX - rp.renderX, targetY - rp.renderY);
-            if (dist > 8.0f || (dist < 0.015f && rp.animMode == 0)) {
-                rp.renderX = targetX;
-                rp.renderY = targetY;
-                rp.renderZ = targetZ;
-                rp.renderHeading = rp.headingRadians;
-            } else {
-                const float posAlpha = 1.0f - std::exp(-16.0f * clampedDt);
-                rp.renderX += (targetX - rp.renderX) * posAlpha;
-                rp.renderY += (targetY - rp.renderY) * posAlpha;
-                rp.renderZ += (targetZ - rp.renderZ) * posAlpha;
-
-                // Shortest-angle heading interpolation
-                float dh = rp.headingRadians - rp.renderHeading;
-                while (dh > kPi) dh -= 2.0f * kPi;
-                while (dh < -kPi) dh += 2.0f * kPi;
-                const float rotAlpha = 1.0f - std::exp(-16.0f * clampedDt);
-                rp.renderHeading += dh * rotAlpha;
-                while (rp.renderHeading > kPi) rp.renderHeading -= 2.0f * kPi;
-                while (rp.renderHeading < -kPi) rp.renderHeading += 2.0f * kPi;
-            }
-
-            bool clearAnim = false;
-            if (rp.animMode >= 1 && rp.animMode <= 3 && ageSec > 0.28f) {
-                rp.animMode = 0;
-                rp.vx = rp.vy = rp.vz = 0.0f;
-                clearAnim = true;
-            }
-
-            steps.push_back(PedStep{rp.ped, GTAVec3{rp.renderX, rp.renderY, rp.renderZ}, rp.renderHeading, clearAnim});
         }
 
-        if (!steps.empty()) {
-            runOnMainSync([&steps] {
+        if (!toClearAnim.empty()) {
+            runOnMainSync([&toClearAnim] {
                 auto& engine = GTAIOSMappedEngine::shared();
-                for (const auto& s : steps) {
-                    engine.setPedTransform(s.ped, s.pos, s.heading, true);
-                    engine.setPhysicalMoveSpeed(s.ped, 0.0f, 0.0f, 0.0f);
-                    if (s.clearAnim) {
-                        engine.clearPedAnimations(s.ped);
-                    }
+                for (void* ped : toClearAnim) {
+                    engine.clearPedAnimations(ped);
                 }
             });
         }
 #else
         (void)now;
+#endif
+    }
+
+    // Runs synchronously on GTA's render thread inside RLHookRenderScene (RIGHT AFTER
+    // CPed::ProcessControl and RIGHT BEFORE RenderScene draws any ped), completely eliminating
+    // walk_player / run_player / sprint_civi root-motion back-and-forth glitching.
+    static void onPreRenderRemotePeds() {
+#if defined(__APPLE__)
+        Impl* self = nullptr;
+        {
+            std::lock_guard<std::mutex> g(nativeDamageMutex());
+            self = nativeDamageImpl();
+        }
+        if (!self) return;
+        const auto now = std::chrono::steady_clock::now();
+        const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            now.time_since_epoch()).count();
+        auto& engine = GTAIOSMappedEngine::shared();
+        std::lock_guard<std::mutex> lock(self->renderPedPosesMutex);
+        if (self->renderPedPoses.empty()) {
+            self->lastPreRenderTick = now;
+            return;
+        }
+        const float dt = (self->lastPreRenderTick.time_since_epoch().count() > 0)
+            ? std::chrono::duration<float>(now - self->lastPreRenderTick).count()
+            : 0.016f;
+        self->lastPreRenderTick = now;
+        const float clampedDt = std::max(0.001f, std::min(dt, 0.05f));
+        const float posAlpha = 1.0f - std::exp(-14.0f * clampedDt);
+        const float rotAlpha = 1.0f - std::exp(-16.0f * clampedDt);
+
+        for (auto& kv : self->renderPedPoses) {
+            void* ped = kv.first;
+            auto& pose = kv.second;
+            if (!ped || !pose.hasRenderPos) continue;
+
+            const float ageSec = (pose.lastSyncMs > 0 && nowMs >= pose.lastSyncMs)
+                ? static_cast<float>(nowMs - pose.lastSyncMs) * 0.001f
+                : 0.0f;
+            // Clamped short-horizon velocity prediction (max 120ms) for silky glide between packets.
+            const float leadFrames = (pose.animMode >= 1 && pose.animMode <= 3)
+                ? (std::min(ageSec, 0.12f) * 50.0f)
+                : 0.0f;
+            const float tx = pose.targetX + pose.vx * leadFrames;
+            const float ty = pose.targetY + pose.vy * leadFrames;
+            const float tz = pose.targetZ + pose.vz * leadFrames;
+
+            const float dist = std::hypot(tx - pose.renderX, ty - pose.renderY);
+            if (dist > 8.0f || (dist < 0.008f && pose.animMode == 0)) {
+                pose.renderX = tx;
+                pose.renderY = ty;
+                pose.renderZ = tz;
+                pose.renderHeading = pose.targetHeading;
+            } else {
+                pose.renderX += (tx - pose.renderX) * posAlpha;
+                pose.renderY += (ty - pose.renderY) * posAlpha;
+                pose.renderZ += (tz - pose.renderZ) * posAlpha;
+
+                float dh = pose.targetHeading - pose.renderHeading;
+                while (dh > kPi) dh -= 2.0f * kPi;
+                while (dh < -kPi) dh += 2.0f * kPi;
+                pose.renderHeading += dh * rotAlpha;
+                while (pose.renderHeading > kPi) pose.renderHeading -= 2.0f * kPi;
+                while (pose.renderHeading < -kPi) pose.renderHeading += 2.0f * kPi;
+            }
+
+            engine.setPedTransform(ped, GTAVec3{pose.renderX, pose.renderY, pose.renderZ}, pose.renderHeading, true);
+            engine.setPhysicalMoveSpeed(ped, 0.0f, 0.0f, 0.0f);
+            engine.setPhysicalTurnSpeed(ped, 0.0f, 0.0f, 0.0f);
+        }
 #endif
     }
 
@@ -6434,6 +6531,7 @@ struct SampIOSSession::Impl {
             nativeDamageImpl() = this;
         }
         GTAIOSMappedEngine::shared().setPedDamageCallback(&onNativePedDamage);
+        GTAIOSMappedEngine::shared().setPreRenderCallback(&onPreRenderRemotePeds);
 #endif
         activeHost = host;
         activePort = port;
@@ -6653,7 +6751,12 @@ struct SampIOSSession::Impl {
             outgoingQueue.clear();
         }
 #if defined(__APPLE__)
+        GTAIOSMappedEngine::shared().setPreRenderCallback(nullptr);
         GTAIOSMappedEngine::shared().setPedDamageCallback(nullptr);
+        {
+            std::lock_guard<std::mutex> lock(renderPedPosesMutex);
+            renderPedPoses.clear();
+        }
         {
             std::lock_guard<std::mutex> g(nativeDamageMutex());
             if (nativeDamageImpl() == this) nativeDamageImpl() = nullptr;
