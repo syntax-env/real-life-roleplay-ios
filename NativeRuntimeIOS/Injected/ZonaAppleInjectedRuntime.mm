@@ -489,6 +489,17 @@ static BOOL RLIsBikeModel(int modelId) {
 @property(nonatomic, strong) UIView *topRightCapsule;
 @property(nonatomic, strong) UIButton *micButton;
 @property(nonatomic, assign) NSInteger lastMicVisualState;
+@property(nonatomic, assign) BOOL micEditMode;
+@property(nonatomic, assign) CGFloat micButtonSize;
+@property(nonatomic, strong) NSLayoutConstraint *micWidthConstraint;
+@property(nonatomic, strong) NSLayoutConstraint *micHeightConstraint;
+@property(nonatomic, strong) NSLayoutConstraint *micTrailingConstraint;
+@property(nonatomic, strong) NSLayoutConstraint *micCenterYConstraint;
+@property(nonatomic, strong) UIPanGestureRecognizer *micPanGesture;
+@property(nonatomic, strong) UIView *micEditBar;
+@property(nonatomic, strong) UISlider *micSizeSlider;
+@property(nonatomic, strong) UILabel *micSizeValueLabel;
+@property(nonatomic, strong) UIButton *editVoiceButton;
 @property(nonatomic, strong) RLGtaWeaponSwitchButton *weaponSwitchButton;
 
 
@@ -1014,22 +1025,72 @@ static BOOL RLIsBikeModel(int modelId) {
     capsuleStack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.topRightCapsule addSubview:capsuleStack];
 
-    // --- 3b. Standalone Circular Voice Mic Button (original GTA:SA black-stroked circle) ---
+    // --- 3b. Standalone Circular Voice Mic Button (original GTA:SA black-stroked circle, resizable & draggable) ---
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    CGFloat savedMicSize = [defaults objectForKey:@"rl_mic_size"] ? [defaults floatForKey:@"rl_mic_size"] : 50.0;
+    if (savedMicSize < 36.0 || savedMicSize > 100.0) savedMicSize = 50.0;
+    self.micButtonSize = savedMicSize;
+    CGFloat savedMicTrailing = [defaults objectForKey:@"rl_mic_trailing"] ? [defaults floatForKey:@"rl_mic_trailing"] : -130.0;
+    CGFloat savedMicCenterY = [defaults objectForKey:@"rl_mic_center_y"] ? [defaults floatForKey:@"rl_mic_center_y"] : -8.0;
+
     self.micButton = [UIButton buttonWithType:UIButtonTypeCustom];
     self.micButton.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.14];
-    self.micButton.layer.cornerRadius = 25.0;
+    self.micButton.layer.cornerRadius = savedMicSize * 0.5;
     self.micButton.layer.borderWidth = 2.8;
     self.micButton.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.95].CGColor;
     self.micButton.clipsToBounds = YES;
     self.micButton.imageView.contentMode = UIViewContentModeScaleAspectFit;
-    self.micButton.imageEdgeInsets = UIEdgeInsetsMake(9, 9, 9, 9);
+    CGFloat inset = round(savedMicSize * 0.18);
+    self.micButton.imageEdgeInsets = UIEdgeInsetsMake(inset, inset, inset, inset);
     self.lastMicVisualState = -1;
     [self updateVoiceMicButtonVisual];
     [self.micButton addTarget:self action:@selector(toggleVoiceMic) forControlEvents:UIControlEventTouchUpInside];
+    self.micPanGesture = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleMicButtonPan:)];
+    self.micPanGesture.enabled = NO;
+    [self.micButton addGestureRecognizer:self.micPanGesture];
     self.micButton.translatesAutoresizingMaskIntoConstraints = NO;
     self.micButton.layer.zPosition = 10000;
     self.micButton.hidden = YES;
     [window addSubview:self.micButton];
+
+    // --- 3c. Floating Voice Button Edit Bar (Live Resize & Drag, hidden unless Edit Mode active) ---
+    self.micEditBar = [UIView new];
+    self.micEditBar.backgroundColor = [UIColor colorWithRed:0.05 green:0.08 blue:0.15 alpha:0.94];
+    self.micEditBar.layer.cornerRadius = 14;
+    self.micEditBar.layer.borderWidth = 1.2;
+    self.micEditBar.layer.borderColor = [UIColor colorWithRed:0.98 green:0.80 blue:0.18 alpha:0.85].CGColor;
+    self.micEditBar.translatesAutoresizingMaskIntoConstraints = NO;
+    self.micEditBar.hidden = YES;
+    self.micEditBar.layer.zPosition = 10005;
+    [window addSubview:self.micEditBar];
+
+    UILabel *micEditTitle = [self label:@"MIC" size:11 weight:UIFontWeightBold];
+    micEditTitle.textColor = [UIColor colorWithRed:0.98 green:0.82 blue:0.25 alpha:1.0];
+    UIButton *micMinusBtn = [self button:@"−" action:@selector(decreaseMicSize) color:[UIColor colorWithWhite:0.22 alpha:1.0]];
+    micMinusBtn.titleLabel.font = [UIFont boldSystemFontOfSize:16];
+    self.micSizeSlider = [UISlider new];
+    self.micSizeSlider.minimumValue = 36.0f;
+    self.micSizeSlider.maximumValue = 100.0f;
+    self.micSizeSlider.value = (float)savedMicSize;
+    self.micSizeSlider.minimumTrackTintColor = [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:1.0];
+    [self.micSizeSlider addTarget:self action:@selector(handleMicSizeSliderChanged:) forControlEvents:UIControlEventValueChanged];
+    UIButton *micPlusBtn = [self button:@"+" action:@selector(increaseMicSize) color:[UIColor colorWithWhite:0.22 alpha:1.0]];
+    micPlusBtn.titleLabel.font = [UIFont boldSystemFontOfSize:16];
+    self.micSizeValueLabel = [self label:[NSString stringWithFormat:@"%.0f", savedMicSize] size:11 weight:UIFontWeightBold];
+    self.micSizeValueLabel.textAlignment = NSTextAlignmentCenter;
+    UIButton *micResetBtn = [self button:@"Reset" action:@selector(resetMicButtonLayout) color:[UIColor colorWithWhite:0.24 alpha:1.0]];
+    micResetBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11];
+    UIButton *micDoneBtn = [self button:@"Done" action:@selector(finishVoiceEditMode) color:[UIColor colorWithRed:0.12 green:0.68 blue:0.36 alpha:1.0]];
+    micDoneBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.5];
+
+    UIStackView *micEditStack = [[UIStackView alloc] initWithArrangedSubviews:@[
+        micEditTitle, micMinusBtn, self.micSizeSlider, micPlusBtn, self.micSizeValueLabel, micResetBtn, micDoneBtn
+    ]];
+    micEditStack.axis = UILayoutConstraintAxisHorizontal;
+    micEditStack.alignment = UIStackViewAlignmentCenter;
+    micEditStack.spacing = 6;
+    micEditStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.micEditBar addSubview:micEditStack];
 
     // Floating circular Quick Weapon Switcher button (native GTA:SA touch style, right side above aim/combat buttons)
     self.weaponSwitchButton = [[RLGtaWeaponSwitchButton alloc] initWithFrame:CGRectZero];
@@ -1083,6 +1144,8 @@ static BOOL RLIsBikeModel(int modelId) {
     self.nicknameField.text = RLLauncherSavedNickname();
     self.syncButton = [self button:@"Verify Data" action:@selector(syncData) color:[UIColor colorWithWhite:0.20 alpha:1.0]];
     self.connectButton = [self button:@"Connect" action:@selector(connectOrDisconnect) color:[UIColor colorWithRed:0.12 green:0.48 blue:0.96 alpha:1.0]];
+    self.editVoiceButton = [self button:@"Edit Voice Button (Move / Resize)" action:@selector(enterVoiceEditModeFromPanel) color:[UIColor colorWithRed:0.18 green:0.32 blue:0.52 alpha:1.0]];
+    self.editVoiceButton.titleLabel.font = [UIFont boldSystemFontOfSize:12.0];
     self.progressView = [UIProgressView new];
     self.progressView.progress = 0;
     self.statusLabel = [self label:@"Ready" size:11 weight:UIFontWeightRegular];
@@ -1090,7 +1153,7 @@ static BOOL RLIsBikeModel(int modelId) {
     UIButton *panelClose = [self button:@"×" action:@selector(hidePanel) color:UIColor.clearColor];
     panelClose.titleLabel.font = [UIFont systemFontOfSize:22 weight:UIFontWeightMedium];
 
-    for (UIView *v in @[panelTitle, self.serverField, self.nicknameField, self.syncButton, self.connectButton, self.progressView, self.statusLabel, panelClose]) {
+    for (UIView *v in @[panelTitle, self.serverField, self.nicknameField, self.syncButton, self.connectButton, self.editVoiceButton, self.progressView, self.statusLabel, panelClose]) {
         v.translatesAutoresizingMaskIntoConstraints = NO;
         [self.panel addSubview:v];
     }
@@ -1220,6 +1283,11 @@ static BOOL RLIsBikeModel(int modelId) {
     self.chatInputBottomConstraint = [self.chatInputBar.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12];
     self.dialogCardCenterYConstraint = [self.dialogCard.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor constant:0];
 
+    self.micTrailingConstraint = [self.micButton.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:savedMicTrailing];
+    self.micCenterYConstraint = [self.micButton.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor constant:savedMicCenterY];
+    self.micWidthConstraint = [self.micButton.widthAnchor constraintEqualToConstant:savedMicSize];
+    self.micHeightConstraint = [self.micButton.heightAnchor constraintEqualToConstant:savedMicSize];
+
     [NSLayoutConstraint activateConstraints:@[
         // Top-left Money Pill (right beside the top-left circular radar so minimap stays clickable)
         [self.moneyPill.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:116],
@@ -1270,11 +1338,30 @@ static BOOL RLIsBikeModel(int modelId) {
         [self.topRightCapsule.widthAnchor constraintEqualToConstant:176],
         [self.topRightCapsule.heightAnchor constraintEqualToConstant:36],
 
-        // Floating circular Voice Mic button (right-mid, above combat buttons)
-        [self.micButton.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-130],
-        [self.micButton.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor constant:-8],
-        [self.micButton.widthAnchor constraintEqualToConstant:50],
-        [self.micButton.heightAnchor constraintEqualToConstant:50],
+        // Floating circular Voice Mic button (dynamic constraints for live drag & resize)
+        self.micTrailingConstraint,
+        self.micCenterYConstraint,
+        self.micWidthConstraint,
+        self.micHeightConstraint,
+
+        // Floating Voice Edit Bar (top-center)
+        [self.micEditBar.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        [self.micEditBar.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
+        [self.micEditBar.heightAnchor constraintEqualToConstant:44],
+        [micEditStack.leadingAnchor constraintEqualToAnchor:self.micEditBar.leadingAnchor constant:10],
+        [micEditStack.trailingAnchor constraintEqualToAnchor:self.micEditBar.trailingAnchor constant:-10],
+        [micEditStack.topAnchor constraintEqualToAnchor:self.micEditBar.topAnchor constant:6],
+        [micEditStack.bottomAnchor constraintEqualToAnchor:self.micEditBar.bottomAnchor constant:-6],
+        [micMinusBtn.widthAnchor constraintEqualToConstant:30],
+        [micMinusBtn.heightAnchor constraintEqualToConstant:30],
+        [self.micSizeSlider.widthAnchor constraintEqualToConstant:130],
+        [micPlusBtn.widthAnchor constraintEqualToConstant:30],
+        [micPlusBtn.heightAnchor constraintEqualToConstant:30],
+        [self.micSizeValueLabel.widthAnchor constraintEqualToConstant:28],
+        [micResetBtn.widthAnchor constraintEqualToConstant:48],
+        [micResetBtn.heightAnchor constraintEqualToConstant:30],
+        [micDoneBtn.widthAnchor constraintEqualToConstant:48],
+        [micDoneBtn.heightAnchor constraintEqualToConstant:30],
 
         // Floating circular Quick Weapon Switcher button (native GTA:SA touch style, right side above aim/combat buttons)
         [self.weaponSwitchButton.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-64],
@@ -1347,9 +1434,13 @@ static BOOL RLIsBikeModel(int modelId) {
         [self.connectButton.topAnchor constraintEqualToAnchor:self.syncButton.topAnchor],
         [self.connectButton.heightAnchor constraintEqualToAnchor:self.syncButton.heightAnchor],
         [self.syncButton.widthAnchor constraintEqualToAnchor:self.connectButton.widthAnchor],
+        [self.editVoiceButton.leadingAnchor constraintEqualToAnchor:panelTitle.leadingAnchor],
+        [self.editVoiceButton.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-14],
+        [self.editVoiceButton.topAnchor constraintEqualToAnchor:self.syncButton.bottomAnchor constant:8],
+        [self.editVoiceButton.heightAnchor constraintEqualToConstant:34],
         [self.progressView.leadingAnchor constraintEqualToAnchor:panelTitle.leadingAnchor],
         [self.progressView.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-14],
-        [self.progressView.topAnchor constraintEqualToAnchor:self.syncButton.bottomAnchor constant:10],
+        [self.progressView.topAnchor constraintEqualToAnchor:self.editVoiceButton.bottomAnchor constant:10],
         [self.statusLabel.leadingAnchor constraintEqualToAnchor:panelTitle.leadingAnchor],
         [self.statusLabel.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-14],
         [self.statusLabel.topAnchor constraintEqualToAnchor:self.progressView.bottomAnchor constant:8],
@@ -1689,6 +1780,7 @@ static void RLSetOpenALMasterGain(float gain) {
         }
         if (menuOpenNow) {
             strongSelf.micButton.hidden = YES;
+            strongSelf.micEditBar.hidden = YES;
             strongSelf.weaponSwitchButton.hidden = YES;
             strongSelf.speakerListLabel.hidden = YES;
             return;
@@ -1696,6 +1788,9 @@ static void RLSetOpenALMasterGain(float gain) {
         strongSelf.micButton.hidden = !tel.spawned;
         if (!strongSelf.micButton.hidden) {
             [strongSelf updateVoiceMicButtonVisual];
+            strongSelf.micEditBar.hidden = !strongSelf.micEditMode;
+        } else {
+            strongSelf.micEditBar.hidden = YES;
         }
         strongSelf.weaponSwitchButton.hidden = !tel.spawned;
         if (tel.spawned) {
@@ -2303,11 +2398,111 @@ static void RLSetOpenALMasterGain(float gain) {
         [self.micButton setTitle:(muted ? @"MUTE" : @"MIC") forState:UIControlStateNormal];
     }
     self.micButton.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.14];
-    self.micButton.layer.borderWidth = 2.8;
-    self.micButton.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.95].CGColor;
+    self.micButton.layer.borderWidth = self.micEditMode ? 3.0 : 2.8;
+    self.micButton.layer.borderColor = self.micEditMode
+        ? [UIColor colorWithRed:0.98 green:0.80 blue:0.18 alpha:1.0].CGColor
+        : [UIColor colorWithWhite:0.0 alpha:0.95].CGColor;
+}
+
+- (void)applyMicButtonSize:(CGFloat)newSize save:(BOOL)save {
+    CGFloat clamped = MAX(36.0, MIN(100.0, round(newSize)));
+    self.micButtonSize = clamped;
+    self.micWidthConstraint.constant = clamped;
+    self.micHeightConstraint.constant = clamped;
+    self.micButton.layer.cornerRadius = clamped * 0.5;
+    CGFloat inset = round(clamped * 0.18);
+    self.micButton.imageEdgeInsets = UIEdgeInsetsMake(inset, inset, inset, inset);
+    self.micSizeSlider.value = (float)clamped;
+    self.micSizeValueLabel.text = [NSString stringWithFormat:@"%.0f", clamped];
+    if (save) {
+        [NSUserDefaults.standardUserDefaults setFloat:(float)clamped forKey:@"rl_mic_size"];
+        [NSUserDefaults.standardUserDefaults synchronize];
+    }
+}
+
+- (void)setVoiceEditMode:(BOOL)enabled {
+    self.micEditMode = enabled;
+    self.micPanGesture.enabled = enabled;
+    self.micEditBar.hidden = !enabled || self.micButton.hidden;
+    if (enabled) {
+        [self hidePanel];
+        auto& voice = zonaapple::SampVoiceIOS::shared();
+        if (voice.isTalking()) voice.setTalking(false);
+        [self.hostWindow bringSubviewToFront:self.micButton];
+        [self.hostWindow bringSubviewToFront:self.micEditBar];
+    } else {
+        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+        [defaults setFloat:(float)self.micButtonSize forKey:@"rl_mic_size"];
+        [defaults setFloat:(float)self.micTrailingConstraint.constant forKey:@"rl_mic_trailing"];
+        [defaults setFloat:(float)self.micCenterYConstraint.constant forKey:@"rl_mic_center_y"];
+        [defaults synchronize];
+    }
+    self.lastMicVisualState = -1;
+    [self updateVoiceMicButtonVisual];
+}
+
+- (void)enterVoiceEditModeFromPanel {
+    [self setVoiceEditMode:YES];
+}
+
+- (void)finishVoiceEditMode {
+    [self setVoiceEditMode:NO];
+    [self appendChatText:@"[VOICE] Position & size saved." rgba:0x55EE88FFu];
+}
+
+- (void)handleMicSizeSliderChanged:(UISlider *)slider {
+    [self applyMicButtonSize:slider.value save:YES];
+}
+
+- (void)decreaseMicSize {
+    [self applyMicButtonSize:(self.micButtonSize - 4.0) save:YES];
+}
+
+- (void)increaseMicSize {
+    [self applyMicButtonSize:(self.micButtonSize + 4.0) save:YES];
+}
+
+- (void)resetMicButtonLayout {
+    self.micTrailingConstraint.constant = -130.0;
+    self.micCenterYConstraint.constant = -8.0;
+    [self applyMicButtonSize:50.0 save:NO];
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    [defaults setFloat:50.0f forKey:@"rl_mic_size"];
+    [defaults setFloat:-130.0f forKey:@"rl_mic_trailing"];
+    [defaults setFloat:-8.0f forKey:@"rl_mic_center_y"];
+    [defaults synchronize];
+}
+
+- (void)handleMicButtonPan:(UIPanGestureRecognizer *)pan {
+    if (!self.micEditMode || !self.hostWindow) return;
+    CGPoint delta = [pan translationInView:self.hostWindow];
+    [pan setTranslation:CGPointZero inView:self.hostWindow];
+
+    CGRect safeFrame = self.hostWindow.safeAreaLayoutGuide.layoutFrame;
+    CGFloat sz = self.micButtonSize;
+    CGFloat nextTrailing = self.micTrailingConstraint.constant + delta.x;
+    CGFloat nextCenterY = self.micCenterYConstraint.constant + delta.y;
+
+    CGFloat minTrailing = -(safeFrame.size.width - sz - 6.0);
+    CGFloat maxTrailing = -6.0;
+    nextTrailing = MAX(minTrailing, MIN(maxTrailing, nextTrailing));
+
+    CGFloat maxHalfY = MAX(0.0, (safeFrame.size.height - sz) * 0.5 - 6.0);
+    nextCenterY = MAX(-maxHalfY, MIN(maxHalfY, nextCenterY));
+
+    self.micTrailingConstraint.constant = nextTrailing;
+    self.micCenterYConstraint.constant = nextCenterY;
+
+    if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+        [defaults setFloat:(float)nextTrailing forKey:@"rl_mic_trailing"];
+        [defaults setFloat:(float)nextCenterY forKey:@"rl_mic_center_y"];
+        [defaults synchronize];
+    }
 }
 
 - (void)toggleVoiceMic {
+    if (self.micEditMode) return;
     auto& voice = zonaapple::SampVoiceIOS::shared();
     if (!voice.isConnected()) {
         [self appendChatText:@"SampVoice is not connected to this server yet." rgba:0xFFAA44FFu];
@@ -2474,6 +2669,25 @@ static void RLSetOpenALMasterGain(float gain) {
     self.chatInputField.text = @"";
     [self closeChatInput];
     if (!trimmed.length) return;
+    NSString *lower = trimmed.lowercaseString;
+    if ([lower isEqualToString:@"/editmic"] || [lower isEqualToString:@"/dragmic"]) {
+        [self setVoiceEditMode:!self.micEditMode];
+        [self appendChatText:(self.micEditMode
+            ? @"[VOICE] Edit mode ON. Drag mic button or use the top size bar, tap Done to save."
+            : @"[VOICE] Position & size saved.") rgba:0x55EE88FFu];
+        return;
+    }
+    if ([lower hasPrefix:@"/micsize"] || [lower hasPrefix:@"/voicesize"]) {
+        NSString *arg = [lower hasPrefix:@"/voicesize"] ? [trimmed substringFromIndex:10] : [trimmed substringFromIndex:8];
+        CGFloat val = [[arg stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet] floatValue];
+        if (val >= 36.0 && val <= 100.0) {
+            [self applyMicButtonSize:val save:YES];
+            [self appendChatText:[NSString stringWithFormat:@"[VOICE] Button size set to %.0f pt.", val] rgba:0x55EE88FFu];
+        } else {
+            [self appendChatText:@"Usage: /micsize <36-100> (e.g. /micsize 60) or /editmic" rgba:0xFFCC44FFu];
+        }
+        return;
+    }
     if (!_session->running()) {
         [self appendChatText:@"Not connected to server. Tap menu icon to reconnect." rgba:0xFFAA44FF];
         return;
