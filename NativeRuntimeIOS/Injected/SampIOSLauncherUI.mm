@@ -3,6 +3,9 @@
 #import <AVFoundation/AVFoundation.h>
 #import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
+#if defined(RL_HAS_FLUTTER_HEADERS)
+#import <Flutter/Flutter.h>
+#endif
 
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -500,7 +503,13 @@ void RLQuerySampServerInfo(NSString *host,
 @property(nonatomic, assign) BOOL launchingGame;
 @property(nonatomic, assign) BOOL requestedMicPrecheck;
 @property(nonatomic, assign) BOOL checkedIpaUpdate;
+@property(nonatomic, assign) BOOL usingFlutterLauncher;
 @property(nonatomic, strong) NSTimer *queryTimer;
+#if defined(RL_HAS_FLUTTER_HEADERS)
+@property(nonatomic, strong, nullable) FlutterEngine *flutterEngine;
+@property(nonatomic, strong, nullable) FlutterViewController *flutterVC;
+@property(nonatomic, strong, nullable) FlutterMethodChannel *flutterChannel;
+#endif
 @end
 
 @implementation RLLauncherViewController
@@ -522,6 +531,13 @@ void RLQuerySampServerInfo(NSString *host,
     RLRegisterBundledFonts();
     self.dataSync = [ZonaAppleDataSync new];
     self.view.backgroundColor = [UIColor colorWithRed:0.03 green:0.06 blue:0.12 alpha:1.0];
+
+#if defined(RL_HAS_FLUTTER_HEADERS)
+    if ([self tryAttachFlutterLauncherUI]) {
+        self.usingFlutterLauncher = YES;
+        return;
+    }
+#endif
 
     [self setupBackgrounds];
     [self setupSplashPhase];
@@ -555,6 +571,7 @@ void RLQuerySampServerInfo(NSString *host,
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
+    if (self.usingFlutterLauncher) return;
     if (self.startedFlow) return;
     self.startedFlow = YES;
 
@@ -1947,5 +1964,256 @@ void RLQuerySampServerInfo(NSString *host,
     [textField resignFirstResponder];
     return YES;
 }
+
+#if defined(RL_HAS_FLUTTER_HEADERS)
+#pragma mark - Shared Flutter Launcher Bridge
+
+- (BOOL)tryAttachFlutterLauncherUI {
+    if (![FlutterEngine class] || ![FlutterViewController class]) {
+        return NO;
+    }
+
+    self.flutterEngine = [[FlutterEngine alloc] initWithName:@"reallife_launcher_engine"];
+    if (![self.flutterEngine run]) {
+        self.flutterEngine = nil;
+        return NO;
+    }
+
+    self.flutterVC = [[FlutterViewController alloc] initWithEngine:self.flutterEngine nibName:nil bundle:nil];
+    [self addChildViewController:self.flutterVC];
+    self.flutterVC.view.frame = self.view.bounds;
+    self.flutterVC.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:self.flutterVC.view];
+    [self.flutterVC didMoveToParentViewController:self];
+
+    __weak typeof(self) weakSelf = self;
+    self.flutterChannel = [FlutterMethodChannel methodChannelWithName:@"reallife.launcher/bridge"
+                                                      binaryMessenger:self.flutterVC.binaryMessenger];
+    [self.flutterChannel setMethodCallHandler:^(FlutterMethodCall *call, FlutterResult result) {
+        [weakSelf handleFlutterBridgeCall:call result:result];
+    }];
+
+    [self startFlutterServerQueryLoop];
+    return YES;
+}
+
+- (NSDictionary *)flutterInitialStateDict {
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    NSString *nick = RLLauncherSavedNickname();
+    NSString *host = RLLauncherResolvedServerHost();
+    NSInteger port = RLLauncherResolvedServerPort();
+    BOOL dataReady = [ZonaAppleDataSync isGameDataReady];
+    NSString *appVer = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"2.0.0";
+    NSInteger fps = [ud integerForKey:RLPrefFpsLimitKey];
+    if (fps <= 0) fps = 60;
+    BOOL voiceOn = ([ud objectForKey:RLPrefVoiceEnabledKey] != nil) ? [ud boolForKey:RLPrefVoiceEnabledKey] : YES;
+    AVAudioSessionRecordPermission perm = AVAudioSession.sharedInstance.recordPermission;
+    BOOL micGranted = (perm == AVAudioSessionRecordPermissionGranted);
+
+    NSString *remoteVer = nil;
+    NSURL *ipaURL = nil;
+    NSString *changelog = nil;
+    BOOL forceUpd = NO;
+    BOOL hasUpdate = [ZonaAppleDataSync hasNewerAppVersion:&remoteVer ipaURL:&ipaURL changelog:&changelog forceUpdate:&forceUpd];
+
+    return @{
+        @"platform": @"iOS",
+        @"nickname": nick ?: @"",
+        @"serverHost": host ?: @"192.168.100.210",
+        @"serverPort": @(port),
+        @"serverName": @"Real Life Roleplay",
+        @"gamemode": @"RL-RP v2.6",
+        @"dataReady": @(dataReady),
+        @"isSyncing": @NO,
+        @"syncProgress": @(dataReady ? 1.0 : 0.0),
+        @"syncStatus": dataReady ? @"Game data verified" : @"Game data sync required",
+        @"appVersion": appVer,
+        @"updateAvailable": @(hasUpdate),
+        @"updateVersion": remoteVer ?: @"",
+        @"updateChangelog": changelog ?: @"",
+        @"updateUrl": ipaURL.absoluteString ?: @"",
+        @"fpsLimit": @(fps),
+        @"graphicsQuality": [ud stringForKey:@"RealLifeRP.graphicsQuality"] ?: @"High",
+        @"voiceEnabled": @(voiceOn),
+        @"micPermissionGranted": @(micGranted),
+    };
+}
+
+- (void)handleFlutterBridgeCall:(FlutterMethodCall *)call result:(FlutterResult)result {
+    NSString *method = call.method;
+    NSDictionary *args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+
+    if ([method isEqualToString:@"getInitialState"]) {
+        result([self flutterInitialStateDict]);
+        return;
+    }
+
+    if ([method isEqualToString:@"saveNickname"]) {
+        NSString *nick = [args[@"nickname"] isKindOfClass:NSString.class] ? args[@"nickname"] : @"";
+        if (nick.length > 0) {
+            [ud setObject:nick forKey:RLPrefNicknameKey];
+            [ud synchronize];
+        }
+        result(@YES);
+        return;
+    }
+
+    if ([method isEqualToString:@"saveSettings"]) {
+        NSString *host = [args[@"serverHost"] isKindOfClass:NSString.class] ? args[@"serverHost"] : nil;
+        NSNumber *port = [args[@"serverPort"] isKindOfClass:NSNumber.class] ? args[@"serverPort"] : nil;
+        NSNumber *fps = [args[@"fpsLimit"] isKindOfClass:NSNumber.class] ? args[@"fpsLimit"] : nil;
+        NSString *quality = [args[@"graphicsQuality"] isKindOfClass:NSString.class] ? args[@"graphicsQuality"] : nil;
+        NSNumber *voice = [args[@"voiceEnabled"] isKindOfClass:NSNumber.class] ? args[@"voiceEnabled"] : nil;
+        if (host.length > 0 && port.integerValue > 0) {
+            [ud setObject:[NSString stringWithFormat:@"%@:%ld", host, (long)port.integerValue] forKey:RLPrefServerAddrKey];
+        }
+        if (fps.integerValue > 0) [ud setInteger:fps.integerValue forKey:RLPrefFpsLimitKey];
+        if (quality.length > 0) [ud setObject:quality forKey:@"RealLifeRP.graphicsQuality"];
+        if (voice != nil) [ud setBool:voice.boolValue forKey:RLPrefVoiceEnabledKey];
+        [ud synchronize];
+        result(@YES);
+        return;
+    }
+
+    if ([method isEqualToString:@"startPlay"]) {
+        NSString *nick = [args[@"nickname"] isKindOfClass:NSString.class] ? args[@"nickname"] : RLLauncherSavedNickname();
+        NSString *host = [args[@"serverHost"] isKindOfClass:NSString.class] ? args[@"serverHost"] : RLLauncherResolvedServerHost();
+        NSInteger port = [args[@"serverPort"] isKindOfClass:NSNumber.class] ? [args[@"serverPort"] integerValue] : RLLauncherResolvedServerPort();
+        if (nick.length > 0) {
+            [ud setObject:nick forKey:RLPrefNicknameKey];
+            [ud synchronize];
+        }
+        if (![ZonaAppleDataSync isGameDataReady]) {
+            [self runFlutterDataSyncAndPlay:YES host:host port:port nickname:nick];
+        } else {
+            [self finishFlutterAndBootGameWithHost:host port:port nickname:nick];
+        }
+        result(@YES);
+        return;
+    }
+
+    if ([method isEqualToString:@"syncGameData"]) {
+        [self runFlutterDataSyncAndPlay:NO host:RLLauncherResolvedServerHost() port:RLLauncherResolvedServerPort() nickname:RLLauncherSavedNickname()];
+        result(@YES);
+        return;
+    }
+
+    if ([method isEqualToString:@"queryServerStatus"]) {
+        NSString *host = RLLauncherResolvedServerHost();
+        NSInteger port = RLLauncherResolvedServerPort();
+        RLQuerySampServerInfo(host, port, ^(BOOL online, NSInteger players, NSInteger maxPlayers, NSInteger pingMs, NSString *hostname, NSString *gamemode) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                NSMutableDictionary *d = [@{
+                    @"serverOnline": @(online),
+                    @"onlinePlayers": @(players),
+                    @"maxPlayers": @(maxPlayers),
+                    @"pingMs": @(pingMs),
+                } mutableCopy];
+                if (hostname.length > 0) d[@"serverName"] = hostname;
+                if (gamemode.length > 0) d[@"gamemode"] = gamemode;
+                result(d);
+            });
+        });
+        return;
+    }
+
+    if ([method isEqualToString:@"requestMicPermission"]) {
+        [AVAudioSession.sharedInstance requestRecordPermission:^(BOOL granted) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                result(@(granted));
+            });
+        }];
+        return;
+    }
+
+    if ([method isEqualToString:@"clearCache"]) {
+        [ZonaAppleDataSync clearInstalledMarkers];
+        [self.flutterChannel invokeMethod:@"onSyncProgress" arguments:@{
+            @"isSyncing": @NO,
+            @"syncStatus": @"Cache markers cleared — tap Verify Data",
+        }];
+        result(@YES);
+        return;
+    }
+
+    if ([method isEqualToString:@"openUrl"]) {
+        NSString *urlStr = [args[@"url"] isKindOfClass:NSString.class] ? args[@"url"] : @"";
+        NSURL *url = urlStr.length ? [NSURL URLWithString:urlStr] : nil;
+        if (url) {
+            [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+        }
+        result(@YES);
+        return;
+    }
+
+    result(FlutterMethodNotImplemented);
+}
+
+- (void)runFlutterDataSyncAndPlay:(BOOL)playAfter host:(NSString *)host port:(NSInteger)port nickname:(NSString *)nick {
+    NSURL *apiURL = [NSURL URLWithString:RLLauncherDefaultAPIBase()];
+    if (!apiURL) return;
+    __weak typeof(self) weakSelf = self;
+    [self.dataSync syncFromAPI:apiURL progress:^(double progress, NSString *message) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf.flutterChannel invokeMethod:@"onSyncProgress" arguments:@{
+                @"isSyncing": @YES,
+                @"syncProgress": @(progress),
+                @"syncStatus": message ?: @"Syncing...",
+            }];
+        });
+    } completion:^(BOOL success, NSString *message) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            BOOL ready = [ZonaAppleDataSync isGameDataReady];
+            [weakSelf.flutterChannel invokeMethod:@"onSyncProgress" arguments:@{
+                @"isSyncing": @NO,
+                @"dataReady": @(ready),
+                @"syncProgress": @(ready ? 1.0 : 0.0),
+                @"syncStatus": message ?: (ready ? @"Game data verified!" : @"Sync failed"),
+            }];
+            if (playAfter && ready) {
+                [weakSelf finishFlutterAndBootGameWithHost:host port:port nickname:nick];
+            }
+        });
+    }];
+}
+
+- (void)finishFlutterAndBootGameWithHost:(NSString *)host port:(NSInteger)port nickname:(NSString *)nick {
+    if (self.launchingGame) return;
+    self.launchingGame = YES;
+    [self.queryTimer invalidate];
+    self.queryTimer = nil;
+    if (self.onPlayRequested) {
+        self.onPlayRequested(host, port, nick, RLLauncherSavedPassword());
+    }
+}
+
+- (void)startFlutterServerQueryLoop {
+    [self.queryTimer invalidate];
+    __weak typeof(self) weakSelf = self;
+    void (^pollBlock)(void) = ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || s.launchingGame) return;
+        RLQuerySampServerInfo(RLLauncherResolvedServerHost(), RLLauncherResolvedServerPort(),
+            ^(BOOL online, NSInteger players, NSInteger maxPlayers, NSInteger pingMs, NSString *hostname, NSString *gamemode) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    NSMutableDictionary *d = [@{
+                        @"serverOnline": @(online),
+                        @"onlinePlayers": @(players),
+                        @"maxPlayers": @(maxPlayers),
+                        @"pingMs": @(pingMs),
+                    } mutableCopy];
+                    if (hostname.length > 0) d[@"serverName"] = hostname;
+                    if (gamemode.length > 0) d[@"gamemode"] = gamemode;
+                    [weakSelf.flutterChannel invokeMethod:@"onServerQuery" arguments:d];
+                });
+            });
+    };
+    pollBlock();
+    self.queryTimer = [NSTimer scheduledTimerWithTimeInterval:4.0 repeats:YES block:^(__unused NSTimer *t) {
+        pollBlock();
+    }];
+}
+#endif
 
 @end

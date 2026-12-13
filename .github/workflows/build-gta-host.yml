@@ -38,6 +38,11 @@ on:
         required: false
         default: true
         type: boolean
+      use_flutter_launcher:
+        description: "Build and embed shared Flutter launcher UI (Flutter.framework + App.framework)"
+        required: false
+        default: true
+        type: boolean
       runner:
         description: "macOS runner (use Intel if ARM64 queue is busy)"
         required: false
@@ -151,6 +156,23 @@ jobs:
           ls -lh "$OPUS_OUT/lib/libopus.a"
           echo "OPUS_DIR=$OPUS_OUT" >> "$GITHUB_ENV"
 
+      - name: Setup Flutter SDK (shared launcher UI)
+        if: ${{ inputs.use_flutter_launcher != false }}
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build Flutter iOS frameworks (Release arm64)
+        if: ${{ inputs.use_flutter_launcher != false }}
+        run: |
+          set -euxo pipefail
+          cd FlutterLauncher
+          flutter pub get
+          flutter build ios-framework --no-debug --no-profile --output="$RUNNER_TEMP/flutter-ios"
+          ls -lh "$RUNNER_TEMP/flutter-ios/Release"
+          echo "FLUTTER_FRAMEWORKS_DIR=$RUNNER_TEMP/flutter-ios/Release" >> "$GITHUB_ENV"
+
       - name: Compile runtime and build GTA-host IPA
         env:
           SIGNING_IDENTITY: "-"
@@ -182,6 +204,7 @@ jobs:
           SLIM_IPA="$SLIM_IPA" \
           ENABLE_STATIC_HOOKS="$ENABLE_STATIC_HOOKS" \
           OPUS_DIR="$OPUS_DIR" \
+          FLUTTER_FRAMEWORKS_DIR="${FLUTTER_FRAMEWORKS_DIR:-}" \
           ./Scripts/build_gta_host_ipa.sh
 
       - name: Verify output

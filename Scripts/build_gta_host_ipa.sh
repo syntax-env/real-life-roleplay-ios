@@ -56,7 +56,20 @@ if [[ "$SLIM_IPA" == "1" ]]; then
   rm -rf "$APP/audio" "$APP/texdb" "$APP/anim" "$APP/data" "$APP/models" "$APP/text" "$APP/textures"
 fi
 FRAMEWORK_DIR="$APP/Frameworks/$FRAMEWORK_NAME"
-mkdir -p "$FRAMEWORK_DIR" "$OUT_DIR/obj"
+mkdir -p "$FRAMEWORK_DIR"
+
+FLUTTER_CFLAGS=()
+FLUTTER_LDFLAGS=()
+if [ -n "${FLUTTER_FRAMEWORKS_DIR:-}" ] && \
+   [ -d "$FLUTTER_FRAMEWORKS_DIR/Flutter.xcframework/ios-arm64/Flutter.framework" ] && \
+   [ -d "$FLUTTER_FRAMEWORKS_DIR/App.xcframework/ios-arm64/App.framework" ]; then
+  info "Embedding Flutter.framework and App.framework into $APP/Frameworks"
+  rm -rf "$APP/Frameworks/Flutter.framework" "$APP/Frameworks/App.framework"
+  ditto "$FLUTTER_FRAMEWORKS_DIR/Flutter.xcframework/ios-arm64/Flutter.framework" "$APP/Frameworks/Flutter.framework"
+  ditto "$FLUTTER_FRAMEWORKS_DIR/App.xcframework/ios-arm64/App.framework" "$APP/Frameworks/App.framework"
+  FLUTTER_CFLAGS=(-F "$APP/Frameworks" -DRL_HAS_FLUTTER_HEADERS=1)
+  FLUTTER_LDFLAGS=(-F "$APP/Frameworks" -weak_framework Flutter -Wl,-rpath,@executable_path/Frameworks)
+fi "$OUT_DIR/obj"
 
 info "Configuring bundle $BUNDLE_ID ($APP_NAME $VERSION_NAME)"
 set_plist(){
@@ -205,14 +218,14 @@ for spec in \
   "$INJ/SampIOSLauncherUI.mm:SampIOSLauncherUI" \
   "$INJ/ZonaAppleInjectedRuntime.mm:ZonaAppleInjectedRuntime"; do
   src="${spec%%:*}"; name="${spec##*:}"; obj="$OUT_DIR/obj/$name.o"
-  "$CLANGXX" "${COMMON_FLAGS[@]}" -fobjc-arc -c "$src" -o "$obj"
+  "$CLANGXX" "${COMMON_FLAGS[@]}" "${FLUTTER_CFLAGS[@]}" -fobjc-arc -c "$src" -o "$obj"
   OBJECTS+=("$obj")
 done
 
 info "Linking arm64 SAMP.framework"
 "$CLANGXX" -arch arm64 -isysroot "$SDK" -miphoneos-version-min=13.0 -dynamiclib \
   -Wl,-install_name,@rpath/$FRAMEWORK_NAME/$FRAMEWORK_BIN -Wl,-dead_strip \
-  "${OBJECTS[@]}" "${EXTRA_LIBS[@]}" -lz \
+  "${OBJECTS[@]}" "${EXTRA_LIBS[@]}" "${FLUTTER_LDFLAGS[@]}" -lz \
   -framework Foundation -framework UIKit -framework WebKit -framework AVFoundation \
   -framework CoreGraphics -framework CoreText -framework QuartzCore \
   -framework Security -framework SystemConfiguration \
