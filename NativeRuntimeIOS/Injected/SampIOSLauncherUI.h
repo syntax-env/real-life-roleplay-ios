@@ -11,6 +11,10 @@ extern NSString * const RLPrefServerPassKey;
 extern NSString * const RLPrefAPIURLKey;
 extern NSString * const RLPrefShowFpsKey;
 extern NSString * const RLPrefShowVKeysKey;
+extern NSString * const RLPrefVoiceEnabledKey;
+extern NSString * const RLPrefCefEnabledKey;
+extern NSString * const RLPrefFpsLimitKey;
+extern NSString * const RLPrefChatLinesKey;
 
 // Runtime config & asset helpers (bundled from Assets/ into RLAssets/).
 NSDictionary *RLLauncherRuntimeConfig(void);

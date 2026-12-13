@@ -18,8 +18,12 @@ NSString * const RLPrefNicknameKey   = @"RealLifeRP.nickname";
 NSString * const RLPrefServerAddrKey = @"RealLifeRP.serverAddr";
 NSString * const RLPrefServerPassKey = @"RealLifeRP.serverPass";
 NSString * const RLPrefAPIURLKey     = @"RealLifeRP.apiBaseURL";
-NSString * const RLPrefShowFpsKey    = @"RealLifeRP.showFps";
-NSString * const RLPrefShowVKeysKey  = @"RealLifeRP.showVKeys";
+NSString * const RLPrefShowFpsKey      = @"RealLifeRP.showFps";
+NSString * const RLPrefShowVKeysKey    = @"RealLifeRP.showVKeys";
+NSString * const RLPrefVoiceEnabledKey = @"RealLifeRP.voiceEnabled";
+NSString * const RLPrefCefEnabledKey   = @"RealLifeRP.cefEnabled";
+NSString * const RLPrefFpsLimitKey     = @"RealLifeRP.fpsLimit";
+NSString * const RLPrefChatLinesKey    = @"RealLifeRP.chatLines";
 
 #pragma mark - Config, Assets & Fonts
 
@@ -441,8 +445,15 @@ void RLQuerySampServerInfo(NSString *host,
 @property(nonatomic, strong) UIButton *updaterCancelButton;
 @property(nonatomic, strong) UIButton *updaterToolsButton;
 
-// Phase 2: Launcher Home UI (TikTok 00:07-00:09)
+// Phase 2: Launcher Home UI (Hybrid Cinematic + Glass Tabs)
 @property(nonatomic, strong) UIView *homeContainer;
+@property(nonatomic, strong) UIView *playTabView;
+@property(nonatomic, strong) UIView *shopTabView;
+@property(nonatomic, strong) UIView *settingsTabView;
+@property(nonatomic, strong) UIButton *tabPlayBtn;
+@property(nonatomic, strong) UIButton *tabShopBtn;
+@property(nonatomic, strong) UIButton *tabSettingsBtn;
+@property(nonatomic, assign) NSInteger activeTabIndex;
 @property(nonatomic, strong) UILabel *brandSubLabel;
 @property(nonatomic, strong) UIView *statusDot;
 @property(nonatomic, strong) UILabel *serverStatusLabel;
@@ -450,6 +461,28 @@ void RLQuerySampServerInfo(NSString *host,
 @property(nonatomic, strong) UIButton *playButton;
 @property(nonatomic, strong) UILabel *homeWarningLabel;
 @property(nonatomic, strong) NSLayoutConstraint *homeColumnCenterY;
+
+// Shop Tab state
+@property(nonatomic, assign) NSInteger selectedWeaponIndex;
+@property(nonatomic, strong) UILabel *shopRarityLabel;
+@property(nonatomic, strong) UILabel *shopNameLabel;
+@property(nonatomic, strong) UILabel *shopDescLabel;
+@property(nonatomic, strong) UIProgressView *shopDmgBar;
+@property(nonatomic, strong) UIProgressView *shopRateBar;
+@property(nonatomic, strong) UIProgressView *shopAccBar;
+@property(nonatomic, strong) UIButton *shopBuyBtn;
+@property(nonatomic, strong) NSArray<UIButton *> *shopWeaponBtns;
+
+// Settings Tab controls
+@property(nonatomic, strong) UISwitch *setVoiceSwitch;
+@property(nonatomic, strong) UISwitch *setCefSwitch;
+@property(nonatomic, strong) UISwitch *setFpsSwitch;
+@property(nonatomic, strong) UISegmentedControl *setFpsLimitSeg;
+@property(nonatomic, strong) UISegmentedControl *setChatLinesSeg;
+@property(nonatomic, strong) UITextField *setServerField;
+@property(nonatomic, strong) UITextField *setPasswordField;
+@property(nonatomic, strong) UITextField *setApiField;
+@property(nonatomic, strong) UILabel *setDataLabel;
 
 // Tools / Settings Modal
 @property(nonatomic, strong) UIView *toolsBackdrop;
@@ -493,6 +526,7 @@ void RLQuerySampServerInfo(NSString *host,
     [self setupBackgrounds];
     [self setupSplashPhase];
     [self setupHomePhase];
+    [self setupGlassTabBarAndSubTabs];
     [self setupToolsModal];
 
     UITapGestureRecognizer *dismissTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismissKeyboardIfNeeded)];
@@ -761,10 +795,14 @@ void RLQuerySampServerInfo(NSString *host,
     self.homeContainer.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:self.homeContainer];
 
-    // Center-right column (clear of character artwork on left, matching TikTok 00:09)
+    self.playTabView = [UIView new];
+    self.playTabView.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.homeContainer addSubview:self.playTabView];
+
+    // Center-right column (clear of character artwork on left)
     UIView *column = [UIView new];
     column.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.homeContainer addSubview:column];
+    [self.playTabView addSubview:column];
 
     // Brand Logo Header: [RL logo] REAL LIFE / ROLEPLAY
     UIView *brandRow = [UIView new];
@@ -897,18 +935,22 @@ void RLQuerySampServerInfo(NSString *host,
     topRightStrip.spacing = 12;
     topRightStrip.alignment = UIStackViewAlignmentCenter;
     topRightStrip.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.homeContainer addSubview:topRightStrip];
+    [self.playTabView addSubview:topRightStrip];
 
-    UIView *toolsBtn = [self utilityButtonWithSymbol:@"wrench.and.screwdriver.fill" label:@"Tools" action:@selector(openToolsModal)];
-    [self.homeContainer addSubview:toolsBtn];
+    UIView *toolsBtn = [self utilityButtonWithSymbol:@"wrench.and.screwdriver.fill" label:@"Settings" action:@selector(selectSettingsTab)];
+    [self.playTabView addSubview:toolsBtn];
 
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
-    self.homeColumnCenterY = [column.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor constant:6];
+    self.homeColumnCenterY = [column.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor constant:12];
     [NSLayoutConstraint activateConstraints:@[
         [self.homeContainer.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.homeContainer.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [self.homeContainer.topAnchor constraintEqualToAnchor:self.view.topAnchor],
         [self.homeContainer.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [self.playTabView.leadingAnchor constraintEqualToAnchor:self.homeContainer.leadingAnchor],
+        [self.playTabView.trailingAnchor constraintEqualToAnchor:self.homeContainer.trailingAnchor],
+        [self.playTabView.topAnchor constraintEqualToAnchor:self.homeContainer.topAnchor],
+        [self.playTabView.bottomAnchor constraintEqualToAnchor:self.homeContainer.bottomAnchor],
 
         // Place main column neatly in the center-right open space
         self.homeColumnCenterY,
@@ -974,6 +1016,396 @@ void RLQuerySampServerInfo(NSString *host,
         [toolsBtn.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
         [toolsBtn.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-16]
     ]];
+}
+
+#pragma mark - Hybrid Glass Top Tab Bar (PLAY | SHOP | SETTINGS)
+
+- (void)setupGlassTabBarAndSubTabs {
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+
+    // 1. Floating Glass Top Tab Bar
+    UIView *tabBar = [UIView new];
+    tabBar.backgroundColor = [UIColor colorWithRed:0.03 green:0.06 blue:0.13 alpha:0.74];
+    tabBar.layer.cornerRadius = 18;
+    tabBar.layer.borderWidth = 1;
+    tabBar.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+    tabBar.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.homeContainer addSubview:tabBar];
+
+    auto makeTabBtn = ^UIButton *(NSString *title, SEL act) {
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+        [b setTitle:title forState:UIControlStateNormal];
+        b.titleLabel.font = RLDisplayFont(11.5);
+        b.layer.cornerRadius = 14;
+        b.contentEdgeInsets = UIEdgeInsetsMake(0, 14, 0, 14);
+        [b addTarget:self action:act forControlEvents:UIControlEventTouchUpInside];
+        return b;
+    };
+    self.tabPlayBtn = makeTabBtn(@"PLAY", @selector(selectPlayTab));
+    self.tabShopBtn = makeTabBtn(@"SHOP", @selector(selectShopTab));
+    self.tabSettingsBtn = makeTabBtn(@"SETTINGS", @selector(selectSettingsTab));
+
+    UIStackView *tabStack = [[UIStackView alloc] initWithArrangedSubviews:@[self.tabPlayBtn, self.tabShopBtn, self.tabSettingsBtn]];
+    tabStack.axis = UILayoutConstraintAxisHorizontal;
+    tabStack.spacing = 4;
+    tabStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [tabBar addSubview:tabStack];
+
+    // 2. Shop Showcase Tab (Glass Card)
+    self.shopTabView = [UIView new];
+    self.shopTabView.hidden = YES;
+    self.shopTabView.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.homeContainer addSubview:self.shopTabView];
+
+    UIView *shopCard = [UIView new];
+    shopCard.backgroundColor = [UIColor colorWithRed:0.04 green:0.07 blue:0.15 alpha:0.86];
+    shopCard.layer.cornerRadius = 16;
+    shopCard.layer.borderWidth = 1;
+    shopCard.layer.borderColor = [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:0.35].CGColor;
+    shopCard.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.shopTabView addSubview:shopCard];
+
+    self.shopRarityLabel = [UILabel new];
+    self.shopRarityLabel.font = RLDisplayFont(10.5);
+    self.shopNameLabel = [UILabel new];
+    self.shopNameLabel.font = RLDisplayFont(18);
+    self.shopNameLabel.textColor = UIColor.whiteColor;
+    self.shopDescLabel = [UILabel new];
+    self.shopDescLabel.font = RLBrandFont(11.5, UIFontWeightRegular);
+    self.shopDescLabel.textColor = [UIColor colorWithRed:0.74 green:0.82 blue:0.92 alpha:1.0];
+    self.shopDescLabel.numberOfLines = 2;
+
+    auto makeStatRow = ^UIView *(NSString *label, UIProgressView * __strong *outBar, UIColor *tint) {
+        UIStackView *row = [UIStackView new];
+        row.axis = UILayoutConstraintAxisHorizontal;
+        row.spacing = 8;
+        row.alignment = UIStackViewAlignmentCenter;
+        UILabel *l = [UILabel new];
+        l.text = label;
+        l.font = RLBrandFont(10.5, UIFontWeightSemibold);
+        l.textColor = [UIColor colorWithWhite:0.85 alpha:1.0];
+        [l.widthAnchor constraintEqualToConstant:66].active = YES;
+        UIProgressView *pb = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+        pb.progressTintColor = tint;
+        pb.trackTintColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+        pb.layer.cornerRadius = 3;
+        pb.clipsToBounds = YES;
+        [row addArrangedSubview:l];
+        [row addArrangedSubview:pb];
+        *outBar = pb;
+        return row;
+    };
+    UIView *dmgRow = makeStatRow(@"DAMAGE", &_shopDmgBar, [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:1.0]);
+    UIView *rateRow = makeStatRow(@"FIRE RATE", &_shopRateBar, [UIColor colorWithRed:0.96 green:0.62 blue:0.04 alpha:1.0]);
+    UIView *accRow = makeStatRow(@"ACCURACY", &_shopAccBar, [UIColor colorWithRed:0.06 green:0.73 blue:0.51 alpha:1.0]);
+
+    auto makeSkinBtn = ^UIButton *(NSString *t, NSInteger tag) {
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+        [b setTitle:t forState:UIControlStateNormal];
+        b.titleLabel.font = RLBrandFont(11.5, UIFontWeightSemibold);
+        b.layer.cornerRadius = 9;
+        b.layer.borderWidth = 1;
+        b.tag = tag;
+        [b addTarget:self action:@selector(handleShopWeaponSelect:) forControlEvents:UIControlEventTouchUpInside];
+        return b;
+    };
+    self.shopWeaponBtns = @[
+        makeSkinBtn(@"Deagle • Cyber Ice", 0),
+        makeSkinBtn(@"AK-47 • Obsidian Gold", 1),
+        makeSkinBtn(@"M4A1 • Neon Phantom", 2)
+    ];
+    UIStackView *skinRow = [[UIStackView alloc] initWithArrangedSubviews:self.shopWeaponBtns];
+    skinRow.axis = UILayoutConstraintAxisHorizontal;
+    skinRow.spacing = 8;
+    skinRow.distribution = UIStackViewDistributionFillEqually;
+
+    self.shopBuyBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.shopBuyBtn setTitleColor:[UIColor colorWithRed:0.05 green:0.07 blue:0.12 alpha:1.0] forState:UIControlStateNormal];
+    self.shopBuyBtn.titleLabel.font = RLDisplayFont(13);
+    self.shopBuyBtn.backgroundColor = UIColor.whiteColor;
+    self.shopBuyBtn.layer.cornerRadius = 10;
+    [self.shopBuyBtn addTarget:self action:@selector(handleShopBuyTap) forControlEvents:UIControlEventTouchUpInside];
+
+    UILabel *vipHint = [UILabel new];
+    vipHint.text = @"VIP Gold • VIP Platinum • Starter Cash — available in-game store";
+    vipHint.font = RLBrandFont(10.5, UIFontWeightMedium);
+    vipHint.textColor = [UIColor colorWithRed:0.58 green:0.66 blue:0.78 alpha:1.0];
+
+    UIStackView *shopStack = [[UIStackView alloc] initWithArrangedSubviews:@[
+        self.shopRarityLabel, self.shopNameLabel, self.shopDescLabel,
+        dmgRow, rateRow, accRow, skinRow, self.shopBuyBtn, vipHint
+    ]];
+    shopStack.axis = UILayoutConstraintAxisVertical;
+    shopStack.spacing = 7;
+    shopStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [shopCard addSubview:shopStack];
+
+    // 3. Settings Tab (Full Two-Column Glass Panel)
+    self.settingsTabView = [UIView new];
+    self.settingsTabView.hidden = YES;
+    self.settingsTabView.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.homeContainer addSubview:self.settingsTabView];
+
+    UIView *setCard = [UIView new];
+    setCard.backgroundColor = [UIColor colorWithRed:0.04 green:0.07 blue:0.15 alpha:0.88];
+    setCard.layer.cornerRadius = 16;
+    setCard.layer.borderWidth = 1;
+    setCard.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+    setCard.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.settingsTabView addSubview:setCard];
+
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    BOOL voiceOn = ([ud objectForKey:RLPrefVoiceEnabledKey] == nil) ? YES : [ud boolForKey:RLPrefVoiceEnabledKey];
+    BOOL cefOn = ([ud objectForKey:RLPrefCefEnabledKey] == nil) ? YES : [ud boolForKey:RLPrefCefEnabledKey];
+    BOOL fpsOn = ([ud objectForKey:RLPrefShowFpsKey] == nil) ? YES : [ud boolForKey:RLPrefShowFpsKey];
+    NSInteger fpsLim = [ud integerForKey:RLPrefFpsLimitKey] ?: 60;
+    NSInteger chatLines = [ud integerForKey:RLPrefChatLinesKey] ?: 8;
+
+    auto makeToggleRow = ^UIView *(NSString *title, BOOL on, UISwitch * __strong *outSw) {
+        UIStackView *r = [UIStackView new];
+        r.axis = UILayoutConstraintAxisHorizontal;
+        r.alignment = UIStackViewAlignmentCenter;
+        UILabel *l = [UILabel new];
+        l.text = title;
+        l.font = RLBrandFont(12, UIFontWeightSemibold);
+        l.textColor = UIColor.whiteColor;
+        UISwitch *sw = [UISwitch new];
+        sw.on = on;
+        sw.onTintColor = [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:1.0];
+        sw.transform = CGAffineTransformMakeScale(0.82, 0.82);
+        [sw addTarget:self action:@selector(handleSettingsControlChanged) forControlEvents:UIControlEventValueChanged];
+        [r addArrangedSubview:l];
+        [r addArrangedSubview:sw];
+        *outSw = sw;
+        return r;
+    };
+
+    UIView *rowVoice = makeToggleRow(@"Voice Chat (SampVoice)", voiceOn, &_setVoiceSwitch);
+    UIView *rowCef = makeToggleRow(@"CEF WebView Overlay", cefOn, &_setCefSwitch);
+    UIView *rowFps = makeToggleRow(@"Show FPS Counter", fpsOn, &_setFpsSwitch);
+
+    self.setFpsLimitSeg = [[UISegmentedControl alloc] initWithItems:@[@"30 FPS", @"60 FPS", @"90 FPS", @"120 FPS"]];
+    self.setFpsLimitSeg.selectedSegmentIndex = (fpsLim <= 30) ? 0 : (fpsLim <= 60 ? 1 : (fpsLim <= 90 ? 2 : 3));
+    [self.setFpsLimitSeg addTarget:self action:@selector(handleSettingsControlChanged) forControlEvents:UIControlEventValueChanged];
+
+    self.setChatLinesSeg = [[UISegmentedControl alloc] initWithItems:@[@"6 Lines", @"9 Lines", @"12 Lines", @"15 Lines"]];
+    self.setChatLinesSeg.selectedSegmentIndex = (chatLines <= 6) ? 0 : (chatLines <= 9 ? 1 : (chatLines <= 12 ? 2 : 3));
+    [self.setChatLinesSeg addTarget:self action:@selector(handleSettingsControlChanged) forControlEvents:UIControlEventValueChanged];
+
+    UIStackView *leftCol = [[UIStackView alloc] initWithArrangedSubviews:@[
+        rowVoice, rowCef, rowFps, self.setFpsLimitSeg, self.setChatLinesSeg
+    ]];
+    leftCol.axis = UILayoutConstraintAxisVertical;
+    leftCol.spacing = 8;
+
+    NSString *curSrv = [NSString stringWithFormat:@"%@:%ld", RLLauncherResolvedServerHost(), (long)RLLauncherResolvedServerPort()];
+    self.setServerField = [self modalFieldWithPlaceholder:@"Server IP:Port" text:curSrv];
+    self.setPasswordField = [self modalFieldWithPlaceholder:@"Server Password (optional)" text:RLLauncherSavedPassword()];
+    self.setPasswordField.secureTextEntry = YES;
+    self.setApiField = [self modalFieldWithPlaceholder:@"Data API URL" text:RLLauncherDefaultAPIBase()];
+
+    self.setDataLabel = [UILabel new];
+    self.setDataLabel.text = [ZonaAppleDataSync gameDataDiagnostic];
+    self.setDataLabel.font = RLBrandFont(10.5, UIFontWeightRegular);
+    self.setDataLabel.textColor = [UIColor colorWithRed:0.65 green:0.84 blue:1.0 alpha:1.0];
+    self.setDataLabel.numberOfLines = 2;
+
+    auto makeSetBtn = ^UIButton *(NSString *t, UIColor *bg, UIColor *fg, SEL act) {
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+        [b setTitle:t forState:UIControlStateNormal];
+        [b setTitleColor:fg forState:UIControlStateNormal];
+        b.titleLabel.font = RLBrandFont(11.5, UIFontWeightSemibold);
+        b.backgroundColor = bg;
+        b.layer.cornerRadius = 8;
+        [b addTarget:self action:act forControlEvents:UIControlEventTouchUpInside];
+        return b;
+    };
+    UIButton *sSave = makeSetBtn(@"Save", UIColor.whiteColor, UIColor.blackColor, @selector(saveSettingsTab));
+    UIButton *sUpd = makeSetBtn(@"Update", [UIColor colorWithRed:0.12 green:0.46 blue:0.95 alpha:1.0], UIColor.whiteColor, @selector(updateDataFromSettingsTab));
+    UIButton *sRep = makeSetBtn(@"Repair", [UIColor colorWithRed:0.80 green:0.46 blue:0.10 alpha:1.0], UIColor.whiteColor, @selector(confirmRepairDataFromTools));
+    UIButton *sLog = makeSetBtn(@"Logs", [UIColor colorWithWhite:0.22 alpha:1.0], UIColor.whiteColor, @selector(shareOrCopyCrashLog));
+    UIStackView *setBtnRow = [[UIStackView alloc] initWithArrangedSubviews:@[sSave, sUpd, sRep, sLog]];
+    setBtnRow.axis = UILayoutConstraintAxisHorizontal;
+    setBtnRow.spacing = 6;
+    setBtnRow.distribution = UIStackViewDistributionFillEqually;
+
+    UIStackView *rightCol = [[UIStackView alloc] initWithArrangedSubviews:@[
+        self.setServerField, self.setPasswordField, self.setApiField, self.setDataLabel, setBtnRow
+    ]];
+    rightCol.axis = UILayoutConstraintAxisVertical;
+    rightCol.spacing = 8;
+
+    UIStackView *cols = [[UIStackView alloc] initWithArrangedSubviews:@[leftCol, rightCol]];
+    cols.axis = UILayoutConstraintAxisHorizontal;
+    cols.spacing = 16;
+    cols.distribution = UIStackViewDistributionFillEqually;
+    cols.alignment = UIStackViewAlignmentTop;
+    cols.translatesAutoresizingMaskIntoConstraints = NO;
+    [setCard addSubview:cols];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [tabBar.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
+        [tabBar.topAnchor constraintEqualToAnchor:safe.topAnchor constant:12],
+        [tabBar.heightAnchor constraintEqualToConstant:36],
+        [tabStack.leadingAnchor constraintEqualToAnchor:tabBar.leadingAnchor constant:4],
+        [tabStack.trailingAnchor constraintEqualToAnchor:tabBar.trailingAnchor constant:-4],
+        [tabStack.topAnchor constraintEqualToAnchor:tabBar.topAnchor constant:4],
+        [tabStack.bottomAnchor constraintEqualToAnchor:tabBar.bottomAnchor constant:-4],
+
+        [self.shopTabView.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
+        [self.shopTabView.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
+        [self.shopTabView.topAnchor constraintEqualToAnchor:tabBar.bottomAnchor constant:12],
+        [self.shopTabView.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12],
+        [shopCard.centerXAnchor constraintEqualToAnchor:self.shopTabView.centerXAnchor],
+        [shopCard.centerYAnchor constraintEqualToAnchor:self.shopTabView.centerYAnchor],
+        [shopCard.widthAnchor constraintLessThanOrEqualToConstant:520],
+        [shopCard.widthAnchor constraintEqualToAnchor:self.shopTabView.widthAnchor multiplier:0.92],
+        [shopStack.leadingAnchor constraintEqualToAnchor:shopCard.leadingAnchor constant:16],
+        [shopStack.trailingAnchor constraintEqualToAnchor:shopCard.trailingAnchor constant:-16],
+        [shopStack.topAnchor constraintEqualToAnchor:shopCard.topAnchor constant:14],
+        [shopStack.bottomAnchor constraintEqualToAnchor:shopCard.bottomAnchor constant:-14],
+        [skinRow.heightAnchor constraintEqualToConstant:32],
+        [self.shopBuyBtn.heightAnchor constraintEqualToConstant:36],
+
+        [self.settingsTabView.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
+        [self.settingsTabView.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-16],
+        [self.settingsTabView.topAnchor constraintEqualToAnchor:tabBar.bottomAnchor constant:12],
+        [self.settingsTabView.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12],
+        [setCard.centerXAnchor constraintEqualToAnchor:self.settingsTabView.centerXAnchor],
+        [setCard.centerYAnchor constraintEqualToAnchor:self.settingsTabView.centerYAnchor],
+        [setCard.widthAnchor constraintLessThanOrEqualToConstant:580],
+        [setCard.widthAnchor constraintEqualToAnchor:self.settingsTabView.widthAnchor multiplier:0.96],
+        [cols.leadingAnchor constraintEqualToAnchor:setCard.leadingAnchor constant:16],
+        [cols.trailingAnchor constraintEqualToAnchor:setCard.trailingAnchor constant:-16],
+        [cols.topAnchor constraintEqualToAnchor:setCard.topAnchor constant:14],
+        [cols.bottomAnchor constraintEqualToAnchor:setCard.bottomAnchor constant:-14],
+        [self.setServerField.heightAnchor constraintEqualToConstant:32],
+        [self.setPasswordField.heightAnchor constraintEqualToConstant:32],
+        [self.setApiField.heightAnchor constraintEqualToConstant:32],
+        [setBtnRow.heightAnchor constraintEqualToConstant:34]
+    ]];
+
+    [self.homeContainer bringSubviewToFront:tabBar];
+    [self selectShopWeaponAtIndex:0];
+    [self switchToTab:0];
+}
+
+- (void)selectPlayTab { [self switchToTab:0]; }
+- (void)selectShopTab { [self switchToTab:1]; }
+- (void)selectSettingsTab {
+    self.setServerField.text = [NSString stringWithFormat:@"%@:%ld", RLLauncherResolvedServerHost(), (long)RLLauncherResolvedServerPort()];
+    self.setPasswordField.text = RLLauncherSavedPassword();
+    self.setApiField.text = RLLauncherDefaultAPIBase();
+    self.setDataLabel.text = [ZonaAppleDataSync gameDataDiagnostic];
+    [self switchToTab:2];
+}
+
+- (void)switchToTab:(NSInteger)index {
+    self.activeTabIndex = index;
+    [self.view endEditing:YES];
+    self.playTabView.hidden = (index != 0);
+    self.shopTabView.hidden = (index != 1);
+    self.settingsTabView.hidden = (index != 2);
+
+    NSArray<UIButton *> *btns = @[self.tabPlayBtn, self.tabShopBtn, self.tabSettingsBtn];
+    for (NSInteger i = 0; i < (NSInteger)btns.count; ++i) {
+        BOOL active = (i == index);
+        btns[i].backgroundColor = active ? UIColor.whiteColor : UIColor.clearColor;
+        [btns[i] setTitleColor:(active ? [UIColor colorWithRed:0.05 green:0.07 blue:0.12 alpha:1.0]
+                                       : [UIColor colorWithWhite:0.86 alpha:0.90])
+                      forState:UIControlStateNormal];
+    }
+}
+
+- (void)handleShopWeaponSelect:(UIButton *)sender {
+    [self selectShopWeaponAtIndex:sender.tag];
+}
+
+- (void)selectShopWeaponAtIndex:(NSInteger)idx {
+    self.selectedWeaponIndex = idx;
+    struct SkinInfo { NSString *rarity; UIColor *col; NSString *name; NSString *desc; NSString *price; float dmg, rate, acc; };
+    SkinInfo skins[3] = {
+        { @"EPIC", [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:1.0], @"Desert Eagle — Cyber Ice", @"Custom 3D Model • Glowing Cyan Trim • Kill Feed Tag", @"$4.00", 0.92f, 0.68f, 0.86f },
+        { @"LEGENDARY", [UIColor colorWithRed:0.96 green:0.62 blue:0.04 alpha:1.0], @"AK-47 — Obsidian Gold", @"Engraved Gold Receiver • Tactical Stock • VIP Sound", @"$6.00", 0.88f, 0.82f, 0.78f },
+        { @"MYTHIC", [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:1.0], @"M4A1 — Neon Phantom", @"Holographic Sight • Carbon Stock • Neon Glow Lines", @"$7.00", 0.84f, 0.91f, 0.93f }
+    };
+    if (idx < 0 || idx > 2) idx = 0;
+    const SkinInfo &s = skins[idx];
+    self.shopRarityLabel.text = s.rarity;
+    self.shopRarityLabel.textColor = s.col;
+    self.shopNameLabel.text = s.name;
+    self.shopDescLabel.text = s.desc;
+    [self.shopDmgBar setProgress:s.dmg animated:YES];
+    [self.shopRateBar setProgress:s.rate animated:YES];
+    [self.shopAccBar setProgress:s.acc animated:YES];
+    [self.shopBuyBtn setTitle:[NSString stringWithFormat:@"BUY  %@", s.price] forState:UIControlStateNormal];
+    for (NSInteger i = 0; i < (NSInteger)self.shopWeaponBtns.count; ++i) {
+        BOOL sel = (i == idx);
+        UIButton *b = self.shopWeaponBtns[i];
+        b.backgroundColor = sel ? [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:0.22] : [UIColor colorWithWhite:1.0 alpha:0.06];
+        b.layer.borderColor = sel ? [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:0.85].CGColor : [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+        [b setTitleColor:sel ? UIColor.whiteColor : [UIColor colorWithWhite:0.78 alpha:1.0] forState:UIControlStateNormal];
+    }
+}
+
+- (void)handleShopBuyTap {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"In-Game Store"
+                                                               message:@"Connect to Real Life Roleplay to complete your store purchase."
+                                                        preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)handleSettingsControlChanged {
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    [ud setBool:self.setVoiceSwitch.on forKey:RLPrefVoiceEnabledKey];
+    [ud setBool:self.setCefSwitch.on forKey:RLPrefCefEnabledKey];
+    [ud setBool:self.setFpsSwitch.on forKey:RLPrefShowFpsKey];
+    static const NSInteger kFpsVals[4] = {30, 60, 90, 120};
+    static const NSInteger kChatVals[4] = {6, 9, 12, 15};
+    NSInteger fi = MAX(0, MIN(3, self.setFpsLimitSeg.selectedSegmentIndex));
+    NSInteger ci = MAX(0, MIN(3, self.setChatLinesSeg.selectedSegmentIndex));
+    [ud setInteger:kFpsVals[fi] forKey:RLPrefFpsLimitKey];
+    [ud setInteger:kChatVals[ci] forKey:RLPrefChatLinesKey];
+    [ud synchronize];
+}
+
+- (void)saveSettingsTab {
+    [self handleSettingsControlChanged];
+    NSString *srv = [self.setServerField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString *pass = self.setPasswordField.text ?: @"";
+    NSString *api = [self.setApiField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (srv.length > 0) {
+        NSString *host = nil; NSInteger port = 7777;
+        RLParseHostPort(srv, &host, &port);
+        [NSUserDefaults.standardUserDefaults setObject:[NSString stringWithFormat:@"%@:%ld", host, (long)port] forKey:RLPrefServerAddrKey];
+    }
+    [NSUserDefaults.standardUserDefaults setObject:pass forKey:RLPrefServerPassKey];
+    if (api.length > 0) [NSUserDefaults.standardUserDefaults setObject:api forKey:RLPrefAPIURLKey];
+    [NSUserDefaults.standardUserDefaults synchronize];
+    [self.view endEditing:YES];
+    [self refreshServerQuery];
+    self.setDataLabel.text = @"Settings saved & server pinged!";
+}
+
+- (void)updateDataFromSettingsTab {
+    [self saveSettingsTab];
+    self.splashContainer.hidden = NO;
+    self.splashContainer.alpha = 1.0;
+    self.homeContainer.hidden = YES;
+    self.homeContainer.alpha = 0.0;
+    self.mainBgView.alpha = 0.0;
+    [self startDataDownloadForce:NO];
+}
+
+- (void)shareOrCopyCrashLog {
+    NSString *logText = self.crashLogURL ? [NSString stringWithContentsOfURL:self.crashLogURL encoding:NSUTF8StringEncoding error:nil] : nil;
+    if (!logText.length) {
+        self.setDataLabel.text = @"No crash logs recorded.";
+        return;
+    }
+    UIPasteboard.generalPasteboard.string = logText;
+    self.setDataLabel.text = @"Crash log copied to clipboard!";
 }
 
 - (UITextField *)modalFieldWithPlaceholder:(NSString *)placeholder text:(NSString *)text {
