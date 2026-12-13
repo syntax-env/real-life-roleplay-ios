@@ -2,22 +2,20 @@ import 'dart:ui';
 import 'package:material_ui/material_ui.dart';
 import '../theme/rl_tokens.dart';
 
-/// Ultra-clean Apple / Newthings frosted glass surface with specular top rim.
-class GlassPanel extends StatelessWidget {
+/// Sharp, high-contrast frosted obsidian panel for AAA Console UI.
+class EditorialPanel extends StatelessWidget {
   final Widget child;
   final EdgeInsetsGeometry padding;
   final double borderRadius;
-  final double blurSigma;
-  final Color? tint;
+  final Color? color;
   final Color? borderColor;
 
-  const GlassPanel({
+  const EditorialPanel({
     super.key,
     required this.child,
-    this.padding = const EdgeInsets.all(14),
+    this.padding = const EdgeInsets.all(16),
     this.borderRadius = RLTokens.radiusLg,
-    this.blurSigma = 22,
-    this.tint,
+    this.color,
     this.borderColor,
   });
 
@@ -26,30 +24,16 @@ class GlassPanel extends StatelessWidget {
     return ClipRRect(
       borderRadius: BorderRadius.circular(borderRadius),
       child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
+        filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
         child: Container(
           padding: padding,
           decoration: BoxDecoration(
+            color: color ?? RLTokens.surfaceCard,
             borderRadius: BorderRadius.circular(borderRadius),
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                (tint ?? RLTokens.glassDark).withValues(alpha: 0.72),
-                (tint ?? RLTokens.glassDark).withValues(alpha: 0.56),
-              ],
-            ),
             border: Border.all(
               color: borderColor ?? RLTokens.borderSubtle,
               width: 1.0,
             ),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x44000000),
-                blurRadius: 24,
-                offset: Offset(0, 10),
-              ),
-            ],
           ),
           child: child,
         ),
@@ -58,7 +42,7 @@ class GlassPanel extends StatelessWidget {
   }
 }
 
-/// Subtle tactile press-scale micro-interaction wrapper.
+/// Tactile press-scale wrapper.
 class ScaleTap extends StatefulWidget {
   final Widget child;
   final VoidCallback? onTap;
@@ -86,7 +70,7 @@ class _ScaleTapState extends State<ScaleTap> {
       onTapCancel: () => setState(() => _pressed = false),
       child: AnimatedScale(
         scale: _pressed ? 0.96 : 1.0,
-        duration: const Duration(milliseconds: 110),
+        duration: const Duration(milliseconds: 100),
         curve: Curves.easeOut,
         child: widget.child,
       ),
@@ -94,152 +78,188 @@ class _ScaleTapState extends State<ScaleTap> {
   }
 }
 
-class TabItemSpec {
+class RailNavItem {
   final String label;
   final IconData icon;
+  final bool hasAlertDot;
 
-  const TabItemSpec(this.label, this.icon);
+  const RailNavItem({
+    required this.label,
+    required this.icon,
+    this.hasAlertDot = false,
+  });
 }
 
-/// Floating frosted glass pill tab bar with crisp active white capsule.
-class GlassTopTabBar extends StatelessWidget {
+/// AAA Console Vertical Left Navigation Rail.
+class ConsoleSidebarRail extends StatelessWidget {
   final int selectedIndex;
   final ValueChanged<int> onSelected;
-  final List<TabItemSpec> tabs;
+  final List<RailNavItem> items;
+  final VoidCallback onDiscordTap;
 
-  const GlassTopTabBar({
+  const ConsoleSidebarRail({
     super.key,
     required this.selectedIndex,
     required this.onSelected,
-    this.tabs = const [
-      TabItemSpec('PLAY', Icons.play_arrow_rounded),
-      TabItemSpec('SHOP', Icons.storefront_rounded),
-      TabItemSpec('SETTINGS', Icons.tune_rounded),
-    ],
+    required this.items,
+    required this.onDiscordTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(RLTokens.radiusPill),
+    return ClipRect(
       child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+        filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
         child: Container(
-          padding: const EdgeInsets.all(4),
-          decoration: BoxDecoration(
-            color: const Color(0x7A0B111E),
-            borderRadius: BorderRadius.circular(RLTokens.radiusPill),
-            border: Border.all(color: RLTokens.borderBright, width: 1),
+          width: 74,
+          decoration: const BoxDecoration(
+            color: RLTokens.railBg,
+            border: Border(
+              right: BorderSide(color: RLTokens.borderSubtle, width: 1),
+            ),
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: List.generate(tabs.length, (i) {
-              final active = i == selectedIndex;
-              final item = tabs[i];
-              return GestureDetector(
-                onTap: () => onSelected(i),
-                behavior: HitTestBehavior.opaque,
-                child: AnimatedContainer(
-                  duration: RLTokens.smooth,
-                  curve: Curves.easeOutCubic,
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
-                  decoration: BoxDecoration(
-                    color: active ? Colors.white : Colors.transparent,
-                    borderRadius: BorderRadius.circular(RLTokens.radiusPill),
-                    boxShadow: active
-                        ? const [
-                            BoxShadow(
-                              color: Color(0x44FFFFFF),
-                              blurRadius: 12,
-                              offset: Offset(0, 2),
-                            ),
-                          ]
-                        : null,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        item.icon,
-                        size: 14,
-                        color: active ? RLTokens.textOnLight : RLTokens.textSecondary,
-                      ),
-                      const SizedBox(width: 5),
-                      Text(
-                        item.label,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 1.0,
-                          color: active ? RLTokens.textOnLight : RLTokens.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            }),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Compact frosted status pill with glowing live indicator dot.
-class StatusDotBadge extends StatelessWidget {
-  final bool online;
-  final String label;
-
-  const StatusDotBadge({
-    super.key,
-    required this.online,
-    required this.label,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final dotColor = online ? RLTokens.accentEmerald : RLTokens.accentAmber;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(RLTokens.radiusPill),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-          decoration: BoxDecoration(
-            color: const Color(0x800B111E),
-            borderRadius: BorderRadius.circular(RLTokens.radiusPill),
-            border: Border.all(color: dotColor.withValues(alpha: 0.42), width: 1),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
+          child: Column(
             children: [
+              const SizedBox(height: 14),
+              // RL Brand Monogram
               Container(
-                width: 7,
-                height: 7,
+                width: 40,
+                height: 40,
                 decoration: BoxDecoration(
-                  color: dotColor,
-                  shape: BoxShape.circle,
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [RLTokens.accentGold, RLTokens.accentCoral],
+                  ),
+                  borderRadius: BorderRadius.circular(11),
                   boxShadow: [
-                    BoxShadow(color: dotColor.withValues(alpha: 0.8), blurRadius: 8),
+                    BoxShadow(
+                      color: RLTokens.accentCoral.withValues(alpha: 0.42),
+                      blurRadius: 14,
+                      offset: const Offset(0, 4),
+                    ),
                   ],
                 ),
-              ),
-              const SizedBox(width: 7),
-              Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.white,
-                    letterSpacing: 0.3,
-                    fontFeatures: [FontFeature.tabularFigures()],
+                alignment: Alignment.center,
+                child: const Text(
+                  'RL',
+                  style: TextStyle(
+                    color: RLTokens.textOnLight,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: -0.6,
                   ),
                 ),
               ),
+
+              const Spacer(),
+
+              // Navigation Icons
+              ...List.generate(items.length, (i) {
+                final item = items[i];
+                final active = i == selectedIndex;
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: GestureDetector(
+                    onTap: () => onSelected(i),
+                    behavior: HitTestBehavior.opaque,
+                    child: SizedBox(
+                      width: 74,
+                      height: 52,
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          // Left glowing active accent bar
+                          Positioned(
+                            left: 0,
+                            child: AnimatedContainer(
+                              duration: RLTokens.smooth,
+                              curve: Curves.easeOutCubic,
+                              width: active ? 3.5 : 0,
+                              height: active ? 28 : 0,
+                              decoration: const BoxDecoration(
+                                color: RLTokens.accentGold,
+                                borderRadius: BorderRadius.horizontal(
+                                  right: Radius.circular(4),
+                                ),
+                              ),
+                            ),
+                          ),
+                          // Icon + Micro-label
+                          AnimatedContainer(
+                            duration: RLTokens.fast,
+                            width: 52,
+                            height: 46,
+                            decoration: BoxDecoration(
+                              color: active ? const Color(0x1FFFFFFF) : Colors.transparent,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Stack(
+                                  clipBehavior: Clip.none,
+                                  children: [
+                                    Icon(
+                                      item.icon,
+                                      size: 20,
+                                      color: active ? Colors.white : RLTokens.textMuted,
+                                    ),
+                                    if (item.hasAlertDot)
+                                      Positioned(
+                                        top: -2,
+                                        right: -4,
+                                        child: Container(
+                                          width: 7,
+                                          height: 7,
+                                          decoration: const BoxDecoration(
+                                            color: RLTokens.accentDanger,
+                                            shape: BoxShape.circle,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  item.label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 8.5,
+                                    fontWeight: active ? FontWeight.w900 : FontWeight.w700,
+                                    letterSpacing: 0.7,
+                                    color: active ? Colors.white : RLTokens.textMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              }),
+
+              const Spacer(),
+
+              // Bottom Discord Shortcut
+              ScaleTap(
+                onTap: onDiscordTap,
+                child: Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: const Color(0x14FFFFFF),
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(color: RLTokens.borderSubtle),
+                  ),
+                  alignment: Alignment.center,
+                  child: const Icon(Icons.forum_rounded, color: RLTokens.textSecondary, size: 18),
+                ),
+              ),
+              const SizedBox(height: 14),
             ],
           ),
         ),
@@ -248,14 +268,14 @@ class StatusDotBadge extends StatelessWidget {
   }
 }
 
-/// Frosted pill segmented selector (for FPS, Graphics, etc.)
-class GlassSegmentedControl<T> extends StatelessWidget {
+/// Editorial segmented selector for FPS / Graphics.
+class EditorialSegmented<T> extends StatelessWidget {
   final List<T> options;
   final T selected;
   final String Function(T) labelBuilder;
   final ValueChanged<T> onChanged;
 
-  const GlassSegmentedControl({
+  const EditorialSegmented({
     super.key,
     required this.options,
     required this.selected,
@@ -268,7 +288,7 @@ class GlassSegmentedControl<T> extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
-        color: RLTokens.glassInner,
+        color: RLTokens.surfaceInset,
         borderRadius: BorderRadius.circular(RLTokens.radiusSm),
         border: Border.all(color: RLTokens.borderSubtle),
       ),
@@ -281,11 +301,10 @@ class GlassSegmentedControl<T> extends StatelessWidget {
               behavior: HitTestBehavior.opaque,
               child: AnimatedContainer(
                 duration: RLTokens.fast,
-                curve: Curves.easeOut,
-                padding: const EdgeInsets.symmetric(vertical: 7),
+                padding: const EdgeInsets.symmetric(vertical: 8),
                 decoration: BoxDecoration(
                   color: active ? Colors.white : Colors.transparent,
-                  borderRadius: BorderRadius.circular(7),
+                  borderRadius: BorderRadius.circular(6),
                 ),
                 alignment: Alignment.center,
                 child: Text(
@@ -294,7 +313,7 @@ class GlassSegmentedControl<T> extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 11,
-                    fontWeight: FontWeight.w800,
+                    fontWeight: FontWeight.w900,
                     color: active ? RLTokens.textOnLight : RLTokens.textSecondary,
                   ),
                 ),

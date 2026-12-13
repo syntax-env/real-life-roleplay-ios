@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'bridge/launcher_bridge.dart';
+import 'screens/crash_log_tab.dart';
 import 'screens/play_tab.dart';
 import 'screens/settings_tab.dart';
 import 'screens/shop_tab.dart';
@@ -29,7 +30,7 @@ class RealLifeLauncherApp extends StatelessWidget {
       theme: ThemeData.dark().copyWith(
         scaffoldBackgroundColor: RLTokens.bgBase,
         colorScheme: const ColorScheme.dark(
-          primary: RLTokens.accentCyan,
+          primary: RLTokens.accentGold,
           secondary: Colors.white,
         ),
       ),
@@ -55,7 +56,7 @@ class _LauncherShellState extends State<LauncherShell>
     super.initState();
     _bgMotion = AnimationController(
       vsync: this,
-      duration: const Duration(seconds: 20),
+      duration: const Duration(seconds: 22),
     )..repeat(reverse: true);
   }
 
@@ -72,11 +73,11 @@ class _LauncherShellState extends State<LauncherShell>
       body: Stack(
         fit: StackFit.expand,
         children: [
-          // Subtle ambient Ken Burns motion on the cinematic background
+          // Ambient Ken Burns cinematic backdrop
           AnimatedBuilder(
             animation: _bgMotion,
             builder: (context, child) {
-              final scale = 1.0 + (_bgMotion.value * 0.055);
+              final scale = 1.0 + (_bgMotion.value * 0.06);
               return Transform.scale(scale: scale, child: child);
             },
             child: Image.asset(
@@ -86,118 +87,126 @@ class _LauncherShellState extends State<LauncherShell>
             ),
           ),
 
-          // Multi-stop atmospheric scrim for crisp WCAG AA+ glass legibility
+          // Directional GTA VI editorial vignette (dark left + bottom, open right artwork)
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.centerLeft,
+                end: Alignment.centerRight,
+                colors: [
+                  Color(0xD907080D),
+                  Color(0x8807080D),
+                  Color(0x2207080D),
+                ],
+                stops: [0.0, 0.48, 1.0],
+              ),
+            ),
+          ),
           const DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: [
-                  Color(0x99050912),
-                  Color(0x28060A13),
-                  Color(0xD8050811),
+                  Color(0x7A07080D),
+                  Color(0x0007080D),
+                  Color(0xDE06070B),
                 ],
-                stops: [0.0, 0.42, 1.0],
+                stops: [0.0, 0.45, 1.0],
               ),
             ),
           ),
 
-          // Main SafeArea Shell
+          // Main Console Layout: Left Sidebar Rail + Right Editorial Stage
           SafeArea(
             child: ValueListenableBuilder<LauncherState>(
               valueListenable: LauncherBridge.instance.state,
               builder: (context, st, _) {
-                final liveLabel = st.serverOnline
-                    ? '${st.onlinePlayers}/${st.maxPlayers}  •  ${st.pingMs}ms'
-                    : 'SERVER READY';
+                final railItems = [
+                  const RailNavItem(label: 'PLAY', icon: Icons.play_arrow_rounded),
+                  const RailNavItem(label: 'STORE', icon: Icons.storefront_rounded),
+                  const RailNavItem(label: 'CONFIG', icon: Icons.tune_rounded),
+                  RailNavItem(
+                    label: 'LOGS',
+                    icon: Icons.bug_report_rounded,
+                    hasAlertDot: st.hasCrashLog,
+                  ),
+                ];
 
-                return Column(
+                return Row(
                   children: [
-                    // Top Bar: Brand Monogram | Center Glass Pill Tabs | Live Status Pill
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
-                      child: Row(
+                    // Left Vertical Console Rail
+                    ConsoleSidebarRail(
+                      selectedIndex: _tabIndex,
+                      onSelected: (i) => setState(() => _tabIndex = i),
+                      items: railItems,
+                      onDiscordTap: () => LauncherBridge.instance.openUrl('https://discord.gg/realliferoleplay'),
+                    ),
+
+                    // Right Editorial Stage
+                    Expanded(
+                      child: Column(
                         children: [
-                          // Left Brand Pill
-                          Expanded(
-                            child: Align(
-                              alignment: Alignment.centerLeft,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Container(
-                                    width: 30,
-                                    height: 30,
-                                    decoration: BoxDecoration(
-                                      color: Colors.white,
-                                      borderRadius: BorderRadius.circular(9),
-                                      boxShadow: const [
-                                        BoxShadow(
-                                          color: Color(0x44FFFFFF),
-                                          blurRadius: 10,
-                                        ),
-                                      ],
-                                    ),
-                                    alignment: Alignment.center,
-                                    child: const Text(
-                                      'RL',
-                                      style: TextStyle(
-                                        color: RLTokens.textOnLight,
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w900,
-                                        letterSpacing: -0.5,
+                          // Top Editorial Telemetry Strip
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(26, 12, 24, 0),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 8,
+                                  height: 8,
+                                  decoration: BoxDecoration(
+                                    color: st.serverOnline ? RLTokens.accentEmerald : RLTokens.accentGold,
+                                    shape: BoxShape.circle,
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: (st.serverOnline ? RLTokens.accentEmerald : RLTokens.accentGold)
+                                            .withValues(alpha: 0.8),
+                                        blurRadius: 8,
                                       ),
-                                    ),
+                                    ],
                                   ),
-                                  const SizedBox(width: 8),
-                                  const Flexible(
-                                    child: Text(
-                                      'REAL LIFE',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w900,
-                                        letterSpacing: 1.6,
-                                      ),
-                                    ),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  st.serverOnline
+                                      ? 'ONLINE  •  ${st.onlinePlayers}/${st.maxPlayers} PLAYERS  •  ${st.pingMs}MS'
+                                      : 'SERVER READY  •  ${st.serverHost}:${st.serverPort}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 1.2,
+                                    fontFeatures: [FontFeature.tabularFigures()],
                                   ),
-                                ],
-                              ),
+                                ),
+                                const Spacer(),
+                                Text(
+                                  '${st.platform.toUpperCase()}  •  v${st.appVersion}',
+                                  style: const TextStyle(
+                                    color: RLTokens.textMuted,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 1.2,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
 
-                          // Center Floating Frosted Tab Bar
-                          GlassTopTabBar(
-                            selectedIndex: _tabIndex,
-                            onSelected: (i) => setState(() => _tabIndex = i),
-                          ),
-
-                          // Right Live Status Pill
+                          // Active Screen
                           Expanded(
-                            child: Align(
-                              alignment: Alignment.centerRight,
-                              child: StatusDotBadge(
-                                online: st.serverOnline,
-                                label: liveLabel,
+                            child: AnimatedSwitcher(
+                              duration: RLTokens.smooth,
+                              switchInCurve: Curves.easeOutCubic,
+                              switchOutCurve: Curves.easeIn,
+                              child: KeyedSubtree(
+                                key: ValueKey<int>(_tabIndex),
+                                child: _buildTab(st),
                               ),
                             ),
                           ),
                         ],
-                      ),
-                    ),
-
-                    // Tab Body
-                    Expanded(
-                      child: AnimatedSwitcher(
-                        duration: RLTokens.smooth,
-                        switchInCurve: Curves.easeOutCubic,
-                        switchOutCurve: Curves.easeIn,
-                        child: KeyedSubtree(
-                          key: ValueKey<int>(_tabIndex),
-                          child: _buildTab(st),
-                        ),
                       ),
                     ),
                   ],
@@ -216,9 +225,14 @@ class _LauncherShellState extends State<LauncherShell>
         return const ShopTab();
       case 2:
         return SettingsTab(state: st);
+      case 3:
+        return const CrashLogTab();
       case 0:
       default:
-        return PlayTab(state: st);
+        return PlayTab(
+          state: st,
+          onOpenCrashLog: () => setState(() => _tabIndex = 3),
+        );
     }
   }
 }
