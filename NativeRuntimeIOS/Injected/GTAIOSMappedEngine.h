@@ -137,6 +137,7 @@ public:
     bool dismissMobileMenuScreens() const;
     bool resumeTouchControls() const;
     bool isMobileMenuOpen() const;
+    bool isAdjustableHudOpen() const;
     int runScriptCommand(uint16_t opcode, const char* fmt, ...) const;
 
     // Camera, HUD, World, Player, Vehicle & Map RP helpers.

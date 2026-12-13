@@ -495,13 +495,24 @@ static BOOL RLIsBikeModel(int modelId) {
 @property(nonatomic, strong) UIButton *micButton;
 @property(nonatomic, assign) NSInteger lastMicVisualState;
 @property(nonatomic, assign) BOOL micEditMode;
+@property(nonatomic, assign) BOOL adjustableHudWasOpen;
+@property(nonatomic, assign) NSInteger editSelectedTarget; // 0=Mic, 1=WeaponSwitch
 @property(nonatomic, assign) CGFloat micButtonSize;
 @property(nonatomic, strong) NSLayoutConstraint *micWidthConstraint;
 @property(nonatomic, strong) NSLayoutConstraint *micHeightConstraint;
 @property(nonatomic, strong) NSLayoutConstraint *micTrailingConstraint;
 @property(nonatomic, strong) NSLayoutConstraint *micCenterYConstraint;
 @property(nonatomic, strong) UIPanGestureRecognizer *micPanGesture;
+@property(nonatomic, strong) UIPinchGestureRecognizer *micPinchGesture;
+@property(nonatomic, assign) CGFloat weaponButtonSize;
+@property(nonatomic, strong) NSLayoutConstraint *weaponWidthConstraint;
+@property(nonatomic, strong) NSLayoutConstraint *weaponHeightConstraint;
+@property(nonatomic, strong) NSLayoutConstraint *weaponTrailingConstraint;
+@property(nonatomic, strong) NSLayoutConstraint *weaponCenterYConstraint;
+@property(nonatomic, strong) UIPanGestureRecognizer *weaponPanGesture;
+@property(nonatomic, strong) UIPinchGestureRecognizer *weaponPinchGesture;
 @property(nonatomic, strong) UIView *micEditBar;
+@property(nonatomic, strong) UIButton *micEditTargetBtn;
 @property(nonatomic, strong) UISlider *micSizeSlider;
 @property(nonatomic, strong) UILabel *micSizeValueLabel;
 @property(nonatomic, strong) UIButton *editVoiceButton;
@@ -1103,12 +1114,15 @@ static BOOL RLIsBikeModel(int modelId) {
     self.micPanGesture = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleMicButtonPan:)];
     self.micPanGesture.enabled = NO;
     [self.micButton addGestureRecognizer:self.micPanGesture];
+    self.micPinchGesture = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(handleMicButtonPinch:)];
+    self.micPinchGesture.enabled = NO;
+    [self.micButton addGestureRecognizer:self.micPinchGesture];
     self.micButton.translatesAutoresizingMaskIntoConstraints = NO;
     self.micButton.layer.zPosition = 10000;
     self.micButton.hidden = YES;
     [window addSubview:self.micButton];
 
-    // --- 3c. Floating Voice Button Edit Bar (Live Resize & Drag, hidden unless Edit Mode active) ---
+    // --- 3c. Floating HUD Button Edit Bar (Live Resize & Drag for Voice Mic + Weapon Switcher) ---
     self.micEditBar = [UIView new];
     self.micEditBar.backgroundColor = [UIColor colorWithRed:0.05 green:0.08 blue:0.15 alpha:0.94];
     self.micEditBar.layer.cornerRadius = 14;
@@ -1119,8 +1133,9 @@ static BOOL RLIsBikeModel(int modelId) {
     self.micEditBar.layer.zPosition = 10005;
     [window addSubview:self.micEditBar];
 
-    UILabel *micEditTitle = [self label:@"MIC" size:11 weight:UIFontWeightBold];
-    micEditTitle.textColor = [UIColor colorWithRed:0.98 green:0.82 blue:0.25 alpha:1.0];
+    self.micEditTargetBtn = [self button:@"MIC" action:@selector(toggleEditSelectedTarget) color:[UIColor colorWithRed:0.20 green:0.30 blue:0.46 alpha:1.0]];
+    self.micEditTargetBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11];
+    [self.micEditTargetBtn setTitleColor:[UIColor colorWithRed:0.98 green:0.82 blue:0.25 alpha:1.0] forState:UIControlStateNormal];
     UIButton *micMinusBtn = [self button:@"−" action:@selector(decreaseMicSize) color:[UIColor colorWithWhite:0.22 alpha:1.0]];
     micMinusBtn.titleLabel.font = [UIFont boldSystemFontOfSize:16];
     self.micSizeSlider = [UISlider new];
@@ -1139,7 +1154,7 @@ static BOOL RLIsBikeModel(int modelId) {
     micDoneBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.5];
 
     UIStackView *micEditStack = [[UIStackView alloc] initWithArrangedSubviews:@[
-        micEditTitle, micMinusBtn, self.micSizeSlider, micPlusBtn, self.micSizeValueLabel, micResetBtn, micDoneBtn
+        self.micEditTargetBtn, micMinusBtn, self.micSizeSlider, micPlusBtn, self.micSizeValueLabel, micResetBtn, micDoneBtn
     ]];
     micEditStack.axis = UILayoutConstraintAxisHorizontal;
     micEditStack.alignment = UIStackViewAlignmentCenter;
@@ -1147,11 +1162,23 @@ static BOOL RLIsBikeModel(int modelId) {
     micEditStack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.micEditBar addSubview:micEditStack];
 
-    // Floating circular Quick Weapon Switcher button (native GTA:SA touch style, right side above aim/combat buttons)
+    // Floating circular Quick Weapon Switcher button (native GTA:SA touch style, draggable & resizable in Edit Mode)
+    CGFloat savedWeaponSize = [defaults objectForKey:@"rl_weapon_size"] ? [defaults floatForKey:@"rl_weapon_size"] : 50.0;
+    if (savedWeaponSize < 36.0 || savedWeaponSize > 100.0) savedWeaponSize = 50.0;
+    self.weaponButtonSize = savedWeaponSize;
+    CGFloat savedWeaponTrailing = [defaults objectForKey:@"rl_weapon_trailing"] ? [defaults floatForKey:@"rl_weapon_trailing"] : -64.0;
+    CGFloat savedWeaponCenterY = [defaults objectForKey:@"rl_weapon_center_y"] ? [defaults floatForKey:@"rl_weapon_center_y"] : -42.0;
+
     self.weaponSwitchButton = [[RLGtaWeaponSwitchButton alloc] initWithFrame:CGRectZero];
     [self.weaponSwitchButton addTarget:self action:@selector(handleWeaponSwitchTap) forControlEvents:UIControlEventTouchUpInside];
+    self.weaponPanGesture = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleWeaponButtonPan:)];
+    self.weaponPanGesture.enabled = NO;
+    [self.weaponSwitchButton addGestureRecognizer:self.weaponPanGesture];
+    self.weaponPinchGesture = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(handleWeaponButtonPinch:)];
+    self.weaponPinchGesture.enabled = NO;
+    [self.weaponSwitchButton addGestureRecognizer:self.weaponPinchGesture];
     self.weaponSwitchButton.translatesAutoresizingMaskIntoConstraints = NO;
-    self.weaponSwitchButton.layer.zPosition = 9998;
+    self.weaponSwitchButton.layer.zPosition = 10000;
     self.weaponSwitchButton.hidden = YES;
     [window addSubview:self.weaponSwitchButton];
 
@@ -1342,6 +1369,10 @@ static BOOL RLIsBikeModel(int modelId) {
     self.micCenterYConstraint = [self.micButton.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor constant:savedMicCenterY];
     self.micWidthConstraint = [self.micButton.widthAnchor constraintEqualToConstant:savedMicSize];
     self.micHeightConstraint = [self.micButton.heightAnchor constraintEqualToConstant:savedMicSize];
+    self.weaponTrailingConstraint = [self.weaponSwitchButton.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:savedWeaponTrailing];
+    self.weaponCenterYConstraint = [self.weaponSwitchButton.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor constant:savedWeaponCenterY];
+    self.weaponWidthConstraint = [self.weaponSwitchButton.widthAnchor constraintEqualToConstant:savedWeaponSize];
+    self.weaponHeightConstraint = [self.weaponSwitchButton.heightAnchor constraintEqualToConstant:savedWeaponSize];
     self.topRightCapsuleWidthConstraint = [self.topRightCapsule.widthAnchor constraintEqualToConstant:188];
 
     [NSLayoutConstraint activateConstraints:@[
@@ -1424,9 +1455,11 @@ static BOOL RLIsBikeModel(int modelId) {
         [micEditStack.trailingAnchor constraintEqualToAnchor:self.micEditBar.trailingAnchor constant:-10],
         [micEditStack.topAnchor constraintEqualToAnchor:self.micEditBar.topAnchor constant:6],
         [micEditStack.bottomAnchor constraintEqualToAnchor:self.micEditBar.bottomAnchor constant:-6],
+        [self.micEditTargetBtn.widthAnchor constraintEqualToConstant:44],
+        [self.micEditTargetBtn.heightAnchor constraintEqualToConstant:30],
         [micMinusBtn.widthAnchor constraintEqualToConstant:30],
         [micMinusBtn.heightAnchor constraintEqualToConstant:30],
-        [self.micSizeSlider.widthAnchor constraintEqualToConstant:130],
+        [self.micSizeSlider.widthAnchor constraintEqualToConstant:124],
         [micPlusBtn.widthAnchor constraintEqualToConstant:30],
         [micPlusBtn.heightAnchor constraintEqualToConstant:30],
         [self.micSizeValueLabel.widthAnchor constraintEqualToConstant:28],
@@ -1435,11 +1468,11 @@ static BOOL RLIsBikeModel(int modelId) {
         [micDoneBtn.widthAnchor constraintEqualToConstant:48],
         [micDoneBtn.heightAnchor constraintEqualToConstant:30],
 
-        // Floating circular Quick Weapon Switcher button (native GTA:SA touch style, right side above aim/combat buttons)
-        [self.weaponSwitchButton.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-64],
-        [self.weaponSwitchButton.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor constant:-42],
-        [self.weaponSwitchButton.widthAnchor constraintEqualToConstant:50],
-        [self.weaponSwitchButton.heightAnchor constraintEqualToConstant:50],
+        // Floating circular Quick Weapon Switcher button (dynamic constraints for live drag & resize)
+        self.weaponTrailingConstraint,
+        self.weaponCenterYConstraint,
+        self.weaponWidthConstraint,
+        self.weaponHeightConstraint,
         [self.killFeedLabel.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-14],
         [self.killFeedLabel.topAnchor constraintEqualToAnchor:self.actionSettingsPill.bottomAnchor constant:8],
         [self.killFeedLabel.widthAnchor constraintLessThanOrEqualToConstant:240],
@@ -1592,10 +1625,15 @@ static BOOL RLIsBikeModel(int modelId) {
 
 - (void)syncPauseMenuOverlayVisibility {
     auto& engine = zonaapple::GTAIOSMappedEngine::shared();
+    const BOOL adjOpen = (self.loadingSceneApplied && engine.isWorldRunning() && engine.isAdjustableHudOpen()) ? YES : NO;
+    if (adjOpen != self.adjustableHudWasOpen) {
+        self.adjustableHudWasOpen = adjOpen;
+        [self setVoiceEditMode:adjOpen];
+    }
     const BOOL menuOpen = (self.loadingSceneApplied && engine.isWorldRunning() && engine.isMobileMenuOpen()) ? YES : NO;
-    if (menuOpen == self.pauseMenuHiddenActive) return;
+    if (menuOpen == self.pauseMenuHiddenActive && !adjOpen) return;
     self.pauseMenuHiddenActive = menuOpen;
-    gRLBootStage = menuOpen ? "mobile_menu_open" : "running";
+    gRLBootStage = adjOpen ? "adjustable_hud" : (menuOpen ? "mobile_menu_open" : "running");
 
     [[RealLifeCefOverlay shared] setAllBrowsersSuppressed:menuOpen];
     self.chatContainer.hidden = menuOpen;
@@ -1610,8 +1648,19 @@ static BOOL RLIsBikeModel(int modelId) {
     self.capsuleCollapseButton.hidden = menuOpen;
     self.actionSettingsPill.hidden = menuOpen;
     const BOOL spawned = (_session && _session->running() && _session->telemetry().spawned) ? YES : NO;
-    self.micButton.hidden = menuOpen ? YES : !spawned;
-    self.weaponSwitchButton.hidden = menuOpen ? YES : !spawned;
+    if (adjOpen) {
+        // Inside GTA:SA's Touch Controls Editor: keep Voice Mic & Weapon Switcher visible and editable!
+        self.micButton.hidden = NO;
+        self.weaponSwitchButton.hidden = NO;
+        self.micEditBar.hidden = NO;
+        [self.hostWindow bringSubviewToFront:self.micButton];
+        [self.hostWindow bringSubviewToFront:self.weaponSwitchButton];
+        [self.hostWindow bringSubviewToFront:self.micEditBar];
+    } else {
+        self.micButton.hidden = menuOpen ? YES : !spawned;
+        self.weaponSwitchButton.hidden = menuOpen ? YES : !spawned;
+        self.micEditBar.hidden = menuOpen ? YES : !self.micEditMode;
+    }
     if (menuOpen) {
         self.killFeedLabel.hidden = YES;
         self.speakerListLabel.hidden = YES;
@@ -1855,9 +1904,10 @@ static void RLSetOpenALMasterGain(float gain) {
             }
         }
         if (menuOpenNow) {
-            strongSelf.micButton.hidden = YES;
-            strongSelf.micEditBar.hidden = YES;
-            strongSelf.weaponSwitchButton.hidden = YES;
+            const BOOL adjOpenNow = hudEng.isAdjustableHudOpen() ? YES : NO;
+            strongSelf.micButton.hidden = !adjOpenNow;
+            strongSelf.micEditBar.hidden = !adjOpenNow;
+            strongSelf.weaponSwitchButton.hidden = !adjOpenNow;
             strongSelf.speakerListLabel.hidden = YES;
             return;
         }
@@ -2242,6 +2292,11 @@ static void RLSetOpenALMasterGain(float gain) {
 }
 
 - (void)handleWeaponSwitchTap {
+    if (self.micEditMode) {
+        self.editSelectedTarget = 1;
+        [self refreshEditBarForSelectedTarget];
+        return;
+    }
     if (self.pauseMenuHiddenActive) return;
     zonaapple::GTAIOSMappedEngine::shared().cycleLocalPlayerWeapon();
     if (@available(iOS 10.0, *)) {
@@ -2480,6 +2535,31 @@ static void RLSetOpenALMasterGain(float gain) {
         : [UIColor colorWithWhite:0.0 alpha:0.95].CGColor;
 }
 
+- (void)refreshEditBarForSelectedTarget {
+    const BOOL isWeapon = (self.editSelectedTarget == 1);
+    CGFloat curSz = isWeapon ? self.weaponButtonSize : self.micButtonSize;
+    [self.micEditTargetBtn setTitle:(isWeapon ? @"GUN" : @"MIC") forState:UIControlStateNormal];
+    self.micSizeSlider.value = (float)curSz;
+    self.micSizeValueLabel.text = [NSString stringWithFormat:@"%.0f", curSz];
+    if (self.micEditMode) {
+        self.micButton.layer.borderColor = (!isWeapon)
+            ? [UIColor colorWithRed:0.98 green:0.80 blue:0.18 alpha:1.0].CGColor
+            : [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:0.90].CGColor;
+        self.weaponSwitchButton.layer.borderWidth = 3.0;
+        self.weaponSwitchButton.layer.borderColor = isWeapon
+            ? [UIColor colorWithRed:0.98 green:0.80 blue:0.18 alpha:1.0].CGColor
+            : [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:0.90].CGColor;
+    } else {
+        self.weaponSwitchButton.layer.borderWidth = 2.8;
+        self.weaponSwitchButton.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.95].CGColor;
+    }
+}
+
+- (void)toggleEditSelectedTarget {
+    self.editSelectedTarget = (self.editSelectedTarget == 0) ? 1 : 0;
+    [self refreshEditBarForSelectedTarget];
+}
+
 - (void)applyMicButtonSize:(CGFloat)newSize save:(BOOL)save {
     CGFloat clamped = MAX(36.0, MIN(100.0, round(newSize)));
     self.micButtonSize = clamped;
@@ -2488,10 +2568,28 @@ static void RLSetOpenALMasterGain(float gain) {
     self.micButton.layer.cornerRadius = clamped * 0.5;
     CGFloat inset = round(clamped * 0.18);
     self.micButton.imageEdgeInsets = UIEdgeInsetsMake(inset, inset, inset, inset);
-    self.micSizeSlider.value = (float)clamped;
-    self.micSizeValueLabel.text = [NSString stringWithFormat:@"%.0f", clamped];
+    if (self.editSelectedTarget == 0) {
+        self.micSizeSlider.value = (float)clamped;
+        self.micSizeValueLabel.text = [NSString stringWithFormat:@"%.0f", clamped];
+    }
     if (save) {
         [NSUserDefaults.standardUserDefaults setFloat:(float)clamped forKey:@"rl_mic_size"];
+        [NSUserDefaults.standardUserDefaults synchronize];
+    }
+}
+
+- (void)applyWeaponButtonSize:(CGFloat)newSize save:(BOOL)save {
+    CGFloat clamped = MAX(36.0, MIN(100.0, round(newSize)));
+    self.weaponButtonSize = clamped;
+    self.weaponWidthConstraint.constant = clamped;
+    self.weaponHeightConstraint.constant = clamped;
+    [self.weaponSwitchButton setNeedsLayout];
+    if (self.editSelectedTarget == 1) {
+        self.micSizeSlider.value = (float)clamped;
+        self.micSizeValueLabel.text = [NSString stringWithFormat:@"%.0f", clamped];
+    }
+    if (save) {
+        [NSUserDefaults.standardUserDefaults setFloat:(float)clamped forKey:@"rl_weapon_size"];
         [NSUserDefaults.standardUserDefaults synchronize];
     }
 }
@@ -2499,22 +2597,30 @@ static void RLSetOpenALMasterGain(float gain) {
 - (void)setVoiceEditMode:(BOOL)enabled {
     self.micEditMode = enabled;
     self.micPanGesture.enabled = enabled;
+    self.micPinchGesture.enabled = enabled;
+    self.weaponPanGesture.enabled = enabled;
+    self.weaponPinchGesture.enabled = enabled;
     self.micEditBar.hidden = !enabled || self.micButton.hidden;
     if (enabled) {
         [self hidePanel];
         auto& voice = zonaapple::SampVoiceIOS::shared();
         if (voice.isTalking()) voice.setTalking(false);
         [self.hostWindow bringSubviewToFront:self.micButton];
+        [self.hostWindow bringSubviewToFront:self.weaponSwitchButton];
         [self.hostWindow bringSubviewToFront:self.micEditBar];
     } else {
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
         [defaults setFloat:(float)self.micButtonSize forKey:@"rl_mic_size"];
         [defaults setFloat:(float)self.micTrailingConstraint.constant forKey:@"rl_mic_trailing"];
         [defaults setFloat:(float)self.micCenterYConstraint.constant forKey:@"rl_mic_center_y"];
+        [defaults setFloat:(float)self.weaponButtonSize forKey:@"rl_weapon_size"];
+        [defaults setFloat:(float)self.weaponTrailingConstraint.constant forKey:@"rl_weapon_trailing"];
+        [defaults setFloat:(float)self.weaponCenterYConstraint.constant forKey:@"rl_weapon_center_y"];
         [defaults synchronize];
     }
     self.lastMicVisualState = -1;
     [self updateVoiceMicButtonVisual];
+    [self refreshEditBarForSelectedTarget];
 }
 
 - (void)enterVoiceEditModeFromPanel {
@@ -2523,34 +2629,57 @@ static void RLSetOpenALMasterGain(float gain) {
 
 - (void)finishVoiceEditMode {
     [self setVoiceEditMode:NO];
-    [self appendChatText:@"[VOICE] Position & size saved." rgba:0x55EE88FFu];
+    [self appendChatText:@"[HUD] Voice & Weapon button layout saved." rgba:0x55EE88FFu];
 }
 
 - (void)handleMicSizeSliderChanged:(UISlider *)slider {
-    [self applyMicButtonSize:slider.value save:YES];
+    if (self.editSelectedTarget == 1) {
+        [self applyWeaponButtonSize:slider.value save:YES];
+    } else {
+        [self applyMicButtonSize:slider.value save:YES];
+    }
 }
 
 - (void)decreaseMicSize {
-    [self applyMicButtonSize:(self.micButtonSize - 4.0) save:YES];
+    if (self.editSelectedTarget == 1) {
+        [self applyWeaponButtonSize:(self.weaponButtonSize - 4.0) save:YES];
+    } else {
+        [self applyMicButtonSize:(self.micButtonSize - 4.0) save:YES];
+    }
 }
 
 - (void)increaseMicSize {
-    [self applyMicButtonSize:(self.micButtonSize + 4.0) save:YES];
+    if (self.editSelectedTarget == 1) {
+        [self applyWeaponButtonSize:(self.weaponButtonSize + 4.0) save:YES];
+    } else {
+        [self applyMicButtonSize:(self.micButtonSize + 4.0) save:YES];
+    }
 }
 
 - (void)resetMicButtonLayout {
     self.micTrailingConstraint.constant = -130.0;
     self.micCenterYConstraint.constant = -8.0;
     [self applyMicButtonSize:50.0 save:NO];
+    self.weaponTrailingConstraint.constant = -64.0;
+    self.weaponCenterYConstraint.constant = -42.0;
+    [self applyWeaponButtonSize:50.0 save:NO];
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     [defaults setFloat:50.0f forKey:@"rl_mic_size"];
     [defaults setFloat:-130.0f forKey:@"rl_mic_trailing"];
     [defaults setFloat:-8.0f forKey:@"rl_mic_center_y"];
+    [defaults setFloat:50.0f forKey:@"rl_weapon_size"];
+    [defaults setFloat:-64.0f forKey:@"rl_weapon_trailing"];
+    [defaults setFloat:-42.0f forKey:@"rl_weapon_center_y"];
     [defaults synchronize];
+    [self refreshEditBarForSelectedTarget];
 }
 
 - (void)handleMicButtonPan:(UIPanGestureRecognizer *)pan {
     if (!self.micEditMode || !self.hostWindow) return;
+    if (self.editSelectedTarget != 0) {
+        self.editSelectedTarget = 0;
+        [self refreshEditBarForSelectedTarget];
+    }
     CGPoint delta = [pan translationInView:self.hostWindow];
     [pan setTranslation:CGPointZero inView:self.hostWindow];
 
@@ -2577,8 +2706,66 @@ static void RLSetOpenALMasterGain(float gain) {
     }
 }
 
+- (void)handleMicButtonPinch:(UIPinchGestureRecognizer *)pinch {
+    if (!self.micEditMode) return;
+    if (self.editSelectedTarget != 0) {
+        self.editSelectedTarget = 0;
+        [self refreshEditBarForSelectedTarget];
+    }
+    CGFloat scaled = self.micButtonSize * pinch.scale;
+    pinch.scale = 1.0;
+    [self applyMicButtonSize:scaled save:(pinch.state == UIGestureRecognizerStateEnded)];
+}
+
+- (void)handleWeaponButtonPan:(UIPanGestureRecognizer *)pan {
+    if (!self.micEditMode || !self.hostWindow) return;
+    if (self.editSelectedTarget != 1) {
+        self.editSelectedTarget = 1;
+        [self refreshEditBarForSelectedTarget];
+    }
+    CGPoint delta = [pan translationInView:self.hostWindow];
+    [pan setTranslation:CGPointZero inView:self.hostWindow];
+
+    CGRect safeFrame = self.hostWindow.safeAreaLayoutGuide.layoutFrame;
+    CGFloat sz = self.weaponButtonSize;
+    CGFloat nextTrailing = self.weaponTrailingConstraint.constant + delta.x;
+    CGFloat nextCenterY = self.weaponCenterYConstraint.constant + delta.y;
+
+    CGFloat minTrailing = -(safeFrame.size.width - sz - 6.0);
+    CGFloat maxTrailing = -6.0;
+    nextTrailing = MAX(minTrailing, MIN(maxTrailing, nextTrailing));
+
+    CGFloat maxHalfY = MAX(0.0, (safeFrame.size.height - sz) * 0.5 - 6.0);
+    nextCenterY = MAX(-maxHalfY, MIN(maxHalfY, nextCenterY));
+
+    self.weaponTrailingConstraint.constant = nextTrailing;
+    self.weaponCenterYConstraint.constant = nextCenterY;
+
+    if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+        [defaults setFloat:(float)nextTrailing forKey:@"rl_weapon_trailing"];
+        [defaults setFloat:(float)nextCenterY forKey:@"rl_weapon_center_y"];
+        [defaults synchronize];
+    }
+}
+
+- (void)handleWeaponButtonPinch:(UIPinchGestureRecognizer *)pinch {
+    if (!self.micEditMode) return;
+    if (self.editSelectedTarget != 1) {
+        self.editSelectedTarget = 1;
+        [self refreshEditBarForSelectedTarget];
+    }
+    CGFloat scaled = self.weaponButtonSize * pinch.scale;
+    pinch.scale = 1.0;
+    [self applyWeaponButtonSize:scaled save:(pinch.state == UIGestureRecognizerStateEnded)];
+}
+
 - (void)toggleVoiceMic {
-    if (self.micEditMode) return;
+    if (self.micEditMode) {
+        self.editSelectedTarget = 0;
+        [self refreshEditBarForSelectedTarget];
+        return;
+    }
     auto& voice = zonaapple::SampVoiceIOS::shared();
     if (!voice.isConnected()) {
         [self appendChatText:@"SampVoice is not connected to this server yet." rgba:0xFFAA44FFu];

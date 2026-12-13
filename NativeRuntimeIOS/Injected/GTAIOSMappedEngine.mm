@@ -1840,6 +1840,14 @@ bool GTAIOSMappedEngine::isMobileMenuOpen() const {
     return count > 0 || pending != nullptr || menu[0x74] != 0;
 }
 
+bool GTAIOSMappedEngine::isAdjustableHudOpen() const {
+    const uintptr_t base = imageBase();
+    if (!base || !isWorldRunning()) return false;
+    // Verified in GTA:SA iOS v2.2.21 ControlsScreen::DoAdjustableHUD (0x1001C0F8C):
+    // Global CAdjustableHUD* pointer lives at RVA 0x0078F050 (non-null while Touch Controls Editor is open).
+    return (*reinterpret_cast<void* const*>(base + 0x0078F050)) != nullptr;
+}
+
 int GTAIOSMappedEngine::runScriptCommand(uint16_t opcode, const char* fmt, ...) const {
     const auto st = validate();
     if (!st.scriptCoreReady || !isWorldRunning()) return 0;
