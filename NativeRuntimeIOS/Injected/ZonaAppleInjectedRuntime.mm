@@ -969,27 +969,38 @@ static BOOL RLIsBikeModel(int modelId) {
     self.fpsLabel.layer.zPosition = 9997;
     [window addSubview:self.fpsLabel];
 
-    // --- 3. Top-Right Frosted Glass HUD Stack (Money Pill -> 4-Icon Capsule -> N + Settings Pill) ---
+    // --- 3. Top-Right Frosted Glass HUD Stack (Unified with Android & Newthings City reference) ---
     auto addFrostedGlassBackdrop = ^(UIView *container, CGFloat cornerRadius, CGFloat borderAlpha) {
-        container.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.18];
+        container.backgroundColor = [UIColor colorWithRed:0.09 green:0.12 blue:0.15 alpha:0.36];
         container.layer.cornerRadius = cornerRadius;
         container.layer.borderWidth = 1.0;
         container.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:borderAlpha].CGColor;
         container.clipsToBounds = YES;
-        UIBlurEffectStyle style = UIBlurEffectStyleLight;
+        UIBlurEffectStyle style = UIBlurEffectStyleDark;
         if (@available(iOS 13.0, *)) {
-            style = UIBlurEffectStyleSystemUltraThinMaterialLight;
+            style = UIBlurEffectStyleSystemUltraThinMaterialDark;
         }
         UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:style]];
-        blur.alpha = 0.72;
+        blur.alpha = 0.34;
         blur.userInteractionEnabled = NO;
         blur.translatesAutoresizingMaskIntoConstraints = NO;
         [container insertSubview:blur atIndex:0];
+
+        // Subtle top-to-bottom glass sheen matching Android TopRightHud::drawGlassPill
+        UIView *sheenHost = [UIView new];
+        sheenHost.userInteractionEnabled = NO;
+        sheenHost.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+        sheenHost.translatesAutoresizingMaskIntoConstraints = NO;
+        [container insertSubview:sheenHost atIndex:1];
         [NSLayoutConstraint activateConstraints:@[
             [blur.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
             [blur.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
             [blur.topAnchor constraintEqualToAnchor:container.topAnchor],
-            [blur.bottomAnchor constraintEqualToAnchor:container.bottomAnchor]
+            [blur.bottomAnchor constraintEqualToAnchor:container.bottomAnchor],
+            [sheenHost.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
+            [sheenHost.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
+            [sheenHost.topAnchor constraintEqualToAnchor:container.topAnchor],
+            [sheenHost.heightAnchor constraintEqualToAnchor:container.heightAnchor multiplier:0.48]
         ]];
     };
 
