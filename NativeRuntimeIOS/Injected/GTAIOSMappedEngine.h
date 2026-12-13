@@ -97,6 +97,10 @@ public:
     bool attachTrailerToCab(int32_t trailerHandle, int32_t cabHandle) const;
     bool detachTrailerFromCab(int32_t trailerHandle, int32_t cabHandle) const;
     bool linkVehicleToInterior(int32_t vehHandle, int interiorId) const;
+    bool getVehicleSirenState(int32_t vehHandle) const;
+    bool setVehicleSirenState(int32_t vehHandle, bool on) const;
+    bool setVehicleNumberPlateForNextCar(int modelId, const char* plate) const;
+    bool setVehicleCollisionEnabled(int32_t vehHandle, bool enabled) const;
 
     // Live local player & vehicle state queries (via CRunningScript opcodes).
     int getLocalPlayerHealth() const;
@@ -111,6 +115,7 @@ public:
     bool isLocalPlayerInAnyVehicle() const;
     int32_t getLocalPlayerVehicleHandle() const;
     bool isLocalPlayerDriverOfVehicle(int32_t vehHandle) const;
+    int getLocalPlayerVehicleSeat(int32_t vehHandle) const;
     bool taskEnterVehicleAsDriver(int32_t vehHandle) const;
     bool taskEnterVehicleAsPassenger(int32_t vehHandle, int seat) const;
     bool taskLeaveVehicle(int32_t vehHandle) const;
@@ -121,6 +126,10 @@ public:
     int32_t getObjectHandle(void* object) const;
     bool attachObjectToPed(void* object, void* ped, float ox, float oy, float oz,
                            float rx, float ry, float rz) const;
+    bool attachObjectToVehicle(void* object, void* vehicle, float ox, float oy, float oz,
+                               float rx, float ry, float rz) const;
+    bool attachObjectToObject(void* object, void* targetObject, float ox, float oy, float oz,
+                              float rx, float ry, float rz) const;
     int removeBuildingInSphere(int32_t modelId, float x, float y, float z, float radius) const;
 
     // Boot state machine & full SA-MP RP script opcode bridge (GTA SA iOS 2.2.21).
@@ -170,6 +179,8 @@ public:
     bool resetPlayerWeapons() const;
     int cycleLocalPlayerWeapon() const;
     bool setPlayerSpecialAction(int action) const;
+    bool applyPedSpecialAction(void* ped, int action) const;
+    bool setPlayerDrunkLevel(int32_t level) const;
     int32_t getPedHandle(void* ped) const;
     bool spectateActorHandle(int32_t actorHandle, int mode = 4) const;
     bool spectateVehicleHandle(int32_t vehHandle, int mode = 3) const;

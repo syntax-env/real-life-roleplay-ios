@@ -1217,6 +1217,44 @@ bool GTAIOSMappedEngine::isLocalPlayerDriverOfVehicle(int32_t vehHandle) const {
     return driver != 0 && driver == actor;
 }
 
+int GTAIOSMappedEngine::getLocalPlayerVehicleSeat(int32_t vehHandle) const {
+    if (!isWorldRunning() || !vehHandle) return 1;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return 1;
+    if (isLocalPlayerDriverOfVehicle(vehHandle)) return 0;
+    for (int seat = 0; seat < 7; ++seat) {
+        int32_t pedHandle = 0;
+        runScriptCommand(0x0432, "iiv", vehHandle, seat, &pedHandle);
+        if (pedHandle != 0 && pedHandle == actor) {
+            return seat + 1; // SA-MP passenger seats are 1-based (1=front-right, 2=rear-left, 3=rear-right)
+        }
+    }
+    return 1;
+}
+
+bool GTAIOSMappedEngine::getVehicleSirenState(int32_t vehHandle) const {
+    if (!isWorldRunning() || !vehHandle) return false;
+    return runScriptCommand(0x0ABD, "i", vehHandle) != 0;
+}
+
+bool GTAIOSMappedEngine::setVehicleSirenState(int32_t vehHandle, bool on) const {
+    if (!isWorldRunning() || !vehHandle) return false;
+    runScriptCommand(0x0397, "ii", vehHandle, on ? 1 : 0);
+    return true;
+}
+
+bool GTAIOSMappedEngine::setVehicleNumberPlateForNextCar(int modelId, const char* plate) const {
+    if (!isWorldRunning() || modelId < 400 || modelId > 611 || !plate || !plate[0]) return false;
+    runScriptCommand(0x0674, "is", modelId, plate);
+    return true;
+}
+
+bool GTAIOSMappedEngine::setVehicleCollisionEnabled(int32_t vehHandle, bool enabled) const {
+    if (!isWorldRunning() || !vehHandle) return false;
+    runScriptCommand(0x099A, "ii", vehHandle, enabled ? 1 : 0);
+    return true;
+}
+
 bool GTAIOSMappedEngine::taskEnterVehicleAsDriver(int32_t vehHandle) const {
     if (!isWorldRunning() || !vehHandle) return false;
     int32_t actor = getLocalPlayerActorHandle();
@@ -1318,6 +1356,7 @@ int32_t GTAIOSMappedEngine::getObjectHandle(void* object) const {
     if (diff % kObjectPoolStride != 0) return 0;
     const int32_t idx = static_cast<int32_t>(diff / kObjectPoolStride);
     if (idx < 0 || idx >= size) return 0;
+    if ((flags[idx] & 0x80u) != 0) return 0; // freed pool slot
     return (idx << 8) | static_cast<int32_t>(flags[idx]);
 }
 
@@ -1328,6 +1367,28 @@ bool GTAIOSMappedEngine::attachObjectToPed(void* object, void* ped, float ox, fl
     const int32_t pedHandle = getPedHandle(ped);
     if (!objHandle || !pedHandle) return false;
     runScriptCommand(0x069B, "iiffffff", objHandle, pedHandle,
+                     (double)ox, (double)oy, (double)oz, (double)rx, (double)ry, (double)rz);
+    return true;
+}
+
+bool GTAIOSMappedEngine::attachObjectToVehicle(void* object, void* vehicle, float ox, float oy, float oz,
+                                               float rx, float ry, float rz) const {
+    if (!isWorldRunning() || !object || !vehicle) return false;
+    const int32_t objHandle = getObjectHandle(object);
+    const int32_t vehHandle = getVehicleHandle(vehicle);
+    if (!objHandle || !vehHandle) return false;
+    runScriptCommand(0x0681, "iiffffff", objHandle, vehHandle,
+                     (double)ox, (double)oy, (double)oz, (double)rx, (double)ry, (double)rz);
+    return true;
+}
+
+bool GTAIOSMappedEngine::attachObjectToObject(void* object, void* targetObject, float ox, float oy, float oz,
+                                              float rx, float ry, float rz) const {
+    if (!isWorldRunning() || !object || !targetObject || object == targetObject) return false;
+    const int32_t objHandle = getObjectHandle(object);
+    const int32_t targetHandle = getObjectHandle(targetObject);
+    if (!objHandle || !targetHandle) return false;
+    runScriptCommand(0x069A, "iiffffff", objHandle, targetHandle,
                      (double)ox, (double)oy, (double)oz, (double)rx, (double)ry, (double)rz);
     return true;
 }
@@ -2246,13 +2307,102 @@ bool GTAIOSMappedEngine::setPlayerSpecialAction(int action) const {
     if (!isWorldRunning() || isMobileMenuOpen()) return false;
     int32_t actor = getLocalPlayerActorHandle();
     if (!actor) return false;
-    if (action == 2) {
-        runScriptCommand(0x07A7, "i", actor); // TASK_JETPACK
-    } else if (action == 10) {
-        runScriptCommand(0x05C4, "ii", actor, 10000); // TASK_HANDS_UP
-    } else if (action == 0) {
-        runScriptCommand(0x0792, "i", actor); // CLEAR_CHAR_TASKS_IMMEDIATELY
+    switch (action) {
+        case 0:
+            runScriptCommand(0x0792, "i", actor); // CLEAR_CHAR_TASKS_IMMEDIATELY
+            break;
+        case 2:
+            runScriptCommand(0x07A7, "i", actor); // TASK_JETPACK
+            break;
+        case 5:
+            applyLocalAnimation("DANCING", "dance_loop", 4.0f, true, false, false, false, 0);
+            break;
+        case 6:
+            applyLocalAnimation("DANCING", "DAN_Left_A", 4.0f, true, false, false, false, 0);
+            break;
+        case 7:
+            applyLocalAnimation("DANCING", "DAN_Down_A", 4.0f, true, false, false, false, 0);
+            break;
+        case 8:
+            applyLocalAnimation("DANCING", "DAN_Loop_A", 4.0f, true, false, false, false, 0);
+            break;
+        case 10:
+            runScriptCommand(0x05C4, "ii", actor, 10000); // TASK_HANDS_UP
+            break;
+        case 11:
+            applyLocalAnimation("PED", "phone_talk", 4.0f, true, false, false, false, 0);
+            break;
+        case 12:
+            applyLocalAnimation("PED", "SEAT_idle", 4.0f, true, false, false, false, 0);
+            break;
+        case 20:
+        case 22:
+        case 23:
+            applyLocalAnimation("BAR", "dnk_stndM_loop", 4.0f, true, false, false, false, 0);
+            break;
+        case 21:
+            applyLocalAnimation("SMOKING", "M_smkstnd_loop", 4.0f, true, false, false, false, 0);
+            break;
+        case 24:
+            applyLocalAnimation("PED", "handsup", 4.0f, false, false, false, true, 0);
+            break;
+        case 25:
+            applyLocalAnimation("CARRY", "crry_prtial", 4.0f, false, false, false, true, 0);
+            break;
+        case 68:
+            applyLocalAnimation("PAULNMAC", "Piss_loop", 4.0f, true, false, false, false, 0);
+            break;
+        default:
+            break;
     }
+    return true;
+}
+
+bool GTAIOSMappedEngine::applyPedSpecialAction(void* ped, int action) const {
+    if (!isWorldRunning() || !ped) return false;
+    switch (action) {
+        case 0:
+            return clearPedAnimations(ped);
+        case 1:
+            return applyPedAnimation(ped, "PED", "weapon_crouch", 4.0f, true, true, true, false, 0);
+        case 5:
+            return applyPedAnimation(ped, "DANCING", "dance_loop", 4.0f, true, true, true, false, 0);
+        case 6:
+            return applyPedAnimation(ped, "DANCING", "DAN_Left_A", 4.0f, true, true, true, false, 0);
+        case 7:
+            return applyPedAnimation(ped, "DANCING", "DAN_Down_A", 4.0f, true, true, true, false, 0);
+        case 8:
+            return applyPedAnimation(ped, "DANCING", "DAN_Loop_A", 4.0f, true, true, true, false, 0);
+        case 10:
+            return applyPedAnimation(ped, "ROB_BANK", "SHP_HandsUp_Scr", 4.0f, false, true, true, true, 0);
+        case 11:
+            return applyPedAnimation(ped, "PED", "phone_talk", 4.0f, true, true, true, false, 0);
+        case 12:
+            return applyPedAnimation(ped, "PED", "SEAT_idle", 4.0f, true, true, true, false, 0);
+        case 20:
+        case 22:
+        case 23:
+            return applyPedAnimation(ped, "BAR", "dnk_stndM_loop", 4.0f, true, true, true, false, 0);
+        case 21:
+            return applyPedAnimation(ped, "SMOKING", "M_smkstnd_loop", 4.0f, true, true, true, false, 0);
+        case 24:
+            return applyPedAnimation(ped, "PED", "handsup", 4.0f, false, true, true, true, 0);
+        case 25:
+            return applyPedAnimation(ped, "CARRY", "crry_prtial", 4.0f, false, true, true, true, 0);
+        case 68:
+            return applyPedAnimation(ped, "PAULNMAC", "Piss_loop", 4.0f, true, true, true, false, 0);
+        default:
+            return false;
+    }
+}
+
+bool GTAIOSMappedEngine::setPlayerDrunkLevel(int32_t level) const {
+    if (!isWorldRunning()) return false;
+    int32_t clamped = std::max<int32_t>(0, std::min<int32_t>(level, 50000));
+    // SA-MP drunk level 0..50000 -> GTA visual intensity 0..255 (active above 2000)
+    int visual = (clamped > 2000) ? std::min(255, (int)((clamped - 2000) / 188)) : 0;
+    runScriptCommand(0x052C, "ii", 0, visual); // SET_PLAYER_DRUNKENNESS
+    runScriptCommand(0x03FD, "ii", 0, visual); // SET_PLAYER_DRUNK_HANDLING
     return true;
 }
 
