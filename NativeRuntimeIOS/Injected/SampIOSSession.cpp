@@ -2710,15 +2710,15 @@ struct SampIOSSession::Impl {
             uint8_t txdLen = 0, texLen = 0;
             uint32_t color = 0;
             if (!bs.Read(modelId) || !bs.Read(txdLen)) return;
-            if (txdLen > 0) bs.IgnoreBytes(txdLen);
+            if (txdLen > 0) bs.IgnoreBits(static_cast<int>(txdLen) * 8);
             if (!bs.Read(texLen)) return;
-            if (texLen > 0) bs.IgnoreBytes(texLen);
+            if (texLen > 0) bs.IgnoreBits(static_cast<int>(texLen) * 8);
             (void)bs.Read(color);
         } else if (matType == 2) {
             uint8_t matSize = 0, fontLen = 0, fontSize = 0, bold = 0, align = 0;
             uint32_t fontColor = 0, bgColor = 0;
             if (!bs.Read(matSize) || !bs.Read(fontLen)) return;
-            if (fontLen > 0) bs.IgnoreBytes(fontLen);
+            if (fontLen > 0) bs.IgnoreBits(static_cast<int>(fontLen) * 8);
             if (!bs.Read(fontSize) || !bs.Read(bold) || !bs.Read(fontColor) || !bs.Read(bgColor) || !bs.Read(align)) return;
             char textBuf[2048] = {};
             if (stringCompressor) stringCompressor->DecodeString(textBuf, sizeof(textBuf) - 1, &bs);
