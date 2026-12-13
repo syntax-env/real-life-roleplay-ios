@@ -590,19 +590,22 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
         WKWebView *oldWv = self.browsers[key];
         NSString *savedUrl = self.browserUrls[key];
         if (!oldWv || !savedUrl.length) continue;
+        // Never rebuild logically hidden (closed) browsers on resume — prevents old/closed UIs
+        // from flashing or reloading when returning from another app or pause menu.
+        BOOL hidden = [self.logicalHiddenBrowsers containsObject:key];
+        if (hidden) continue;
         UIWindow *host = [oldWv.superview isKindOfClass:UIWindow.class] ? (UIWindow *)oldWv.superview : fallbackHost;
         if (!host) continue;
         // Detach evicted WKWebView (iOS purges CALayerHost IOSurfaces on backgrounding
         // even when document.readyState still returns "complete") and attach a fresh one
-        // in the exact same host UIWindow while preserving all cached CEF state events.
+        // in the exact same host UIWindow while preserving active CEF state events.
         [oldWv.configuration.userContentController removeScriptMessageHandlerForName:@"rlCef"];
         oldWv.navigationDelegate = nil;
         [oldWv stopLoading];
         [oldWv removeFromSuperview];
-        BOOL hidden = [self.logicalHiddenBrowsers containsObject:key];
         BOOL focused = [self.logicalFocusedBrowsers containsObject:key];
         [self.needsEventReplay addObject:key];
-        [self attachFreshWebViewSync:key.integerValue url:savedUrl focused:focused hidden:hidden inWindow:host];
+        [self attachFreshWebViewSync:key.integerValue url:savedUrl focused:focused hidden:NO inWindow:host];
     }
 }
 
@@ -669,15 +672,46 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
         NSMutableDictionary<NSString *, NSString *> *map = self.lastEventScripts[k];
         NSMutableArray<NSString *> *order = self.lastEventOrder[k];
         if (map && order && cacheKey.length > 0) {
-            if (!map[cacheKey]) {
-                if (order.count >= 128) {
+            NSString *lowerEv = evKey.lowercaseString;
+            // Never cache one-shot notifications/toasts/sounds so returning from background never replays old popups.
+            BOOL isTransient = ([lowerEv containsString:@"toast"] ||
+                                [lowerEv containsString:@"notify"] ||
+                                [lowerEv containsString:@"popup"] ||
+                                [lowerEv containsString:@"x_new"] ||
+                                [lowerEv containsString:@"x_error"] ||
+                                [lowerEv containsString:@"smsrecv"] ||
+                                [lowerEv containsString:@"sound"]);
+            // When a UI closes/hides, purge any cached open/show/commit events for that browser
+            // so returning from pause/another app never re-opens a closed UI!
+            BOOL isCloseEvent = ([lowerEv hasSuffix:@":close"] || [lowerEv hasSuffix:@":hide"] ||
+                                 [lowerEv isEqualToString:@"close"] || [lowerEv isEqualToString:@"hide"]);
+            if (isCloseEvent) {
+                NSMutableArray<NSString *> *toRemove = [NSMutableArray new];
+                for (NSString *existing in order) {
+                    NSString *le = existing.lowercaseString;
+                    if ([le containsString:@":open"] || [le containsString:@":show"] ||
+                        [le containsString:@":commit"] || [le isEqualToString:@"open"] ||
+                        [le isEqualToString:@"show"]) {
+                        [toRemove addObject:existing];
+                    }
+                }
+                for (NSString *rem in toRemove) {
+                    [order removeObject:rem];
+                    [map removeObjectForKey:rem];
+                }
+            }
+            if (!isTransient) {
+                if (map[cacheKey]) {
+                    // Move updated event to the end so chronological replay order is always accurate.
+                    [order removeObject:cacheKey];
+                } else if (order.count >= 128) {
                     NSString *oldest = order.firstObject;
                     [order removeObjectAtIndex:0];
                     if (oldest) [map removeObjectForKey:oldest];
                 }
                 [order addObject:cacheKey];
+                map[cacheKey] = js;
             }
-            map[cacheKey] = js;
         }
     });
     [self evalJS:browserId script:js];
@@ -740,18 +774,6 @@ static NSString *RLRewriteCefUrl(NSString *rawUrl) {
                 [webView evaluateJavaScript:js completionHandler:nil];
             }
         }
-        // Second replay pass after 0.35s for SPAs / async ES modules that finish mounting after load.
-        __weak RealLifeCefOverlay *weakSelf = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            RealLifeCefOverlay *strongSelf = weakSelf;
-            if (!strongSelf || strongSelf.browsers[k] != webView) return;
-            for (NSString *evName in order) {
-                NSString *js = map[evName];
-                if (js.length > 0) {
-                    [webView evaluateJavaScript:js completionHandler:nil];
-                }
-            }
-        });
     }
     NSMutableArray<NSString *> *q = self.pendingScripts[k];
     if (q.count > 0) {
