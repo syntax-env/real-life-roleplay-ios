@@ -5191,31 +5191,37 @@ struct SampIOSSession::Impl {
                     engine.givePedWeapon(ped, currentWeapon, 9999);
                 }
                 if (applyLocomotionAnim) {
+                    // CRITICAL: lockX=true, lockY=true sets ANIM_FLAG_TRANSLATE_X | ANIM_FLAG_TRANSLATE_Y
+                    // in GTA:SA TASK_PLAY_ANIM (0x0812), matching Android CPlayerPed::PlayAnimationFromIndex
+                    // (playerped.cpp:484). This extracts root-bone X/Y translation out of the RenderWare
+                    // skeleton so the 3D body stays locked directly under the ped's matrix/nametag instead
+                    // of flying 3m forward and snapping back on every loop wrap, while onPreRenderRemotePeds()
+                    // drives the exact smooth interpolated world position every RenderScene frame.
                     switch (targetMode) {
                         case 1:
-                            engine.applyPedAnimation(ped, "PED", "walk_player", 4.0f, true, false, false, false, 0);
+                            engine.applyPedAnimation(ped, "PED", "walk_player", 4.0f, true, true, true, false, 0);
                             break;
                         case 2:
-                            engine.applyPedAnimation(ped, "PED", "run_player", 4.0f, true, false, false, false, 0);
+                            engine.applyPedAnimation(ped, "PED", "run_player", 4.0f, true, true, true, false, 0);
                             break;
                         case 3:
-                            engine.applyPedAnimation(ped, "PED", "sprint_civi", 4.0f, true, false, false, false, 0);
+                            engine.applyPedAnimation(ped, "PED", "sprint_civi", 4.0f, true, true, true, false, 0);
                             break;
                         case 4:
-                            engine.applyPedAnimation(ped, "PED", "weapon_crouch", 4.1f, true, false, false, true, 0);
+                            engine.applyPedAnimation(ped, "PED", "weapon_crouch", 4.1f, true, true, true, true, 0);
                             break;
                         case 5:
-                            engine.applyPedAnimation(ped, "PED", "jump_glide", 4.1f, false, false, false, false, 450);
+                            engine.applyPedAnimation(ped, "PED", "jump_glide", 4.1f, false, true, true, false, 450);
                             break;
                         case 6:
-                            engine.applyPedAnimation(ped, "PED", "fighta_1", 4.1f, false, false, false, false, 420);
+                            engine.applyPedAnimation(ped, "PED", "fighta_1", 4.1f, false, true, true, false, 420);
                             break;
                         case 8:
-                            engine.applyPedAnimation(ped, "PED", "Gun_stand", 4.0f, true, false, false, true, 0);
+                            engine.applyPedAnimation(ped, "PED", "Gun_stand", 4.0f, true, true, true, true, 0);
                             break;
                         case 9:
                             if (!syncedLib.empty() && !syncedName.empty()) {
-                                engine.applyPedAnimation(ped, syncedLib.c_str(), syncedName.c_str(), syncedDelta, true, false, false, false, 0);
+                                engine.applyPedAnimation(ped, syncedLib.c_str(), syncedName.c_str(), syncedDelta, true, true, true, false, 0);
                             }
                             break;
                         default:
