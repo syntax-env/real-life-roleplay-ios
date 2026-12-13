@@ -843,7 +843,8 @@ void* GTAIOSMappedEngine::createRemoteCivilianPed(int model, int pedType, const 
         runScriptCommand(0x0619, "ii", actor, 1);     // SET_CHAR_STAY_IN_SAME_PLACE(actor, true)
         runScriptCommand(0x0446, "ii", actor, 0);     // SET_CHAR_SUFFERS_CRITICAL_HITS(actor, false)
         runScriptCommand(0x0792, "i", actor);         // CLEAR_CHAR_TASKS_IMMEDIATELY
-        runScriptCommand(0x05BA, "ii", actor, -1);    // TASK_STAND_STILL
+        // Lock remote ped into clean SA-MP PED:idle_stance (blocks all singleplayer NPC idle anims & wandering).
+        runScriptCommand(0x0812, "issfiiiii", actor, "idle_stance", "PED", 4.0, 1, 0, 0, 0, 0);
     }
     return ped;
 }
@@ -2338,8 +2339,10 @@ bool GTAIOSMappedEngine::clearPedAnimations(void* ped) const {
     if (!isWorldRunning() || isMobileMenuOpen() || !ped) return false;
     const int32_t actor = getPedHandle(ped);
     if (!actor) return false;
-    runScriptCommand(0x0792, "i", actor);      // CLEAR_CHAR_TASKS_IMMEDIATELY
-    runScriptCommand(0x05BA, "ii", actor, -1); // TASK_STAND_STILL (blocks CCivilianPed wander/walk-in-place)
+    runScriptCommand(0x0792, "i", actor); // CLEAR_CHAR_TASKS_IMMEDIATELY
+    // Return directly to clean SA-MP PED:idle_stance instead of TASK_STAND_STILL so CCivilianPed
+    // never plays singleplayer NPC idle/fidget/gang/civilian animations.
+    runScriptCommand(0x0812, "issfiiiii", actor, "idle_stance", "PED", 4.0, 1, 0, 0, 0, 0);
     return true;
 }
 

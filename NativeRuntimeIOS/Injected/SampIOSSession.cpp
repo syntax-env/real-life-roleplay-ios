@@ -27,6 +27,7 @@
 #include "RealLifeEffectsIOS.h"
 #include "PedClothesIOS.h"
 #include "WeaponSkinIOS.h"
+#include "SampAnimTableIOS.h"
 extern "C" void RLStartOmpCef(const char* host, uint16_t gamePort, int32_t playerId);
 extern "C" void RLStopOmpCef(void);
 extern "C" void RLShowGameText(const char* text, int durationMs);
@@ -429,7 +430,8 @@ struct SampIOSSession::Impl {
         float lastBulletPosX = 0.0f, lastBulletPosY = 0.0f, lastBulletPosZ = 0.0f;
         float lastBulletOffsetX = 0.0f, lastBulletOffsetY = 0.0f, lastBulletOffsetZ = 0.0f;
         int64_t lastBulletMs = 0;
-        uint8_t animMode = 0; // 0=idle, 1=walk, 2=run, 3=sprint, 4=crouch, 5=jump, 6=melee, 7=custom
+        uint8_t animMode = 0; // 0=idle, 1=walk, 2=run, 3=sprint, 4=crouch, 5=jump, 6=melee, 7=rpc_custom, 8=aim, 9=sync_anim
+        uint16_t syncedAnimId = 0;
         float smoothedSpeed = 0.0f;
         int64_t lastSyncMs = 0;
         int64_t lastAnimChangeMs = 0;
@@ -663,6 +665,11 @@ struct SampIOSSession::Impl {
     std::chrono::steady_clock::time_point lastWorldEnvSync{};
     bool hasPendingControllable = false;
     bool pendingControllable = true;
+    // Active local player custom animation (from RPC_ApplyAnimation) to broadcast in ID_PLAYER_SYNC.
+    uint16_t localCustomAnimId = 0;
+    uint16_t localCustomAnimFlags = 0x0004u;
+    int64_t localCustomAnimUntilMs = 0;
+    bool localCustomAnimFreeze = false;
 
     int rpcInitGame = kRpcInitGame;
     int rpcClientJoin = kRpcClientJoin;
@@ -2230,6 +2237,19 @@ struct SampIOSSession::Impl {
 #if defined(__APPLE__)
         std::string lib(libBuf), name(nameBuf);
         if (playerId == localId) {
+            const uint16_t animIdx = findSampAnimId(lib.c_str(), name.c_str());
+            if (animIdx > 0) {
+                const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count();
+                const uint8_t dByte = static_cast<uint8_t>(std::max(1.0f, std::min(255.0f, delta)));
+                localCustomAnimId = animIdx;
+                localCustomAnimFlags = static_cast<uint16_t>(dByte); // bit 15 = 0 -> explicit synced anim for PC & Android
+                const int64_t holdMs = (timeMs > 0)
+                    ? static_cast<int64_t>(timeMs)
+                    : ((loop || freeze) ? 600000LL : 2500LL);
+                localCustomAnimUntilMs = nowMs + holdMs;
+                localCustomAnimFreeze = freeze;
+            }
             runOnMainSync([lib, name, delta, loop, lockX, lockY, freeze, timeMs] {
                 GTAIOSMappedEngine::shared().applyLocalAnimation(
                     lib.c_str(), name.c_str(), delta, loop, lockX, lockY, freeze, static_cast<int>(timeMs));
@@ -2241,6 +2261,7 @@ struct SampIOSSession::Impl {
                 const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now().time_since_epoch()).count();
                 it->second.animMode = 7;
+                it->second.syncedAnimId = 0;
                 const int64_t holdMs = (timeMs > 0)
                     ? static_cast<int64_t>(timeMs)
                     : ((loop || freeze) ? 600000LL : 2500LL);
@@ -2264,12 +2285,16 @@ struct SampIOSSession::Impl {
         { std::lock_guard<std::mutex> lock(mutex); localId = current.localPlayerId; }
 #if defined(__APPLE__)
         if (playerId == localId) {
+            localCustomAnimId = 0;
+            localCustomAnimUntilMs = 0;
+            localCustomAnimFreeze = false;
             runOnMainSync([] { GTAIOSMappedEngine::shared().clearLocalAnimations(); });
         } else {
             auto it = remotePeds.find(playerId);
             if (it != remotePeds.end() && it->second.ped) {
                 void* ped = it->second.ped;
                 it->second.animMode = 0;
+                it->second.syncedAnimId = 0;
                 it->second.customAnimUntilMs = 0;
                 runOnMainSync([ped] { GTAIOSMappedEngine::shared().clearPedAnimations(ped); });
             }
@@ -4998,16 +5023,36 @@ struct SampIOSSession::Impl {
         const bool animIsWalk = (syncAnimId >= 1256 && syncAnimId <= 1273) || (syncAnimId >= 1281 && syncAnimId <= 1285);
         const bool animIsRun = (syncAnimId >= 1222 && syncAnimId <= 1236) || (syncAnimId >= 1276 && syncAnimId <= 1280);
         const bool animIsSprint = (syncAnimId >= 1246 && syncAnimId <= 1248);
+        const bool animIsCrouch = (syncAnimId == 1274);
+        const bool animFlagDefault = ((syncAnim >> 31) != 0);
+        const bool animIsBasicLocomotion = animIsIdle || animIsWalk || animIsRun || animIsSprint || animIsCrouch;
+
+        // Detect synced non-locomotion SA-MP animations (e.g. /sit, /dance, /handsup, /wave, swim, climb, fall)
+        std::string syncedLib, syncedName;
+        bool hasCustomSyncAnim = false;
+        float syncedDelta = 4.0f;
+        if (hasAnim && syncAnimId >= 1 && syncAnimId <= kSampAnimCount && !animIsBasicLocomotion) {
+            if (lookupSampAnimById(syncAnimId, syncedLib, syncedName)) {
+                const bool isNonPedLib = (strcasecmp(syncedLib.c_str(), "PED") != 0);
+                if (!animFlagDefault || isNonPedLib) {
+                    hasCustomSyncAnim = true;
+                    const uint8_t dByte = static_cast<uint8_t>((syncAnim >> 16) & 0xFFu);
+                    if (dByte >= 1 && dByte <= 32) syncedDelta = static_cast<float>(dByte);
+                }
+            }
+        }
 
         const uint8_t curMode = it->second.animMode;
         const bool wasMoving = (curMode >= 1 && curMode <= 3);
         const bool explicitlyIdle = animIsIdle && !stickMoved && netSpeed < 0.02f;
-        const bool moving = !explicitlyIdle && (
+        const bool moving = !explicitlyIdle && !hasCustomSyncAnim && (
             animIsWalk || animIsRun || animIsSprint ||
             (wasMoving ? ((horizSpeed > 0.012f) || stickMoved) : ((horizSpeed > 0.022f) || stickMoved)));
 
         uint8_t targetMode = 0;
-        if (firePressed && currentWeapon <= 15) {
+        if (hasCustomSyncAnim) {
+            targetMode = 9; // authoritative SA-MP synced animation from ID_PLAYER_SYNC
+        } else if (firePressed && currentWeapon <= 15) {
             targetMode = 6; // melee / fist / pool cue swing
         } else if ((firePressed || aimPressed) && currentWeapon >= 22 && currentWeapon <= 38) {
             targetMode = crouchPressed ? 4 : 8; // firearm aim/shoot stance (crouched or standing)
@@ -5029,11 +5074,11 @@ struct SampIOSSession::Impl {
             } else {
                 targetMode = 2;
             }
-        } else if (crouchPressed) {
+        } else if (crouchPressed || animIsCrouch) {
             targetMode = 4;
         }
 
-        if (targetMode == 0) {
+        if (targetMode == 0 || targetMode == 9) {
             it->second.vx = 0.0f;
             it->second.vy = 0.0f;
             it->second.vz = 0.0f;
@@ -5046,10 +5091,18 @@ struct SampIOSSession::Impl {
         const bool bothLocomotion = (curMode >= 1 && curMode <= 3 && targetMode >= 1 && targetMode <= 3);
         if (it->second.animMode == 7 && nowMs < it->second.customAnimUntilMs && targetMode == 0) {
             targetMode = 7;
+        } else if (targetMode == 9) {
+            if (it->second.animMode != 9 || it->second.syncedAnimId != syncAnimId) {
+                applyLocomotionAnim = true;
+                it->second.animMode = 9;
+                it->second.syncedAnimId = syncAnimId;
+                it->second.lastAnimChangeMs = nowMs;
+            }
         } else if (targetMode != it->second.animMode &&
                    (!bothLocomotion || (nowMs - it->second.lastAnimChangeMs) >= 120)) {
             applyLocomotionAnim = true;
             it->second.animMode = targetMode;
+            it->second.syncedAnimId = 0;
             it->second.lastAnimChangeMs = nowMs;
         } else if (targetMode == 6 && (nowMs - it->second.lastAnimChangeMs) >= 420) {
             // Re-trigger melee swing while fire key is held
@@ -5076,7 +5129,7 @@ struct SampIOSSession::Impl {
         }
 
         if (snapTransform || weaponChanged || applyLocomotionAnim || wasInVehicle) {
-            runOnMainSync([ped, pos, heading, snapTransform, currentWeapon, weaponChanged, applyLocomotionAnim, targetMode, wasInVehicle] {
+            runOnMainSync([ped, pos, heading, snapTransform, currentWeapon, weaponChanged, applyLocomotionAnim, targetMode, wasInVehicle, syncedLib, syncedName, syncedDelta] {
                 auto& engine = GTAIOSMappedEngine::shared();
                 if (wasInVehicle) {
                     engine.removePedFromVehicle(ped, pos.x, pos.y, pos.z);
@@ -5110,6 +5163,11 @@ struct SampIOSSession::Impl {
                             break;
                         case 8:
                             engine.applyPedAnimation(ped, "PED", "Gun_stand", 4.0f, true, false, false, true, 0);
+                            break;
+                        case 9:
+                            if (!syncedLib.empty() && !syncedName.empty()) {
+                                engine.applyPedAnimation(ped, syncedLib.c_str(), syncedName.c_str(), syncedDelta, true, false, false, false, 0);
+                            }
                             break;
                         default:
                             engine.clearPedAnimations(ped);
@@ -5446,16 +5504,30 @@ struct SampIOSSession::Impl {
             sync.currentWeapon = weapWithEx;
             sync.specialAction = localSpecialAction;
             sync.moveX = vx; sync.moveY = vy; sync.moveZ = vz;
-            // Populate exact SA-MP 0.3.7 anim ID so PC, Android & iOS peers see exact posture.
-            uint16_t outAnimId = 1189; // PED:idle_stance
-            if (localCrouching) {
-                outAnimId = 1274; // PED:weapon_crouch
-            } else if (isMovingState) {
-                if (localMoveState == 4) outAnimId = 1266;        // PED:walk_player
-                else if (localMoveState == 7) outAnimId = 1246;   // PED:sprint_civi
-                else outAnimId = 1231;                            // PED:run_player
+            // Populate exact SA-MP 0.3.7 anim ID so PC, Android & iOS peers see exact posture & custom anims.
+            const int64_t syncNowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                now.time_since_epoch()).count();
+            if (localCustomAnimId > 0) {
+                if (syncNowMs >= localCustomAnimUntilMs ||
+                    (!localCustomAnimFreeze && (horizSpeed > 0.04f || vz > 0.08f))) {
+                    localCustomAnimId = 0;
+                    localCustomAnimUntilMs = 0;
+                    localCustomAnimFreeze = false;
+                }
             }
-            sync.animation = (0x8004u << 16) | static_cast<uint32_t>(outAnimId);
+            if (localCustomAnimId > 0) {
+                sync.animation = (static_cast<uint32_t>(localCustomAnimFlags) << 16) | static_cast<uint32_t>(localCustomAnimId);
+            } else {
+                uint16_t outAnimId = 1189; // PED:idle_stance
+                if (localCrouching) {
+                    outAnimId = 1274; // PED:weapon_crouch
+                } else if (isMovingState) {
+                    if (localMoveState == 4) outAnimId = 1266;        // PED:walk_player
+                    else if (localMoveState == 7) outAnimId = 1246;   // PED:sprint_civi
+                    else outAnimId = 1231;                            // PED:run_player
+                }
+                sync.animation = (0x8004u << 16) | static_cast<uint32_t>(outAnimId);
+            }
 
             RakNet::BitStream packet;
             packet.Write(static_cast<uint8_t>(ID_PLAYER_SYNC));
