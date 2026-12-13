@@ -14,6 +14,10 @@ typedef void (^ZAUpdateInspectCompletion)(BOOL needsUpdate, unsigned long long d
 + (nullable NSString *)installedRevision;
 + (nullable NSString *)installedModRevision;
 + (void)clearInstalledMarkers;
++ (BOOL)hasNewerAppVersion:(NSString * _Nullable * _Nullable)outRemoteVersion
+                    ipaURL:(NSURL * _Nullable * _Nullable)outURL
+                 changelog:(NSString * _Nullable * _Nullable)outChangelog
+               forceUpdate:(BOOL * _Nullable)outForce;
 - (void)checkUpdateAvailableFromAPI:(NSURL *)apiBaseURL completion:(ZAUpdateCheckCompletion)completion;
 - (void)inspectUpdateFromAPI:(NSURL *)apiBaseURL completion:(ZAUpdateInspectCompletion)completion;
 - (void)syncFromAPI:(NSURL *)apiBaseURL progress:(ZADataProgress)progress completion:(ZADataCompletion)completion;

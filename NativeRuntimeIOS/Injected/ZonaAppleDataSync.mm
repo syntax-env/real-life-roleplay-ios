@@ -190,6 +190,34 @@ static NSString *ZANormalizeZipEntryPath(NSString *rawPath) {
     [fm removeItemAtURL:[root URLByAppendingPathComponent:@".za-resume-mod.meta"] error:nil];
 }
 
++ (BOOL)hasNewerAppVersion:(NSString * _Nullable * _Nullable)outRemoteVersion
+                    ipaURL:(NSURL * _Nullable * _Nullable)outURL
+                 changelog:(NSString * _Nullable * _Nullable)outChangelog
+               forceUpdate:(BOOL * _Nullable)outForce {
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    NSString *remoteVer = [[ud stringForKey:@"RLRemoteIOSAppVersion"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString *ipaUrlStr = [[ud stringForKey:@"RLRemoteIOSIpaURL"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!remoteVer.length || !ipaUrlStr.length) return NO;
+    NSURL *ipaURL = [NSURL URLWithString:ipaUrlStr];
+    if (!ipaURL) return NO;
+
+    NSString *localVer = [[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] description];
+    if (!localVer.length) {
+        localVer = [[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] description] ?: @"0";
+    }
+    NSString *normLocal = [localVer hasPrefix:@"v"] || [localVer hasPrefix:@"V"] ? [localVer substringFromIndex:1] : localVer;
+    NSString *normRemote = [remoteVer hasPrefix:@"v"] || [remoteVer hasPrefix:@"V"] ? [remoteVer substringFromIndex:1] : remoteVer;
+
+    BOOL isNewer = ([normLocal compare:normRemote options:NSNumericSearch] == NSOrderedAscending);
+    if (!isNewer) return NO;
+
+    if (outRemoteVersion) *outRemoteVersion = remoteVer;
+    if (outURL) *outURL = ipaURL;
+    if (outChangelog) *outChangelog = [ud stringForKey:@"RLRemoteIOSChangelog"] ?: @"";
+    if (outForce) *outForce = [ud boolForKey:@"RLRemoteIOSForceUpdate"];
+    return YES;
+}
+
 #pragma mark - GitHub app.json Config Parsing (Android Parity)
 
 + (NSDictionary *)extractGitHubPackageInfo:(NSDictionary *)config {
@@ -213,7 +241,7 @@ static NSString *ZANormalizeZipEntryPath(NSString *rawPath) {
     NSString *modSha = [ZAStrField(config, @"ios_mod_sha256") lowercaseString];
     NSString *modSentinel = ZAStrField(config, @"ios_mod_sentinel");
 
-    // Persist optional remote metadata (Discord invite + remote server endpoint) from app.json
+    // Persist optional remote metadata (Discord invite + remote server endpoint + IPA update info) from app.json
     NSString *discord = ZAStrField(config, @"discord");
     if (discord.length) {
         [NSUserDefaults.standardUserDefaults setObject:discord forKey:@"RLRemoteDiscordURL"];
@@ -227,6 +255,25 @@ static NSString *ZANormalizeZipEntryPath(NSString *rawPath) {
     if (remotePort == 0) remotePort = ZAU64Field(config, @"server_port");
     if (remotePort >= 1 && remotePort <= 65535) {
         [NSUserDefaults.standardUserDefaults setInteger:(NSInteger)remotePort forKey:@"RLRemoteServerPort"];
+    }
+
+    // Optional iOS IPA update notification metadata (supports ios_app_version / ios_latest_version + ios_ipa_url / ios_update_url)
+    NSString *iosAppVer = ZAStrField(config, @"ios_app_version");
+    if (!iosAppVer.length) iosAppVer = ZAStrField(config, @"ios_latest_version");
+    NSString *iosIpaUrl = ZAStrField(config, @"ios_ipa_url");
+    if (!iosIpaUrl.length) iosIpaUrl = ZAStrField(config, @"ios_update_url");
+    NSString *iosChangelog = ZAStrField(config, @"ios_app_changelog");
+    BOOL iosForceUpdate = ZABoolField(config, @"ios_app_force_update", NO);
+    if (iosAppVer.length && iosIpaUrl.length) {
+        [NSUserDefaults.standardUserDefaults setObject:iosAppVer forKey:@"RLRemoteIOSAppVersion"];
+        [NSUserDefaults.standardUserDefaults setObject:iosIpaUrl forKey:@"RLRemoteIOSIpaURL"];
+        [NSUserDefaults.standardUserDefaults setObject:iosChangelog ?: @"" forKey:@"RLRemoteIOSChangelog"];
+        [NSUserDefaults.standardUserDefaults setBool:iosForceUpdate forKey:@"RLRemoteIOSForceUpdate"];
+    } else {
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"RLRemoteIOSAppVersion"];
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"RLRemoteIOSIpaURL"];
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"RLRemoteIOSChangelog"];
+        [NSUserDefaults.standardUserDefaults setBool:NO forKey:@"RLRemoteIOSForceUpdate"];
     }
 
     return @{

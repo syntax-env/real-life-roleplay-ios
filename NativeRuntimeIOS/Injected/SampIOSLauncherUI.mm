@@ -1,5 +1,6 @@
 #import "SampIOSLauncherUI.h"
 #import "ZonaAppleDataSync.h"
+#import <AVFoundation/AVFoundation.h>
 #import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
 
@@ -442,14 +443,18 @@ void RLQuerySampServerInfo(NSString *host,
 
 // Phase 2: Launcher Home UI (TikTok 00:07-00:09)
 @property(nonatomic, strong) UIView *homeContainer;
+@property(nonatomic, strong) UILabel *brandSubLabel;
 @property(nonatomic, strong) UIView *statusDot;
 @property(nonatomic, strong) UILabel *serverStatusLabel;
 @property(nonatomic, strong) UITextField *nicknameField;
 @property(nonatomic, strong) UIButton *playButton;
 @property(nonatomic, strong) UILabel *homeWarningLabel;
+@property(nonatomic, strong) NSLayoutConstraint *homeColumnCenterY;
 
 // Tools / Settings Modal
 @property(nonatomic, strong) UIView *toolsBackdrop;
+@property(nonatomic, strong) UIView *toolsCard;
+@property(nonatomic, strong) NSLayoutConstraint *toolsCardCenterY;
 @property(nonatomic, strong) UITextField *toolsServerField;
 @property(nonatomic, strong) UITextField *toolsPasswordField;
 @property(nonatomic, strong) UITextField *toolsApiField;
@@ -460,6 +465,8 @@ void RLQuerySampServerInfo(NSString *host,
 // State
 @property(nonatomic, assign) BOOL startedFlow;
 @property(nonatomic, assign) BOOL launchingGame;
+@property(nonatomic, assign) BOOL requestedMicPrecheck;
+@property(nonatomic, assign) BOOL checkedIpaUpdate;
 @property(nonatomic, strong) NSTimer *queryTimer;
 @end
 
@@ -474,6 +481,7 @@ void RLQuerySampServerInfo(NSString *host,
 
 - (void)dealloc {
     [self.queryTimer invalidate];
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
 - (void)viewDidLoad {
@@ -486,6 +494,19 @@ void RLQuerySampServerInfo(NSString *host,
     [self setupSplashPhase];
     [self setupHomePhase];
     [self setupToolsModal];
+
+    UITapGestureRecognizer *dismissTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismissKeyboardIfNeeded)];
+    dismissTap.cancelsTouchesInView = NO;
+    [self.view addGestureRecognizer:dismissTap];
+
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(handleKeyboardWillShow:)
+                                                 name:UIKeyboardWillShowNotification
+                                               object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(handleKeyboardWillHide:)
+                                                 name:UIKeyboardWillHideNotification
+                                               object:nil];
 
     self.splashContainer.hidden = NO;
     self.homeContainer.hidden = YES;
@@ -770,8 +791,10 @@ void RLQuerySampServerInfo(NSString *host,
     brandSub.text = @"ROLEPLAY  •  SA-MP 0.3.7";
     brandSub.textColor = [UIColor colorWithRed:0.68 green:0.86 blue:1.0 alpha:0.95];
     brandSub.font = RLBrandFont(10.5, UIFontWeightSemibold);
+    brandSub.lineBreakMode = NSLineBreakByTruncatingTail;
     brandSub.translatesAutoresizingMaskIntoConstraints = NO;
     [brandRow addSubview:brandSub];
+    self.brandSubLabel = brandSub;
 
     // Live Online Status Pill (tappable to refresh query)
     UIView *statusPill = [UIView new];
@@ -880,6 +903,7 @@ void RLQuerySampServerInfo(NSString *host,
     [self.homeContainer addSubview:toolsBtn];
 
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    self.homeColumnCenterY = [column.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor constant:6];
     [NSLayoutConstraint activateConstraints:@[
         [self.homeContainer.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.homeContainer.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
@@ -887,20 +911,22 @@ void RLQuerySampServerInfo(NSString *host,
         [self.homeContainer.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
 
         // Place main column neatly in the center-right open space
-        [column.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor constant:6],
+        self.homeColumnCenterY,
         [column.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor constant:68],
         [column.widthAnchor constraintEqualToConstant:262],
 
         [brandRow.topAnchor constraintEqualToAnchor:column.topAnchor],
         [brandRow.centerXAnchor constraintEqualToAnchor:column.centerXAnchor],
+        [brandRow.widthAnchor constraintLessThanOrEqualToConstant:262],
         [rlLogo.leadingAnchor constraintEqualToAnchor:brandRow.leadingAnchor],
         [rlLogo.centerYAnchor constraintEqualToAnchor:brandRow.centerYAnchor],
         [rlLogo.widthAnchor constraintEqualToConstant:58],
         [rlLogo.heightAnchor constraintEqualToConstant:44],
         [brandTitle.leadingAnchor constraintEqualToAnchor:rlLogo.trailingAnchor constant:8],
         [brandTitle.topAnchor constraintEqualToAnchor:brandRow.topAnchor],
-        [brandTitle.trailingAnchor constraintEqualToAnchor:brandRow.trailingAnchor],
+        [brandTitle.trailingAnchor constraintLessThanOrEqualToAnchor:brandRow.trailingAnchor],
         [brandSub.leadingAnchor constraintEqualToAnchor:brandTitle.leadingAnchor],
+        [brandSub.trailingAnchor constraintLessThanOrEqualToAnchor:brandRow.trailingAnchor],
         [brandSub.topAnchor constraintEqualToAnchor:brandTitle.bottomAnchor constant:-3],
         [brandSub.bottomAnchor constraintEqualToAnchor:brandRow.bottomAnchor],
 
@@ -985,6 +1011,7 @@ void RLQuerySampServerInfo(NSString *host,
     card.layer.borderColor = [UIColor colorWithRed:0.22 green:0.58 blue:1.0 alpha:0.55].CGColor;
     card.translatesAutoresizingMaskIntoConstraints = NO;
     [self.toolsBackdrop addSubview:card];
+    self.toolsCard = card;
 
     UILabel *title = [UILabel new];
     title.text = @"LAUNCHER TOOLS & SERVER SETTINGS";
@@ -1044,13 +1071,14 @@ void RLQuerySampServerInfo(NSString *host,
     [card addSubview:stack];
 
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    self.toolsCardCenterY = [card.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor];
     [NSLayoutConstraint activateConstraints:@[
         [self.toolsBackdrop.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.toolsBackdrop.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [self.toolsBackdrop.topAnchor constraintEqualToAnchor:self.view.topAnchor],
         [self.toolsBackdrop.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
         [card.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
-        [card.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
+        self.toolsCardCenterY,
         [card.widthAnchor constraintLessThanOrEqualToConstant:480],
         [card.widthAnchor constraintEqualToAnchor:safe.widthAnchor multiplier:0.86],
         [stack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
@@ -1213,6 +1241,56 @@ void RLQuerySampServerInfo(NSString *host,
             [weakSelf refreshServerQuery];
         }];
     }
+
+    [self checkForIPAUpdateIfNeeded];
+    [self requestMicrophonePermissionPrecheckIfNeeded];
+}
+
+- (void)requestMicrophonePermissionPrecheckIfNeeded {
+    if (self.requestedMicPrecheck) return;
+    self.requestedMicPrecheck = YES;
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    if (session.recordPermission == AVAudioSessionRecordPermissionUndetermined) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [session requestRecordPermission:^(BOOL granted) {
+                (void)granted;
+            }];
+        });
+    }
+}
+
+- (void)checkForIPAUpdateIfNeeded {
+    if (self.checkedIpaUpdate) return;
+    self.checkedIpaUpdate = YES;
+    NSString *remoteVer = nil;
+    NSURL *ipaURL = nil;
+    NSString *changelog = nil;
+    BOOL forceUpdate = NO;
+    if (![ZonaAppleDataSync hasNewerAppVersion:&remoteVer ipaURL:&ipaURL changelog:&changelog forceUpdate:&forceUpdate]) {
+        return;
+    }
+    NSString *localVer = [[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] description] ?: @"1.0";
+    NSMutableString *msg = [NSMutableString stringWithFormat:@"A newer iOS build (v%@) is available.\nInstalled version: v%@", remoteVer, localVer];
+    if (changelog.length > 0) {
+        [msg appendFormat:@"\n\n%@", changelog];
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"App Update Available"
+                                                                   message:msg
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Download Update" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+        (void)action;
+        if (ipaURL) {
+            [UIApplication.sharedApplication openURL:ipaURL options:@{} completionHandler:nil];
+        }
+    }]];
+    if (!forceUpdate) {
+        [alert addAction:[UIAlertAction actionWithTitle:@"Later" style:UIAlertActionStyleCancel handler:nil]];
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (!self.presentedViewController) {
+            [self presentViewController:alert animated:YES completion:nil];
+        }
+    });
 }
 
 - (void)refreshServerQuery {
@@ -1228,11 +1306,19 @@ void RLQuerySampServerInfo(NSString *host,
             strongSelf.statusDot.layer.shadowColor = green.CGColor;
             strongSelf.serverStatusLabel.text = [NSString stringWithFormat:@"Online • %ld/%ld Players • %ldms",
                                                  (long)players, (long)maxPlayers, (long)pingMs];
+            NSString *cleanHost = [hostname stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            NSString *cleanMode = [gamemode stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (cleanHost.length > 0) {
+                strongSelf.brandSubLabel.text = cleanMode.length > 0
+                    ? [NSString stringWithFormat:@"%@  •  %@", cleanHost, cleanMode]
+                    : cleanHost;
+            }
         } else {
             UIColor *amber = [UIColor colorWithRed:0.98 green:0.44 blue:0.36 alpha:1.0];
             strongSelf.statusDot.backgroundColor = amber;
             strongSelf.statusDot.layer.shadowColor = amber.CGColor;
             strongSelf.serverStatusLabel.text = [NSString stringWithFormat:@"%@:%ld • Tap PLAY or Tools", host, (long)port];
+            strongSelf.brandSubLabel.text = @"ROLEPLAY  •  SA-MP 0.3.7";
         }
     });
 }
@@ -1242,6 +1328,13 @@ void RLQuerySampServerInfo(NSString *host,
 - (void)handlePlayTap {
     if (self.launchingGame) return;
     [self.nicknameField resignFirstResponder];
+
+    BOOL forceIpaUpdate = NO;
+    if ([ZonaAppleDataSync hasNewerAppVersion:nil ipaURL:nil changelog:nil forceUpdate:&forceIpaUpdate] && forceIpaUpdate) {
+        self.checkedIpaUpdate = NO;
+        [self checkForIPAUpdateIfNeeded];
+        return;
+    }
 
     NSString *nick = [self.nicknameField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (nick.length < 3 || nick.length > 24) {
@@ -1362,6 +1455,60 @@ void RLQuerySampServerInfo(NSString *host,
         UIPasteboard.generalPasteboard.string = self.toolsCrashView.text;
         self.toolsDataLabel.text = @"Crash log copied to clipboard!";
     }
+}
+
+- (void)dismissKeyboardIfNeeded {
+    [self.view endEditing:YES];
+}
+
+- (void)handleKeyboardWillShow:(NSNotification *)note {
+    NSDictionary *info = note.userInfo;
+    CGRect kbEnd = [info[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    CGRect kbInView = [self.view convertRect:kbEnd fromView:nil];
+    NSTimeInterval duration = [info[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
+    if (duration <= 0.0) duration = 0.25;
+    UIViewAnimationCurve curve = (UIViewAnimationCurve)[info[UIKeyboardAnimationCurveUserInfoKey] integerValue];
+    UIViewAnimationOptions opts = (UIViewAnimationOptions)(curve << 16);
+
+    UIView *activeField = nil;
+    if (self.nicknameField.isFirstResponder) activeField = self.nicknameField;
+    else if (self.toolsServerField.isFirstResponder) activeField = self.toolsServerField;
+    else if (self.toolsPasswordField.isFirstResponder) activeField = self.toolsPasswordField;
+    else if (self.toolsApiField.isFirstResponder) activeField = self.toolsApiField;
+
+    CGFloat curShift = !self.toolsBackdrop.hidden ? -self.toolsCardCenterY.constant : (6.0 - self.homeColumnCenterY.constant);
+    CGFloat shift = curShift;
+    if (activeField) {
+        CGRect fieldRect = [activeField convertRect:activeField.bounds toView:self.view];
+        CGFloat overlap = CGRectGetMaxY(fieldRect) + 14.0 - CGRectGetMinY(kbInView);
+        if (overlap > 0.0) {
+            shift = MIN(curShift + overlap, self.view.bounds.size.height * 0.42);
+        }
+    }
+
+    if (!self.toolsBackdrop.hidden) {
+        self.toolsCardCenterY.constant = -shift;
+    } else {
+        self.homeColumnCenterY.constant = 6.0 - shift;
+    }
+
+    [UIView animateWithDuration:duration delay:0 options:opts animations:^{
+        [self.view layoutIfNeeded];
+    } completion:nil];
+}
+
+- (void)handleKeyboardWillHide:(NSNotification *)note {
+    NSDictionary *info = note.userInfo;
+    NSTimeInterval duration = [info[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
+    if (duration <= 0.0) duration = 0.25;
+    UIViewAnimationCurve curve = (UIViewAnimationCurve)[info[UIKeyboardAnimationCurveUserInfoKey] integerValue];
+    UIViewAnimationOptions opts = (UIViewAnimationOptions)(curve << 16);
+
+    self.homeColumnCenterY.constant = 6.0;
+    self.toolsCardCenterY.constant = 0.0;
+    [UIView animateWithDuration:duration delay:0 options:opts animations:^{
+        [self.view layoutIfNeeded];
+    } completion:nil];
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
