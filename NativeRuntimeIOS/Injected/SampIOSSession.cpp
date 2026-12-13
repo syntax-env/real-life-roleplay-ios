@@ -5,8 +5,10 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -385,8 +387,97 @@ static float quaternionYaw(float w, float x, float y, float z) {
 }
 
 #if defined(__APPLE__)
+struct PendingGameTask {
+    std::function<void()> fn;
+    bool done = false;
+    bool cancelled = false;
+};
+
+static std::mutex gGameTaskMutex;
+static std::condition_variable gGameTaskCv;
+static std::deque<PendingGameTask*> gGameTaskQueue;
+static std::atomic<bool> gGameRenderThreadSeen{false};
+static std::atomic<int64_t> gGameRenderLastTickMs{0};
+static pthread_t gGameRenderThreadId{};
+
+static int64_t gameTaskSteadyNowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+static void drainGameThreadTasksOnRenderThread() {
+    gGameRenderThreadId = pthread_self();
+    gGameRenderLastTickMs.store(gameTaskSteadyNowMs(), std::memory_order_release);
+    gGameRenderThreadSeen.store(true, std::memory_order_release);
+
+    for (;;) {
+        PendingGameTask* task = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(gGameTaskMutex);
+            while (!gGameTaskQueue.empty()) {
+                PendingGameTask* front = gGameTaskQueue.front();
+                gGameTaskQueue.pop_front();
+                if (!front->cancelled) {
+                    task = front;
+                    break;
+                }
+            }
+        }
+        if (!task) break;
+        task->fn();
+        {
+            std::lock_guard<std::mutex> lock(gGameTaskMutex);
+            task->done = true;
+        }
+        gGameTaskCv.notify_all();
+    }
+}
+
 template <typename F>
 static void runOnMainSync(F&& f) {
+    // 1. If already executing on GTA's render/game thread, run directly (avoid re-entrant deadlock).
+    if (gGameRenderThreadSeen.load(std::memory_order_acquire) &&
+        pthread_equal(pthread_self(), gGameRenderThreadId) != 0) {
+        f();
+        return;
+    }
+
+    // 2. When GTA's 3D world/render thread is active (gameState == 10), ALWAYS serialize
+    //    GTA entity/world/sector mutations onto GTA's render thread inside RLHookRenderScene
+    //    (right before CRenderer::ScanSectorList). Mutating CWorld::ms_aSectors from UIKit's
+    //    main thread races with ScanSectorList and causes SIGBUS in CRenderer::SetupEntityVisibility.
+    const bool seenRender = gGameRenderThreadSeen.load(std::memory_order_acquire);
+    const int64_t nowMs = gameTaskSteadyNowMs();
+    const int64_t lastTick = gGameRenderLastTickMs.load(std::memory_order_acquire);
+    const bool renderThreadAlive = seenRender && (nowMs - lastTick) < 1500;
+    const auto gameState = GTAIOSMappedEngine::shared().readGameState();
+    const bool inGame = gameState.has_value() && *gameState == 10;
+
+    if (renderThreadAlive || (inGame && seenRender)) {
+        PendingGameTask task;
+        task.fn = std::forward<F>(f);
+        {
+            std::lock_guard<std::mutex> lock(gGameTaskMutex);
+            gGameTaskQueue.push_back(&task);
+        }
+        std::unique_lock<std::mutex> lock(gGameTaskMutex);
+        const int waitMs = renderThreadAlive ? 250 : 30;
+        const bool completed = gGameTaskCv.wait_for(
+            lock, std::chrono::milliseconds(waitMs), [&]() { return task.done; });
+        if (!completed) {
+            task.cancelled = true;
+            auto it = std::find(gGameTaskQueue.begin(), gGameTaskQueue.end(), &task);
+            if (it != gGameTaskQueue.end()) {
+                gGameTaskQueue.erase(it);
+            } else {
+                // Already popped and running on the render thread: wait for completion before unwind.
+                gGameTaskCv.wait(lock, [&]() { return task.done; });
+            }
+        }
+        return;
+    }
+
+    // 3. Before the 3D world starts rendering (gameState < 10), fall back to UIKit main queue.
     if (pthread_main_np() != 0) {
         f();
         return;
@@ -6801,6 +6892,10 @@ struct SampIOSSession::Impl {
     // walk_player / run_player / sprint_civi root-motion back-and-forth glitching.
     static void onPreRenderRemotePeds() {
 #if defined(__APPLE__)
+        // Drain all queued SA-MP world/entity mutations synchronously on GTA's render thread
+        // BEFORE locking renderPedPosesMutex and BEFORE RenderScene -> CRenderer::ScanSectorList.
+        drainGameThreadTasksOnRenderThread();
+
         Impl* self = nullptr;
         {
             std::lock_guard<std::mutex> g(nativeDamageMutex());
