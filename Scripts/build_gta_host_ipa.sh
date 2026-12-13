@@ -56,7 +56,7 @@ if [[ "$SLIM_IPA" == "1" ]]; then
   rm -rf "$APP/audio" "$APP/texdb" "$APP/anim" "$APP/data" "$APP/models" "$APP/text" "$APP/textures"
 fi
 FRAMEWORK_DIR="$APP/Frameworks/$FRAMEWORK_NAME"
-mkdir -p "$FRAMEWORK_DIR"
+mkdir -p "$FRAMEWORK_DIR" "$OUT_DIR/obj"
 
 FLUTTER_CFLAGS=()
 FLUTTER_LDFLAGS=()
@@ -69,7 +69,7 @@ if [ -n "${FLUTTER_FRAMEWORKS_DIR:-}" ] && \
   ditto "$FLUTTER_FRAMEWORKS_DIR/App.xcframework/ios-arm64/App.framework" "$APP/Frameworks/App.framework"
   FLUTTER_CFLAGS=(-F "$APP/Frameworks" -DRL_HAS_FLUTTER_HEADERS=1)
   FLUTTER_LDFLAGS=(-F "$APP/Frameworks" -weak_framework Flutter -Wl,-rpath,@executable_path/Frameworks)
-fi "$OUT_DIR/obj"
+fi
 
 info "Configuring bundle $BUNDLE_ID ($APP_NAME $VERSION_NAME)"
 set_plist(){
