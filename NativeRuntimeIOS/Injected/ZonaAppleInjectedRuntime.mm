@@ -17,6 +17,7 @@
 #include <exception>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #import "ZonaAppleDataSync.h"
@@ -852,11 +853,10 @@ static BOOL RLIsBikeModel(int modelId) {
 
     self.speakerListLabel = [UILabel new];
     self.speakerListLabel.numberOfLines = 4;
-    self.speakerListLabel.font = [UIFont boldSystemFontOfSize:11.0];
-    self.speakerListLabel.textColor = [UIColor colorWithRed:0.30 green:0.95 blue:0.58 alpha:1.0];
-    self.speakerListLabel.backgroundColor = [UIColor colorWithRed:0.04 green:0.08 blue:0.14 alpha:0.72];
-    self.speakerListLabel.layer.cornerRadius = 6;
-    self.speakerListLabel.clipsToBounds = YES;
+    self.speakerListLabel.font = [UIFont boldSystemFontOfSize:11.5];
+    self.speakerListLabel.textColor = UIColor.whiteColor;
+    self.speakerListLabel.backgroundColor = UIColor.clearColor;
+    self.speakerListLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     self.speakerListLabel.hidden = YES;
     self.speakerListLabel.userInteractionEnabled = NO;
     self.speakerListLabel.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1291,7 +1291,7 @@ static BOOL RLIsBikeModel(int modelId) {
         [self.killFeedLabel.widthAnchor constraintLessThanOrEqualToConstant:240],
         [self.speakerListLabel.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
         [self.speakerListLabel.topAnchor constraintEqualToAnchor:self.fpsLabel.bottomAnchor constant:8],
-        [self.speakerListLabel.widthAnchor constraintLessThanOrEqualToConstant:200],
+        [self.speakerListLabel.widthAnchor constraintLessThanOrEqualToConstant:280],
         [capsuleStack.leadingAnchor constraintEqualToAnchor:self.topRightCapsule.leadingAnchor constant:6],
         [capsuleStack.trailingAnchor constraintEqualToAnchor:self.topRightCapsule.trailingAnchor constant:-6],
         [capsuleStack.topAnchor constraintEqualToAnchor:self.topRightCapsule.topAnchor],
@@ -1589,27 +1589,108 @@ static void RLSetOpenALMasterGain(float gain) {
             hudEng.suppressSinglePlayerTraffic();
         }
         zonaapple::GTAVec3 lpPos{};
-        if (!menuOpenNow && hudEng.findPlayerCoors(-1, lpPos)) {
+        const BOOL hasLpPos = (!menuOpenNow && hudEng.findPlayerCoors(-1, lpPos)) ? YES : NO;
+        if (hasLpPos) {
             zonaapple::SampVoiceIOS::shared().updateListenerPosition(lpPos.x, lpPos.y, lpPos.z);
         }
-        const auto speakers = zonaapple::SampVoiceIOS::shared().activeSpeakers();
+        const auto speakers = zonaapple::SampVoiceIOS::shared().activeSpeakerInfos();
         if (speakers.empty()) {
             strongSelf.speakerListLabel.hidden = YES;
         } else {
-            NSMutableArray<NSString *> *names = [NSMutableArray arrayWithCapacity:speakers.size()];
+            static UIFont *sSpeakerFont = nil;
+            static NSShadow *sSpeakerShadow = nil;
+            if (!sSpeakerFont) {
+                sSpeakerFont = [UIFont boldSystemFontOfSize:11.5];
+                sSpeakerShadow = [NSShadow new];
+                sSpeakerShadow.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.95];
+                sSpeakerShadow.shadowOffset = CGSizeMake(1.0, 1.0);
+                sSpeakerShadow.shadowBlurRadius = 1.5;
+            }
+            NSMutableAttributedString *listAttr = [NSMutableAttributedString new];
             const auto players = strongSelf->_session->scoreboardPlayers();
-            for (uint16_t sid : speakers) {
-                NSString *nm = [NSString stringWithFormat:@"🎙 Player %u", sid];
+            int shownLines = 0;
+            for (const auto& spk : speakers) {
+                if (shownLines >= 4) break;
+                // Filter local streams beyond stream distance (matching Android SpeakerList::Render)
+                std::vector<zonaapple::VoiceStreamTag> visibleStreams;
+                zonaapple::GTAVec3 rpPos{};
+                const BOOL hasRpPos = (hasLpPos && hudEng.findPlayerCoors(spk.playerId, rpPos)) ? YES : NO;
+                float rpDist = 0.0f;
+                if (hasRpPos) {
+                    const float ddx = rpPos.x - lpPos.x;
+                    const float ddy = rpPos.y - lpPos.y;
+                    const float ddz = rpPos.z - lpPos.z;
+                    rpDist = std::sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
+                }
+                for (const auto& st : spk.streams) {
+                    if (st.isLocal && hasRpPos && st.distance > 0.0f && rpDist > st.distance) {
+                        continue;
+                    }
+                    visibleStreams.push_back(st);
+                }
+                if (visibleStreams.empty()) continue;
+
+                NSString *playerName = nil;
+                UIColor *nameColor = UIColor.whiteColor;
                 for (const auto& p : players) {
-                    if (p.id == sid && !p.name.empty()) {
-                        nm = [NSString stringWithFormat:@"🎙 %s (%u)", p.name.c_str(), sid];
+                    if (p.id == spk.playerId) {
+                        if (!p.name.empty()) {
+                            playerName = [NSString stringWithUTF8String:p.name.c_str()];
+                        }
+                        if ((p.color & 0xFFFFFF00u) != 0) {
+                            nameColor = RLColorFromRGBA(p.color);
+                        }
                         break;
                     }
                 }
-                [names addObject:nm];
+                if (!playerName.length) {
+                    playerName = [NSString stringWithFormat:@"Player %u", spk.playerId];
+                }
+
+                if (shownLines > 0) {
+                    [listAttr appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n"]];
+                }
+                if (@available(iOS 13.0, *)) {
+                    UIImageSymbolConfiguration *symCfg = [UIImageSymbolConfiguration configurationWithPointSize:11.0 weight:UIImageSymbolWeightBold];
+                    UIImage *iconImg = [[UIImage systemImageNamed:@"speaker.wave.2.fill" withConfiguration:symCfg] imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal];
+                    if (iconImg) {
+                        NSTextAttachment *att = [NSTextAttachment new];
+                        att.image = iconImg;
+                        att.bounds = CGRectMake(0, -1.5, iconImg.size.width, iconImg.size.height);
+                        [listAttr appendAttributedString:[NSAttributedString attributedStringWithAttachment:att]];
+                        [listAttr appendAttributedString:[[NSAttributedString alloc] initWithString:@" " attributes:@{
+                            NSFontAttributeName: sSpeakerFont,
+                            NSForegroundColorAttributeName: UIColor.whiteColor,
+                            NSShadowAttributeName: sSpeakerShadow
+                        }]];
+                    }
+                }
+                NSString *namePart = [NSString stringWithFormat:@"%@ (%u)", playerName, spk.playerId];
+                [listAttr appendAttributedString:[[NSAttributedString alloc] initWithString:namePart attributes:@{
+                    NSFontAttributeName: sSpeakerFont,
+                    NSForegroundColorAttributeName: nameColor,
+                    NSShadowAttributeName: sSpeakerShadow
+                }]];
+                for (const auto& st : visibleStreams) {
+                    if (st.color == 0 || st.name.empty()) continue;
+                    NSString *stName = RLDecodeSampString(st.name);
+                    if (!stName.length) continue;
+                    NSString *tagStr = [NSString stringWithFormat:@" [%@]", stName];
+                    UIColor *tagColor = RLColorFromABGR(st.color);
+                    [listAttr appendAttributedString:[[NSAttributedString alloc] initWithString:tagStr attributes:@{
+                        NSFontAttributeName: sSpeakerFont,
+                        NSForegroundColorAttributeName: tagColor,
+                        NSShadowAttributeName: sSpeakerShadow
+                    }]];
+                }
+                ++shownLines;
             }
-            strongSelf.speakerListLabel.text = [NSString stringWithFormat:@" %@ ", [names componentsJoinedByString:@"\n "]];
-            strongSelf.speakerListLabel.hidden = NO;
+            if (shownLines == 0) {
+                strongSelf.speakerListLabel.hidden = YES;
+            } else {
+                strongSelf.speakerListLabel.attributedText = listAttr;
+                strongSelf.speakerListLabel.hidden = NO;
+            }
         }
         if (menuOpenNow) {
             strongSelf.micButton.hidden = YES;
@@ -1769,7 +1850,19 @@ static void RLSetOpenALMasterGain(float gain) {
         }
     }
 
-    // Remote Player Name Tags + HP/Armour Bars + Overhead Chat Bubbles
+    // Remote Player Name Tags + HP/Armour Bars + Overhead Chat Bubbles + Voice Speaker Icon
+    std::unordered_set<uint16_t> localVoiceSpeakers;
+    {
+        const auto activeSpks = zonaapple::SampVoiceIOS::shared().activeSpeakerInfos();
+        for (const auto& spk : activeSpks) {
+            for (const auto& st : spk.streams) {
+                if (st.isLocalAtPlayer) {
+                    localVoiceSpeakers.insert(spk.playerId);
+                    break;
+                }
+            }
+        }
+    }
     NSMutableSet<NSNumber *> *activeTags = [NSMutableSet setWithCapacity:nameTags.size()];
     for (const auto& tag : nameTags) {
         NSNumber *key = @(tag.playerId);
@@ -1840,6 +1933,21 @@ static void RLSetOpenALMasterGain(float gain) {
             arBar.trackTintColor = [UIColor colorWithWhite:0.0 alpha:0.55];
             [container addSubview:arBar];
 
+            UIImageView *spkIcon = [[UIImageView alloc] initWithFrame:CGRectMake(67, 1, 16, 14)];
+            spkIcon.tag = 5;
+            spkIcon.contentMode = UIViewContentModeScaleAspectFit;
+            spkIcon.hidden = YES;
+            if (@available(iOS 13.0, *)) {
+                UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:12.0 weight:UIImageSymbolWeightBold];
+                spkIcon.image = [UIImage systemImageNamed:@"speaker.wave.2.fill" withConfiguration:cfg];
+                spkIcon.tintColor = UIColor.whiteColor;
+            }
+            spkIcon.layer.shadowColor = UIColor.blackColor.CGColor;
+            spkIcon.layer.shadowOffset = CGSizeMake(0.8, 0.8);
+            spkIcon.layer.shadowOpacity = 0.95;
+            spkIcon.layer.shadowRadius = 1.0;
+            [container addSubview:spkIcon];
+
             [self.label3DLayer addSubview:container];
             self.nameTagViews[key] = container;
         }
@@ -1847,6 +1955,7 @@ static void RLSetOpenALMasterGain(float gain) {
         UILabel *nameLbl = (UILabel *)[container viewWithTag:2];
         UIProgressView *hpBar = (UIProgressView *)[container viewWithTag:3];
         UIProgressView *arBar = (UIProgressView *)[container viewWithTag:4];
+        UIImageView *spkIcon = (UIImageView *)[container viewWithTag:5];
 
         if (!tag.chatBubble.empty() && distSq <= tag.chatBubbleDistance * tag.chatBubbleDistance) {
             NSString *bTxt = [NSString stringWithUTF8String:tag.chatBubble.c_str()] ?: @"";
@@ -1857,6 +1966,16 @@ static void RLSetOpenALMasterGain(float gain) {
             if (bubble.hidden) bubble.hidden = NO;
         } else if (!bubble.hidden) {
             bubble.hidden = YES;
+        }
+        const BOOL showSpkIcon = (localVoiceSpeakers.count(tag.playerId) > 0 && distSq <= 40.0f * 40.0f) ? YES : NO;
+        if (spkIcon) {
+            if (spkIcon.hidden != !showSpkIcon) spkIcon.hidden = !showSpkIcon;
+            if (showSpkIcon) {
+                const CGFloat spkY = bubble.hidden ? 1.0 : -15.0;
+                if (std::fabs(spkIcon.frame.origin.y - spkY) > 0.5) {
+                    spkIcon.frame = CGRectMake(67, spkY, 16, 14);
+                }
+            }
         }
         NSString *nTxt = [NSString stringWithFormat:@"%s (%u)", tag.name.c_str(), tag.playerId];
         if (![nameLbl.text isEqualToString:nTxt]) {
