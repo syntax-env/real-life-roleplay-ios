@@ -1986,7 +1986,7 @@ void RLQuerySampServerInfo(NSString *host,
     [self.view addSubview:self.flutterVC.view];
     [self.flutterVC didMoveToParentViewController:self];
 
-    __weak typeof(self) weakSelf = self;
+    __weak RLLauncherViewController *weakSelf = self;
     self.flutterChannel = [FlutterMethodChannel methodChannelWithName:@"reallife.launcher/bridge"
                                                       binaryMessenger:self.flutterVC.binaryMessenger];
     [self.flutterChannel setMethodCallHandler:^(FlutterMethodCall *call, FlutterResult result) {
@@ -2153,7 +2153,7 @@ void RLQuerySampServerInfo(NSString *host,
 - (void)runFlutterDataSyncAndPlay:(BOOL)playAfter host:(NSString *)host port:(NSInteger)port nickname:(NSString *)nick {
     NSURL *apiURL = [NSURL URLWithString:RLLauncherDefaultAPIBase()];
     if (!apiURL) return;
-    __weak typeof(self) weakSelf = self;
+    __weak RLLauncherViewController *weakSelf = self;
     [self.dataSync syncFromAPI:apiURL progress:^(double progress, NSString *message) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [weakSelf.flutterChannel invokeMethod:@"onSyncProgress" arguments:@{
@@ -2190,9 +2190,9 @@ void RLQuerySampServerInfo(NSString *host,
 
 - (void)startFlutterServerQueryLoop {
     [self.queryTimer invalidate];
-    __weak typeof(self) weakSelf = self;
+    __weak RLLauncherViewController *weakSelf = self;
     void (^pollBlock)(void) = ^{
-        __strong typeof(weakSelf) s = weakSelf;
+        __strong RLLauncherViewController *s = weakSelf;
         if (!s || s.launchingGame) return;
         RLQuerySampServerInfo(RLLauncherResolvedServerHost(), RLLauncherResolvedServerPort(),
             ^(BOOL online, NSInteger players, NSInteger maxPlayers, NSInteger pingMs, NSString *hostname, NSString *gamemode) {
