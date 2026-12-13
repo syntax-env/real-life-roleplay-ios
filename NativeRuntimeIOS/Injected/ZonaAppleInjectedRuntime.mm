@@ -516,6 +516,7 @@ static BOOL RLIsBikeModel(int modelId) {
 @property(nonatomic, strong) UISlider *micSizeSlider;
 @property(nonatomic, strong) UILabel *micSizeValueLabel;
 @property(nonatomic, strong) UIButton *editVoiceButton;
+@property(nonatomic, strong) UIButton *editChatButton;
 @property(nonatomic, strong) RLGtaWeaponSwitchButton *weaponSwitchButton;
 
 
@@ -1226,8 +1227,10 @@ static BOOL RLIsBikeModel(int modelId) {
     self.nicknameField.text = RLLauncherSavedNickname();
     self.syncButton = [self button:@"Verify Data" action:@selector(syncData) color:[UIColor colorWithWhite:0.20 alpha:1.0]];
     self.connectButton = [self button:@"Connect" action:@selector(connectOrDisconnect) color:[UIColor colorWithRed:0.12 green:0.48 blue:0.96 alpha:1.0]];
-    self.editVoiceButton = [self button:@"Edit Voice Button (Move / Resize)" action:@selector(enterVoiceEditModeFromPanel) color:[UIColor colorWithRed:0.18 green:0.32 blue:0.52 alpha:1.0]];
+    self.editVoiceButton = [self button:@"Edit Voice / HUD" action:@selector(enterVoiceEditModeFromPanel) color:[UIColor colorWithRed:0.18 green:0.32 blue:0.52 alpha:1.0]];
     self.editVoiceButton.titleLabel.font = [UIFont boldSystemFontOfSize:12.0];
+    self.editChatButton = [self button:@"Edit Chat" action:@selector(enterChatEditModeFromPanel) color:[UIColor colorWithRed:0.06 green:0.46 blue:0.68 alpha:1.0]];
+    self.editChatButton.titleLabel.font = [UIFont boldSystemFontOfSize:12.0];
     self.progressView = [UIProgressView new];
     self.progressView.progress = 0;
     self.statusLabel = [self label:@"Ready" size:11 weight:UIFontWeightRegular];
@@ -1235,7 +1238,7 @@ static BOOL RLIsBikeModel(int modelId) {
     UIButton *panelClose = [self button:@"×" action:@selector(hidePanel) color:UIColor.clearColor];
     panelClose.titleLabel.font = [UIFont systemFontOfSize:22 weight:UIFontWeightMedium];
 
-    for (UIView *v in @[panelTitle, self.serverField, self.nicknameField, self.syncButton, self.connectButton, self.editVoiceButton, self.progressView, self.statusLabel, panelClose]) {
+    for (UIView *v in @[panelTitle, self.serverField, self.nicknameField, self.syncButton, self.connectButton, self.editVoiceButton, self.editChatButton, self.progressView, self.statusLabel, panelClose]) {
         v.translatesAutoresizingMaskIntoConstraints = NO;
         [self.panel addSubview:v];
     }
@@ -1540,9 +1543,13 @@ static BOOL RLIsBikeModel(int modelId) {
         [self.connectButton.heightAnchor constraintEqualToAnchor:self.syncButton.heightAnchor],
         [self.syncButton.widthAnchor constraintEqualToAnchor:self.connectButton.widthAnchor],
         [self.editVoiceButton.leadingAnchor constraintEqualToAnchor:panelTitle.leadingAnchor],
-        [self.editVoiceButton.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-14],
         [self.editVoiceButton.topAnchor constraintEqualToAnchor:self.syncButton.bottomAnchor constant:8],
         [self.editVoiceButton.heightAnchor constraintEqualToConstant:34],
+        [self.editChatButton.leadingAnchor constraintEqualToAnchor:self.editVoiceButton.trailingAnchor constant:8],
+        [self.editChatButton.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-14],
+        [self.editChatButton.topAnchor constraintEqualToAnchor:self.editVoiceButton.topAnchor],
+        [self.editChatButton.heightAnchor constraintEqualToAnchor:self.editVoiceButton.heightAnchor],
+        [self.editVoiceButton.widthAnchor constraintEqualToAnchor:self.editChatButton.widthAnchor],
         [self.progressView.leadingAnchor constraintEqualToAnchor:panelTitle.leadingAnchor],
         [self.progressView.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-14],
         [self.progressView.topAnchor constraintEqualToAnchor:self.editVoiceButton.bottomAnchor constant:10],
@@ -2625,6 +2632,13 @@ static void RLSetOpenALMasterGain(float gain) {
 
 - (void)enterVoiceEditModeFromPanel {
     [self setVoiceEditMode:YES];
+}
+
+- (void)enterChatEditModeFromPanel {
+    self.panel.hidden = YES;
+    if (_session) {
+        _session->sendChatOrCommand("/chatedit");
+    }
 }
 
 - (void)finishVoiceEditMode {
