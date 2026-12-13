@@ -969,34 +969,32 @@ static BOOL RLIsBikeModel(int modelId) {
     self.fpsLabel.layer.zPosition = 9997;
     [window addSubview:self.fpsLabel];
 
-    // --- 3. Top-Right Frosted Glass HUD Stack (Unified with Android & Newthings City reference) ---
+    // --- 3. Top-Right Frosted Glass HUD Stack (100% Pixel-Matched with Android TopRightHud::drawGlassPill) ---
     auto addFrostedGlassBackdrop = ^(UIView *container, CGFloat cornerRadius, CGFloat borderAlpha) {
-        container.backgroundColor = [UIColor colorWithRed:0.09 green:0.12 blue:0.15 alpha:0.36];
+        container.backgroundColor = [UIColor colorWithRed:24.0/255.0 green:30.0/255.0 blue:38.0/255.0 alpha:102.0/255.0];
         container.layer.cornerRadius = cornerRadius;
         container.layer.borderWidth = 1.0;
         container.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:borderAlpha].CGColor;
         container.clipsToBounds = YES;
-        UIBlurEffectStyle style = UIBlurEffectStyleDark;
-        if (@available(iOS 13.0, *)) {
-            style = UIBlurEffectStyleSystemUltraThinMaterialDark;
-        }
-        UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:style]];
-        blur.alpha = 0.34;
-        blur.userInteractionEnabled = NO;
-        blur.translatesAutoresizingMaskIntoConstraints = NO;
-        [container insertSubview:blur atIndex:0];
 
-        // Subtle top-to-bottom glass sheen matching Android TopRightHud::drawGlassPill
+        // Subtle frost tint layer (identical to Android IM_COL32(255,255,255,26))
+        UIView *frostLayer = [UIView new];
+        frostLayer.userInteractionEnabled = NO;
+        frostLayer.backgroundColor = [UIColor colorWithWhite:1.0 alpha:26.0/255.0];
+        frostLayer.translatesAutoresizingMaskIntoConstraints = NO;
+        [container insertSubview:frostLayer atIndex:0];
+
+        // Upper-half specular glass sheen (identical to Android IM_COL32(255,255,255,28))
         UIView *sheenHost = [UIView new];
         sheenHost.userInteractionEnabled = NO;
-        sheenHost.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+        sheenHost.backgroundColor = [UIColor colorWithWhite:1.0 alpha:28.0/255.0];
         sheenHost.translatesAutoresizingMaskIntoConstraints = NO;
         [container insertSubview:sheenHost atIndex:1];
         [NSLayoutConstraint activateConstraints:@[
-            [blur.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
-            [blur.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
-            [blur.topAnchor constraintEqualToAnchor:container.topAnchor],
-            [blur.bottomAnchor constraintEqualToAnchor:container.bottomAnchor],
+            [frostLayer.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
+            [frostLayer.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
+            [frostLayer.topAnchor constraintEqualToAnchor:container.topAnchor],
+            [frostLayer.bottomAnchor constraintEqualToAnchor:container.bottomAnchor],
             [sheenHost.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
             [sheenHost.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
             [sheenHost.topAnchor constraintEqualToAnchor:container.topAnchor],
