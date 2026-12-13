@@ -19,8 +19,9 @@ SERVER_PORT="${SERVER_PORT:-7777}"
 API_BASE_URL="${API_BASE_URL:-http://192.168.100.210:3332}"
 SLIM_IPA="${SLIM_IPA:-1}"
 EXPECTED_GTA_SHA256="6b91787eb204849a47bbbec5c04b6ebdf02668fb3a856c6b1c70391761323417"
-DYLIB_NAME="libZonaAppleRuntime.dylib"
-DYLIB_LOAD="@executable_path/Frameworks/$DYLIB_NAME"
+FRAMEWORK_NAME="SAMP.framework"
+FRAMEWORK_BIN="SAMP"
+DYLIB_LOAD="@executable_path/Frameworks/$FRAMEWORK_NAME/$FRAMEWORK_BIN"
 
 fail(){ echo "[ERROR] $*" >&2; exit 1; }
 info(){ echo "[Real Life iOS] $*"; }
@@ -54,7 +55,8 @@ if [[ "$SLIM_IPA" == "1" ]]; then
   info "SLIM_IPA=1: stripping heavy base assets (auto-downloaded via API on first launch)"
   rm -rf "$APP/audio" "$APP/texdb" "$APP/anim" "$APP/data" "$APP/models" "$APP/text" "$APP/textures"
 fi
-mkdir -p "$APP/Frameworks" "$OUT_DIR/obj"
+FRAMEWORK_DIR="$APP/Frameworks/$FRAMEWORK_NAME"
+mkdir -p "$FRAMEWORK_DIR" "$OUT_DIR/obj"
 
 info "Configuring bundle $BUNDLE_ID ($APP_NAME $VERSION_NAME)"
 set_plist(){
@@ -207,14 +209,45 @@ for spec in \
   OBJECTS+=("$obj")
 done
 
-info "Linking arm64 runtime dylib"
+info "Linking arm64 SAMP.framework"
 "$CLANGXX" -arch arm64 -isysroot "$SDK" -miphoneos-version-min=13.0 -dynamiclib \
-  -Wl,-install_name,@rpath/$DYLIB_NAME -Wl,-dead_strip \
+  -Wl,-install_name,@rpath/$FRAMEWORK_NAME/$FRAMEWORK_BIN -Wl,-dead_strip \
   "${OBJECTS[@]}" "${EXTRA_LIBS[@]}" -lz \
   -framework Foundation -framework UIKit -framework WebKit -framework AVFoundation \
   -framework CoreGraphics -framework CoreText -framework QuartzCore \
   -framework Security -framework SystemConfiguration \
-  -o "$APP/Frameworks/$DYLIB_NAME"
+  -o "$FRAMEWORK_DIR/$FRAMEWORK_BIN"
+
+cat > "$FRAMEWORK_DIR/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleExecutable</key>
+  <string>$FRAMEWORK_BIN</string>
+  <key>CFBundleIdentifier</key>
+  <string>${BUNDLE_ID}.samp</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>$FRAMEWORK_BIN</string>
+  <key>CFBundlePackageType</key>
+  <string>FMWK</string>
+  <key>CFBundleShortVersionString</key>
+  <string>$VERSION_NAME</string>
+  <key>CFBundleVersion</key>
+  <string>$VERSION_CODE</string>
+  <key>MinimumOSVersion</key>
+  <string>13.0</string>
+  <key>CFBundleSupportedPlatforms</key>
+  <array>
+    <string>iPhoneOS</string>
+  </array>
+</dict>
+</plist>
+PLIST
 
 if [[ "${ENABLE_STATIC_HOOKS:-1}" == "1" && -f "$ROOT/NativeRuntimeIOS/GTAStaticHooks-2.2.21.json" ]]; then
   info "Applying W^X-safe static ARM64 trampoline hooks (RLHK) to gtasa"
@@ -262,7 +295,7 @@ PLIST
 fi
 
 info "Signing frameworks and app bundle"
-find "$APP/Frameworks" -type f -print0 | while IFS= read -r -d '' bin; do
+find "$APP/Frameworks" -maxdepth 1 -type f -print0 | while IFS= read -r -d '' bin; do
   if file "$bin" | grep -q 'Mach-O'; then codesign --force --sign "$SIGNING_IDENTITY" --timestamp=none "$bin"; fi
 done
 find "$APP/Frameworks" -depth -type d -name '*.framework' -print0 | while IFS= read -r -d '' fw; do
