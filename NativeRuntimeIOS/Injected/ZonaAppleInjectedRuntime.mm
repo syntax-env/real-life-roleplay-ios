@@ -229,20 +229,20 @@ static BOOL RLIsBikeModel(int modelId) {
             blurStyle = UIBlurEffectStyleSystemUltraThinMaterialDark;
         }
         _blurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:blurStyle]];
-        _blurView.alpha = 0.68;
+        _blurView.alpha = 0.0;
+        _blurView.hidden = YES;
         _blurView.userInteractionEnabled = NO;
         [_glassClipView addSubview:_blurView];
 
         _tintOverlay = [[UIView alloc] initWithFrame:self.bounds];
-        _tintOverlay.backgroundColor = [UIColor colorWithWhite:0.14 alpha:0.18];
+        _tintOverlay.backgroundColor = [UIColor colorWithRed:235.0/255.0 green:244.0/255.0 blue:255.0/255.0 alpha:34.0/255.0];
         _tintOverlay.userInteractionEnabled = NO;
         [_glassClipView addSubview:_tintOverlay];
 
         _sheenLayer = [CAGradientLayer layer];
         _sheenLayer.colors = @[
-            (id)[UIColor colorWithWhite:1.0 alpha:0.26].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.03].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.11].CGColor
+            (id)[UIColor colorWithWhite:1.0 alpha:0.08].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor
         ];
         _sheenLayer.locations = @[@0.0, @0.55, @1.0];
         _sheenLayer.startPoint = CGPointMake(0.5, 0.0);
@@ -286,9 +286,9 @@ static BOOL RLIsBikeModel(int modelId) {
         self.layer.shadowRadius = 9.0;
         self.layer.shadowOpacity = 0.72;
     } else {
-        self.tintOverlay.backgroundColor = [UIColor colorWithWhite:0.14 alpha:0.18];
-        self.glassClipView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.68].CGColor;
-        self.outerRingLayer.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
+        self.tintOverlay.backgroundColor = [UIColor colorWithRed:235.0/255.0 green:244.0/255.0 blue:255.0/255.0 alpha:34.0/255.0];
+        self.glassClipView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.75].CGColor;
+        self.outerRingLayer.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.46].CGColor;
         self.layer.shadowRadius = 7.0;
         self.layer.shadowOpacity = 0.45;
     }
@@ -969,37 +969,13 @@ static BOOL RLIsBikeModel(int modelId) {
     self.fpsLabel.layer.zPosition = 9997;
     [window addSubview:self.fpsLabel];
 
-    // --- 3. Top-Right Frosted Glass HUD Stack (100% Pixel-Matched with Android TopRightHud::drawGlassPill) ---
+    // --- 3. Top-Right Airy Glass HUD Stack (100% Pixel-Matched with Android & Newthings Reference) ---
     auto addFrostedGlassBackdrop = ^(UIView *container, CGFloat cornerRadius, CGFloat borderAlpha) {
-        container.backgroundColor = [UIColor colorWithRed:24.0/255.0 green:30.0/255.0 blue:38.0/255.0 alpha:102.0/255.0];
+        container.backgroundColor = [UIColor colorWithRed:235.0/255.0 green:244.0/255.0 blue:255.0/255.0 alpha:36.0/255.0];
         container.layer.cornerRadius = cornerRadius;
         container.layer.borderWidth = 1.0;
         container.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:borderAlpha].CGColor;
         container.clipsToBounds = YES;
-
-        // Subtle frost tint layer (identical to Android IM_COL32(255,255,255,26))
-        UIView *frostLayer = [UIView new];
-        frostLayer.userInteractionEnabled = NO;
-        frostLayer.backgroundColor = [UIColor colorWithWhite:1.0 alpha:26.0/255.0];
-        frostLayer.translatesAutoresizingMaskIntoConstraints = NO;
-        [container insertSubview:frostLayer atIndex:0];
-
-        // Upper-half specular glass sheen (identical to Android IM_COL32(255,255,255,28))
-        UIView *sheenHost = [UIView new];
-        sheenHost.userInteractionEnabled = NO;
-        sheenHost.backgroundColor = [UIColor colorWithWhite:1.0 alpha:28.0/255.0];
-        sheenHost.translatesAutoresizingMaskIntoConstraints = NO;
-        [container insertSubview:sheenHost atIndex:1];
-        [NSLayoutConstraint activateConstraints:@[
-            [frostLayer.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
-            [frostLayer.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
-            [frostLayer.topAnchor constraintEqualToAnchor:container.topAnchor],
-            [frostLayer.bottomAnchor constraintEqualToAnchor:container.bottomAnchor],
-            [sheenHost.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
-            [sheenHost.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
-            [sheenHost.topAnchor constraintEqualToAnchor:container.topAnchor],
-            [sheenHost.heightAnchor constraintEqualToAnchor:container.heightAnchor multiplier:0.48]
-        ]];
     };
 
     self.moneyPill = [UIView new];
@@ -1067,6 +1043,8 @@ static BOOL RLIsBikeModel(int modelId) {
     self.capsuleCollapseButton.translatesAutoresizingMaskIntoConstraints = NO;
     self.capsuleCollapseButton.layer.zPosition = 10000;
     self.capsuleCollapseButton.hidden = YES;
+    self.capsuleCollapseButton.alpha = 0.0; // Hidden to match Newthings reference (clean pill with no '<' chevron)
+    self.capsuleCollapseButton.userInteractionEnabled = NO;
     [window addSubview:self.capsuleCollapseButton];
 
     // Secondary frosted glass pill right below the 4-icon capsule: [ N  |  ⚙ ]
