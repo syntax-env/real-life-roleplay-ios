@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import '../bridge/launcher_bridge.dart';
+import '../theme/rl_tokens.dart';
 import '../widgets/glass_widgets.dart';
 
 class SettingsTab extends StatefulWidget {
@@ -14,7 +15,7 @@ class SettingsTab extends StatefulWidget {
 class _SettingsTabState extends State<SettingsTab> {
   late final TextEditingController _serverCtrl;
   static const List<int> _fpsOptions = [30, 60, 90, 120];
-  static const List<String> _qualityOptions = ['Low', 'Medium', 'High', 'Ultra'];
+  static const List<String> _qualityOptions = ['Low', 'Med', 'High', 'Ultra'];
 
   @override
   void initState() {
@@ -44,34 +45,39 @@ class _SettingsTabState extends State<SettingsTab> {
   @override
   Widget build(BuildContext context) {
     final st = widget.state;
+    final normQuality = st.graphicsQuality == 'Medium' ? 'Med' : st.graphicsQuality;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(22, 12, 22, 18),
+      padding: const EdgeInsets.fromLTRB(22, 10, 22, 18),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Left Column: Connection & Performance
+          // Left Column: Gameplay & Display
           Expanded(
             child: GlassPanel(
-              padding: const EdgeInsets.all(14),
-              borderRadius: 18,
+              padding: const EdgeInsets.all(15),
+              borderRadius: RLTokens.radiusLg,
+              borderColor: RLTokens.borderBright,
               child: SingleChildScrollView(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'GAMEPLAY & PERFORMANCE',
+                      'GAMEPLAY & DISPLAY',
                       style: TextStyle(
-                        color: Color(0xFF38BDF8),
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1.2,
+                        color: RLTokens.accentCyan,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 1.3,
                       ),
                     ),
                     const SizedBox(height: 10),
 
-                    // Server IP:Port
-                    const Text('Server Address', style: TextStyle(color: Color(0xBBFFFFFF), fontSize: 11, fontWeight: FontWeight.w600)),
+                    // Server Address
+                    const Text(
+                      'Server Address',
+                      style: TextStyle(color: RLTokens.textSecondary, fontSize: 11, fontWeight: FontWeight.w700),
+                    ),
                     const SizedBox(height: 5),
                     Row(
                       children: [
@@ -79,94 +85,100 @@ class _SettingsTabState extends State<SettingsTab> {
                           child: TextField(
                             controller: _serverCtrl,
                             onSubmitted: (_) => _applyServerAddress(),
-                            style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w600),
+                            style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w700),
                             decoration: InputDecoration(
                               isDense: true,
                               filled: true,
-                              fillColor: const Color(0x44000000),
-                              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                              fillColor: RLTokens.glassInner,
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
                               border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(9),
-                                borderSide: const BorderSide(color: Color(0x33FFFFFF)),
+                                borderRadius: BorderRadius.circular(10),
+                                borderSide: const BorderSide(color: RLTokens.borderSubtle),
+                              ),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                borderSide: const BorderSide(color: RLTokens.borderSubtle),
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                borderSide: const BorderSide(color: RLTokens.accentCyan),
                               ),
                             ),
                           ),
                         ),
-                        const SizedBox(width: 6),
-                        ElevatedButton(
-                          onPressed: _applyServerAddress,
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF0EA5E9),
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                            minimumSize: Size.zero,
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+                        const SizedBox(width: 7),
+                        ScaleTap(
+                          onTap: _applyServerAddress,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: const Text(
+                              'APPLY',
+                              style: TextStyle(
+                                color: RLTokens.textOnLight,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
                           ),
-                          child: const Text('SET', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
                         ),
                       ],
                     ),
                     const SizedBox(height: 12),
 
-                    // FPS Limit
-                    const Text('FPS Limit', style: TextStyle(color: Color(0xBBFFFFFF), fontSize: 11, fontWeight: FontWeight.w600)),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      children: _fpsOptions.map((fps) {
-                        final active = st.fpsLimit == fps;
-                        return ChoiceChip(
-                          label: Text('$fps FPS'),
-                          selected: active,
-                          onSelected: (_) => LauncherBridge.instance.saveSettings(fpsLimit: fps),
-                          selectedColor: Colors.white,
-                          backgroundColor: const Color(0x44000000),
-                          labelStyle: TextStyle(
-                            color: active ? const Color(0xFF0A0E17) : Colors.white,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w800,
-                          ),
-                          visualDensity: VisualDensity.compact,
-                        );
-                      }).toList(),
+                    // FPS Limit Segmented Control
+                    const Text(
+                      'Frame Rate Limit',
+                      style: TextStyle(color: RLTokens.textSecondary, fontSize: 11, fontWeight: FontWeight.w700),
                     ),
-                    const SizedBox(height: 10),
-
-                    // Graphics Quality
-                    const Text('Graphics Preset', style: TextStyle(color: Color(0xBBFFFFFF), fontSize: 11, fontWeight: FontWeight.w600)),
                     const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      children: _qualityOptions.map((q) {
-                        final active = st.graphicsQuality == q;
-                        return ChoiceChip(
-                          label: Text(q),
-                          selected: active,
-                          onSelected: (_) => LauncherBridge.instance.saveSettings(graphicsQuality: q),
-                          selectedColor: const Color(0xFF38BDF8),
-                          backgroundColor: const Color(0x44000000),
-                          labelStyle: TextStyle(
-                            color: active ? const Color(0xFF0A0E17) : Colors.white,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w800,
-                          ),
-                          visualDensity: VisualDensity.compact,
-                        );
-                      }).toList(),
+                    GlassSegmentedControl<int>(
+                      options: _fpsOptions,
+                      selected: _fpsOptions.contains(st.fpsLimit) ? st.fpsLimit : 60,
+                      labelBuilder: (v) => '$v FPS',
+                      onChanged: (v) => LauncherBridge.instance.saveSettings(fpsLimit: v),
+                    ),
+                    const SizedBox(height: 12),
+
+                    // Graphics Preset Segmented Control
+                    const Text(
+                      'Graphics Quality',
+                      style: TextStyle(color: RLTokens.textSecondary, fontSize: 11, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 6),
+                    GlassSegmentedControl<String>(
+                      options: _qualityOptions,
+                      selected: _qualityOptions.contains(normQuality) ? normQuality : 'High',
+                      labelBuilder: (v) => v,
+                      onChanged: (v) => LauncherBridge.instance.saveSettings(
+                        graphicsQuality: v == 'Med' ? 'Medium' : v,
+                      ),
                     ),
                     const SizedBox(height: 8),
 
-                    // Voice Chat Switch
+                    // SampVoice Row
                     SwitchListTile.adaptive(
                       contentPadding: EdgeInsets.zero,
                       dense: true,
-                      title: const Text('SampVoice Audio', style: TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w700)),
+                      title: const Text(
+                        'SampVoice Audio',
+                        style: TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w700),
+                      ),
                       subtitle: Text(
-                        st.micPermissionGranted ? 'Microphone ready (48 kHz Opus)' : 'Microphone permission required',
-                        style: const TextStyle(color: Color(0x99FFFFFF), fontSize: 10.5),
+                        st.micPermissionGranted
+                            ? 'Microphone granted (48 kHz Opus)'
+                            : 'Tap to grant microphone permission',
+                        style: TextStyle(
+                          color: st.micPermissionGranted ? RLTokens.accentEmerald : RLTokens.accentAmber,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                       value: st.voiceEnabled,
-                      activeThumbColor: const Color(0xFF38BDF8),
+                      activeThumbColor: RLTokens.accentCyan,
                       onChanged: (v) {
                         LauncherBridge.instance.saveSettings(voiceEnabled: v);
                         if (v && !st.micPermissionGranted) {
@@ -182,50 +194,100 @@ class _SettingsTabState extends State<SettingsTab> {
 
           const SizedBox(width: 14),
 
-          // Right Column: Data Management & Build Info
+          // Right Column: Game Data & Client
           Expanded(
             child: GlassPanel(
-              padding: const EdgeInsets.all(14),
-              borderRadius: 18,
+              padding: const EdgeInsets.all(15),
+              borderRadius: RLTokens.radiusLg,
+              borderColor: RLTokens.borderBright,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   const Text(
-                    'GAME DATA & CLIENT',
+                    'GAME DATA & SYSTEM',
                     style: TextStyle(
-                      color: Color(0xFF38BDF8),
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.2,
+                      color: RLTokens.accentCyan,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 1.3,
                     ),
                   ),
                   const SizedBox(height: 10),
-                  _InfoRow(label: 'Client Version', value: 'v${st.appVersion}'),
-                  _InfoRow(label: 'Platform', value: st.platform.toUpperCase()),
-                  _InfoRow(label: 'Data Status', value: st.dataReady ? 'Verified' : 'Sync Needed'),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: RLTokens.glassInner,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: RLTokens.borderSubtle),
+                    ),
+                    child: Column(
+                      children: [
+                        _InfoRow(label: 'Client Version', value: 'v${st.appVersion}'),
+                        const Divider(height: 12, color: RLTokens.borderSubtle),
+                        _InfoRow(label: 'Platform', value: st.platform.toUpperCase()),
+                        const Divider(height: 12, color: RLTokens.borderSubtle),
+                        _InfoRow(
+                          label: 'Data Integrity',
+                          value: st.dataReady ? 'Verified' : 'Sync Needed',
+                          valueColor: st.dataReady ? RLTokens.accentEmerald : RLTokens.accentAmber,
+                        ),
+                      ],
+                    ),
+                  ),
                   const SizedBox(height: 12),
 
-                  ElevatedButton.icon(
-                    onPressed: st.isSyncing ? null : () => LauncherBridge.instance.syncGameData(),
-                    icon: const Icon(Icons.verified_rounded, size: 17),
-                    label: const Text('VERIFY / REPAIR GAME DATA', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.white,
-                      foregroundColor: const Color(0xFF0A0E17),
-                      padding: const EdgeInsets.symmetric(vertical: 11),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ScaleTap(
+                    onTap: st.isSyncing ? null : () => LauncherBridge.instance.syncGameData(),
+                    child: Container(
+                      height: 42,
+                      decoration: BoxDecoration(
+                        color: st.isSyncing ? const Color(0x66FFFFFF) : Colors.white,
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: const [
+                          Icon(Icons.verified_rounded, color: RLTokens.textOnLight, size: 17),
+                          SizedBox(width: 7),
+                          Text(
+                            'VERIFY / REPAIR GAME DATA',
+                            style: TextStyle(
+                              color: RLTokens.textOnLight,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 0.6,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                   const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    onPressed: () => LauncherBridge.instance.clearCache(),
-                    icon: const Icon(Icons.cleaning_services_rounded, size: 16),
-                    label: const Text('CLEAR CEF / DOWNLOAD CACHE', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: const Color(0xFFFCA5A5),
-                      side: const BorderSide(color: Color(0x55F87171)),
-                      padding: const EdgeInsets.symmetric(vertical: 10),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ScaleTap(
+                    onTap: () => LauncherBridge.instance.clearCache(),
+                    child: Container(
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: const Color(0x1FF87171),
+                        borderRadius: BorderRadius.circular(11),
+                        border: Border.all(color: const Color(0x55F87171)),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: const [
+                          Icon(Icons.cleaning_services_rounded, color: RLTokens.accentDanger, size: 15),
+                          SizedBox(width: 7),
+                          Text(
+                            'CLEAR DOWNLOAD CACHE',
+                            style: TextStyle(
+                              color: RLTokens.accentDanger,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.5,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                   const Spacer(),
@@ -234,14 +296,14 @@ class _SettingsTabState extends State<SettingsTab> {
                       Expanded(
                         child: TextButton.icon(
                           onPressed: () => LauncherBridge.instance.openUrl('https://discord.gg/realliferoleplay'),
-                          icon: const Icon(Icons.forum_rounded, size: 16, color: Color(0xFF38BDF8)),
+                          icon: const Icon(Icons.forum_rounded, size: 15, color: RLTokens.accentCyan),
                           label: const Text('DISCORD', style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800)),
                         ),
                       ),
                       Expanded(
                         child: TextButton.icon(
                           onPressed: () => LauncherBridge.instance.requestMicPermission(),
-                          icon: const Icon(Icons.mic_rounded, size: 16, color: Color(0xFF22C55E)),
+                          icon: const Icon(Icons.mic_rounded, size: 15, color: RLTokens.accentEmerald),
                           label: const Text('MIC CHECK', style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800)),
                         ),
                       ),
@@ -260,20 +322,25 @@ class _SettingsTabState extends State<SettingsTab> {
 class _InfoRow extends StatelessWidget {
   final String label;
   final String value;
+  final Color? valueColor;
 
-  const _InfoRow({required this.label, required this.value});
+  const _InfoRow({required this.label, required this.value, this.valueColor});
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(label, style: const TextStyle(color: Color(0x99FFFFFF), fontSize: 12)),
-          Text(value, style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700)),
-        ],
-      ),
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(label, style: const TextStyle(color: RLTokens.textMuted, fontSize: 11.5, fontWeight: FontWeight.w600)),
+        Text(
+          value,
+          style: TextStyle(
+            color: valueColor ?? Colors.white,
+            fontSize: 11.5,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+      ],
     );
   }
 }

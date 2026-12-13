@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import '../bridge/launcher_bridge.dart';
+import '../theme/rl_tokens.dart';
 import '../widgets/glass_widgets.dart';
 
 class _ShopItem {
@@ -31,7 +32,7 @@ class ShopTab extends StatelessWidget {
       subtitle: '30 Days Full Roleplay Perks',
       price: '\$9.99',
       badge: 'POPULAR',
-      accent: Color(0xFF38BDF8),
+      accent: RLTokens.accentCyan,
       icon: Icons.diamond_rounded,
       perks: [
         '2x Payday & Job Earnings',
@@ -45,7 +46,7 @@ class ShopTab extends StatelessWidget {
       subtitle: 'Fast-Track Your First Week',
       price: '\$4.99',
       badge: 'BEST VALUE',
-      accent: Color(0xFF22C55E),
+      accent: RLTokens.accentEmerald,
       icon: Icons.rocket_launch_rounded,
       perks: [
         '\$250,000 In-Game Cash Bonus',
@@ -59,7 +60,7 @@ class ShopTab extends StatelessWidget {
       subtitle: 'Instant Store Balance',
       price: '\$12.00',
       badge: '+20% BONUS',
-      accent: Color(0xFFF59E0B),
+      accent: RLTokens.accentAmber,
       icon: Icons.monetization_on_rounded,
       perks: [
         'Unlock Custom Weapon Skins',
@@ -76,11 +77,11 @@ class ShopTab extends StatelessWidget {
       backgroundColor: Colors.transparent,
       builder: (_) {
         return Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(18),
           child: GlassPanel(
             padding: const EdgeInsets.all(18),
-            borderRadius: 20,
-            tint: const Color(0xDD0B1120),
+            borderRadius: RLTokens.radiusLg,
+            tint: const Color(0xE60B1120),
             borderColor: item.accent.withValues(alpha: 0.6),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -88,16 +89,32 @@ class ShopTab extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    Icon(item.icon, color: item.accent, size: 24),
-                    const SizedBox(width: 10),
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: item.accent.withValues(alpha: 0.18),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(item.icon, color: item.accent, size: 22),
+                    ),
+                    const SizedBox(width: 12),
                     Expanded(
-                      child: Text(
-                        '${item.title}  •  ${item.price}',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w900,
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            item.title,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                          Text(
+                            '${item.subtitle}  •  ${item.price}',
+                            style: const TextStyle(color: RLTokens.textSecondary, fontSize: 12),
+                          ),
+                        ],
                       ),
                     ),
                     IconButton(
@@ -106,10 +123,10 @@ class ShopTab extends StatelessWidget {
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 12),
                 ...item.perks.map(
                   (p) => Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 3),
+                    padding: const EdgeInsets.symmetric(vertical: 3.5),
                     child: Row(
                       children: [
                         Icon(Icons.check_circle_rounded, color: item.accent, size: 15),
@@ -119,23 +136,28 @@ class ShopTab extends StatelessWidget {
                     ),
                   ),
                 ),
-                const SizedBox(height: 14),
-                SizedBox(
-                  width: double.infinity,
-                  height: 42,
-                  child: ElevatedButton(
-                    onPressed: () {
-                      Navigator.of(context).pop();
-                      LauncherBridge.instance.openUrl('https://discord.gg/realliferoleplay');
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.white,
-                      foregroundColor: const Color(0xFF0A0E17),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                const SizedBox(height: 16),
+                ScaleTap(
+                  onTap: () {
+                    Navigator.of(context).pop();
+                    LauncherBridge.instance.openUrl('https://discord.gg/realliferoleplay');
+                  },
+                  child: Container(
+                    width: double.infinity,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(12),
                     ),
+                    alignment: Alignment.center,
                     child: const Text(
                       'OPEN STORE IN BROWSER',
-                      style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 0.8),
+                      style: TextStyle(
+                        color: RLTokens.textOnLight,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.9,
+                      ),
                     ),
                   ),
                 ),
@@ -150,32 +172,45 @@ class ShopTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(22, 12, 22, 18),
+      padding: const EdgeInsets.fromLTRB(22, 10, 22, 18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'FEATURED STORE PACKAGES',
-            style: TextStyle(
-              color: Color(0xCCFFFFFF),
-              fontSize: 12,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 1.4,
-            ),
+          Row(
+            children: const [
+              Text(
+                'FEATURED STORE PACKAGES',
+                style: TextStyle(
+                  color: RLTokens.textSecondary,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 1.4,
+                ),
+              ),
+              Spacer(),
+              Text(
+                'Tap any card for details',
+                style: TextStyle(
+                  color: RLTokens.textMuted,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           Expanded(
             child: Row(
               children: _items.map((item) {
                 return Expanded(
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 6),
-                    child: GestureDetector(
+                    child: ScaleTap(
                       onTap: () => _showItemSheet(context, item),
                       child: GlassPanel(
                         padding: const EdgeInsets.all(14),
-                        borderRadius: 18,
-                        borderColor: item.accent.withValues(alpha: 0.45),
+                        borderRadius: RLTokens.radiusLg,
+                        borderColor: item.accent.withValues(alpha: 0.42),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -185,16 +220,19 @@ class ShopTab extends StatelessWidget {
                                 Container(
                                   padding: const EdgeInsets.all(8),
                                   decoration: BoxDecoration(
-                                    color: item.accent.withValues(alpha: 0.18),
-                                    borderRadius: BorderRadius.circular(10),
+                                    color: item.accent.withValues(alpha: 0.16),
+                                    borderRadius: BorderRadius.circular(11),
+                                    border: Border.all(
+                                      color: item.accent.withValues(alpha: 0.35),
+                                    ),
                                   ),
-                                  child: Icon(item.icon, color: item.accent, size: 20),
+                                  child: Icon(item.icon, color: item.accent, size: 19),
                                 ),
                                 Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
                                   decoration: BoxDecoration(
-                                    color: item.accent.withValues(alpha: 0.22),
-                                    borderRadius: BorderRadius.circular(999),
+                                    color: item.accent.withValues(alpha: 0.2),
+                                    borderRadius: BorderRadius.circular(RLTokens.radiusPill),
                                   ),
                                   child: Text(
                                     item.badge,
@@ -211,11 +249,13 @@ class ShopTab extends StatelessWidget {
                             const SizedBox(height: 10),
                             Text(
                               item.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 14.5,
                                 fontWeight: FontWeight.w900,
-                                letterSpacing: 0.6,
+                                letterSpacing: 0.4,
                               ),
                             ),
                             const SizedBox(height: 2),
@@ -223,17 +263,29 @@ class ShopTab extends StatelessWidget {
                               item.subtitle,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: Color(0x99FFFFFF), fontSize: 11),
+                              style: const TextStyle(color: RLTokens.textMuted, fontSize: 11),
                             ),
                             const Spacer(),
                             ...item.perks.take(2).map(
                               (p) => Padding(
-                                padding: const EdgeInsets.only(bottom: 3),
-                                child: Text(
-                                  '• $p',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(color: Color(0xDDFFFFFF), fontSize: 11),
+                                padding: const EdgeInsets.only(bottom: 4),
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.check_rounded, color: item.accent, size: 13),
+                                    const SizedBox(width: 5),
+                                    Expanded(
+                                      child: Text(
+                                        p,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: RLTokens.textSecondary,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ),
@@ -247,20 +299,22 @@ class ShopTab extends StatelessWidget {
                                     color: Colors.white,
                                     fontSize: 17,
                                     fontWeight: FontWeight.w900,
+                                    fontFeatures: [FontFeature.tabularFigures()],
                                   ),
                                 ),
                                 Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                                   decoration: BoxDecoration(
                                     color: Colors.white,
-                                    borderRadius: BorderRadius.circular(8),
+                                    borderRadius: BorderRadius.circular(9),
                                   ),
                                   child: const Text(
                                     'VIEW',
                                     style: TextStyle(
-                                      color: Color(0xFF0A0E17),
+                                      color: RLTokens.textOnLight,
                                       fontSize: 10.5,
                                       fontWeight: FontWeight.w900,
+                                      letterSpacing: 0.6,
                                     ),
                                   ),
                                 ),
