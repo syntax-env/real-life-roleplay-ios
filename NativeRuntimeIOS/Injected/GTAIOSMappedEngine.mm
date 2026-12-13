@@ -3048,6 +3048,10 @@ bool GTAIOSMappedEngine::putPedInVehicle(void* ped, void* vehicle, int seatId) c
     const int32_t actor = getPedHandle(ped);
     const int32_t vehHandle = getVehicleHandle(vehicle);
     if (!actor || !vehHandle) return false;
+    // CRITICAL: Release on-foot stay-in-place & idle_stance task before seating, otherwise
+    // GTA freezes the driver in mid-air at the entry spot while the car drives away!
+    runScriptCommand(0x0619, "ii", actor, 0); // SET_CHAR_STAY_IN_SAME_PLACE(actor, false)
+    runScriptCommand(0x0792, "i", actor);     // CLEAR_CHAR_TASKS_IMMEDIATELY
     if (seatId <= 0) {
         runScriptCommand(0x036A, "ii", actor, vehHandle); // WARP_CHAR_INTO_CAR
     } else {
@@ -3061,6 +3065,7 @@ bool GTAIOSMappedEngine::removePedFromVehicle(void* ped, float x, float y, float
     const int32_t actor = getPedHandle(ped);
     if (!actor) return false;
     runScriptCommand(0x0362, "ifff", actor, (double)x, (double)y, (double)z); // WARP_CHAR_FROM_CAR_TO_COORD
+    runScriptCommand(0x0619, "ii", actor, 1); // Restore SET_CHAR_STAY_IN_SAME_PLACE(actor, true) for on-foot
     return true;
 }
 

@@ -834,14 +834,34 @@ struct SampIOSSession::Impl {
         uint8_t animMode = 0;
         int64_t lastSyncMs = 0;
     };
+    struct RenderVehiclePose {
+        float targetX = 0.0f, targetY = 0.0f, targetZ = 0.0f;
+        float targetQw = 1.0f, targetQx = 0.0f, targetQy = 0.0f, targetQz = 0.0f;
+        float vx = 0.0f, vy = 0.0f, vz = 0.0f;
+        float renderX = 0.0f, renderY = 0.0f, renderZ = 0.0f;
+        float renderQw = 1.0f, renderQx = 0.0f, renderQy = 0.0f, renderQz = 0.0f;
+        bool hasRenderTransform = false;
+        int64_t lastSyncMs = 0;
+        void* driverPed = nullptr;
+    };
     std::mutex renderPedPosesMutex;
     std::unordered_map<void*, RenderPedPose> renderPedPoses;
+    std::unordered_map<void*, RenderVehiclePose> renderVehiclePoses;
     std::chrono::steady_clock::time_point lastPreRenderTick{};
 
     void removeRenderPed(void* ped) {
         if (!ped) return;
         std::lock_guard<std::mutex> lock(renderPedPosesMutex);
         renderPedPoses.erase(ped);
+        for (auto& kv : renderVehiclePoses) {
+            if (kv.second.driverPed == ped) kv.second.driverPed = nullptr;
+        }
+    }
+
+    void removeRenderVehicle(void* veh) {
+        if (!veh) return;
+        std::lock_guard<std::mutex> lock(renderPedPosesMutex);
+        renderVehiclePoses.erase(veh);
     }
     std::mutex damageEventMutex;
     std::vector<PendingDamageEvent> pendingDamageEvents;
@@ -3784,6 +3804,7 @@ struct SampIOSSession::Impl {
         {
             std::lock_guard<std::mutex> lock(renderPedPosesMutex);
             renderPedPoses.clear();
+            renderVehiclePoses.clear();
         }
         std::vector<void*> peds;
         for (auto& entry : remotePeds) if (entry.second.ped) peds.push_back(entry.second.ped);
@@ -3868,6 +3889,7 @@ struct SampIOSSession::Impl {
         if (st.vehicle) {
             void* oldVeh = st.vehicle;
             st.vehicle = nullptr;
+            removeRenderVehicle(oldVeh);
             runOnMainSync([oldVeh] { GTAIOSMappedEngine::shared().destroyVehicle(oldVeh); });
         }
 #endif
@@ -3893,6 +3915,7 @@ struct SampIOSSession::Impl {
 #if defined(__APPLE__)
         if (it->second.vehicle) {
             void* veh = it->second.vehicle;
+            removeRenderVehicle(veh);
             runOnMainSync([veh] { GTAIOSMappedEngine::shared().destroyVehicle(veh); });
         }
 #endif
@@ -3972,6 +3995,35 @@ struct SampIOSSession::Impl {
                 it->second.renderQy = qy;
                 it->second.renderQz = qz;
                 it->second.hasRenderTransform = true;
+            }
+            if (driverPed) {
+                removeRenderPed(driverPed);
+            }
+            {
+                std::lock_guard<std::mutex> lock(renderPedPosesMutex);
+                auto& vpose = renderVehiclePoses[veh];
+                vpose.targetX = x;
+                vpose.targetY = y;
+                vpose.targetZ = z;
+                vpose.targetQw = qw;
+                vpose.targetQx = qx;
+                vpose.targetQy = qy;
+                vpose.targetQz = qz;
+                vpose.vx = vx;
+                vpose.vy = vy;
+                vpose.vz = vz;
+                vpose.lastSyncMs = nowMs;
+                vpose.driverPed = driverPed;
+                if (!vpose.hasRenderTransform || snapVeh) {
+                    vpose.renderX = x;
+                    vpose.renderY = y;
+                    vpose.renderZ = z;
+                    vpose.renderQw = qw;
+                    vpose.renderQx = qx;
+                    vpose.renderQy = qy;
+                    vpose.renderQz = qz;
+                    vpose.hasRenderTransform = true;
+                }
             }
             bool seatedOk = false;
             if (needSeatDriver || snapVeh || hasHp) {
@@ -4238,6 +4290,11 @@ struct SampIOSSession::Impl {
             current.gameplayActive = false;
         }
 #if defined(__APPLE__)
+        {
+            std::lock_guard<std::mutex> lock(renderPedPosesMutex);
+            renderPedPoses.clear();
+            renderVehiclePoses.clear();
+        }
         runOnMainSync([] {
             auto& engine = GTAIOSMappedEngine::shared();
             if (engine.isWorldRunning()) {
@@ -6187,80 +6244,47 @@ struct SampIOSSession::Impl {
         if (remoteVehicles.empty()) return;
         const float dt = (lastRemoteVehInterp.time_since_epoch().count() > 0)
             ? std::chrono::duration<float>(now - lastRemoteVehInterp).count()
-            : 0.008f;
-        if (dt < 0.007f) return;
+            : 0.016f;
+        if (dt < 0.016f) return;
         lastRemoteVehInterp = now;
-        const float clampedDt = std::min(dt, 0.05f);
         const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             now.time_since_epoch()).count();
 
-        struct VehStep {
-            void* veh;
-            GTAVec3 pos;
-            float qw, qx, qy, qz;
-            float vx, vy, vz;
-        };
-        std::vector<VehStep> steps;
-        steps.reserve(remoteVehicles.size());
-
+        std::lock_guard<std::mutex> lock(renderPedPosesMutex);
         for (auto& kv : remoteVehicles) {
             auto& rv = kv.second;
             if (!rv.vehicle || !rv.hasQuatSync || rv.lastSyncMs <= 0) continue;
             const float ageSec = (nowMs >= rv.lastSyncMs)
                 ? static_cast<float>(nowMs - rv.lastSyncMs) * 0.001f
                 : 0.0f;
-            if (ageSec > 1.5f) continue;
-
-            if (!rv.hasRenderTransform) {
-                rv.renderX = rv.x; rv.renderY = rv.y; rv.renderZ = rv.z;
-                rv.renderQw = rv.qw; rv.renderQx = rv.qx; rv.renderQy = rv.qy; rv.renderQz = rv.qz;
+            if (ageSec > 1.5f) {
+                renderVehiclePoses.erase(rv.vehicle);
+                continue;
+            }
+            auto vit = renderVehiclePoses.find(rv.vehicle);
+            if (vit != renderVehiclePoses.end() && vit->second.hasRenderTransform) {
+                rv.renderX = vit->second.renderX;
+                rv.renderY = vit->second.renderY;
+                rv.renderZ = vit->second.renderZ;
+                rv.renderQw = vit->second.renderQw;
+                rv.renderQx = vit->second.renderQx;
+                rv.renderQy = vit->second.renderQy;
+                rv.renderQz = vit->second.renderQz;
                 rv.hasRenderTransform = true;
             }
-
-            const float predSec = std::min(ageSec, 0.10f);
-            const float targetX = rv.x + rv.vx * 50.0f * predSec;
-            const float targetY = rv.y + rv.vy * 50.0f * predSec;
-            const float targetZ = rv.z + rv.vz * 50.0f * predSec;
-
-            const float dist = std::hypot(targetX - rv.renderX, targetY - rv.renderY);
-            if (dist > 12.0f) {
-                rv.renderX = rv.x; rv.renderY = rv.y; rv.renderZ = rv.z;
-                rv.renderQw = rv.qw; rv.renderQx = rv.qx; rv.renderQy = rv.qy; rv.renderQz = rv.qz;
-            } else {
-                const float posAlpha = 1.0f - std::exp(-18.0f * clampedDt);
-                rv.renderX += (targetX - rv.renderX) * posAlpha;
-                rv.renderY += (targetY - rv.renderY) * posAlpha;
-                rv.renderZ += (targetZ - rv.renderZ) * posAlpha;
-
-                // Shortest-path normalized quaternion interpolation (nlerp)
-                float tqw = rv.qw, tqx = rv.qx, tqy = rv.qy, tqz = rv.qz;
-                const float dot = rv.renderQw * tqw + rv.renderQx * tqx + rv.renderQy * tqy + rv.renderQz * tqz;
-                if (dot < 0.0f) { tqw = -tqw; tqx = -tqx; tqy = -tqy; tqz = -tqz; }
-                const float rotAlpha = 1.0f - std::exp(-18.0f * clampedDt);
-                rv.renderQw += (tqw - rv.renderQw) * rotAlpha;
-                rv.renderQx += (tqx - rv.renderQx) * rotAlpha;
-                rv.renderQy += (tqy - rv.renderQy) * rotAlpha;
-                rv.renderQz += (tqz - rv.renderQz) * rotAlpha;
-                const float qlen = std::sqrt(rv.renderQw * rv.renderQw + rv.renderQx * rv.renderQx +
-                                             rv.renderQy * rv.renderQy + rv.renderQz * rv.renderQz);
-                if (qlen > 1e-5f) {
-                    rv.renderQw /= qlen; rv.renderQx /= qlen; rv.renderQy /= qlen; rv.renderQz /= qlen;
-                }
-            }
-            steps.push_back(VehStep{rv.vehicle, GTAVec3{rv.renderX, rv.renderY, rv.renderZ},
-                                    rv.renderQw, rv.renderQx, rv.renderQy, rv.renderQz,
-                                    rv.vx, rv.vy, rv.vz});
         }
-
-        if (!steps.empty()) {
-            runOnMainSync([&steps] {
-                auto& engine = GTAIOSMappedEngine::shared();
-                for (const auto& s : steps) {
-                    engine.setEntityTransformQuat(s.veh, s.pos, s.qw, s.qx, s.qy, s.qz, true);
-                    engine.setPhysicalMoveSpeed(s.veh, s.vx, s.vy, s.vz);
-                    engine.setPhysicalTurnSpeed(s.veh, 0.0f, 0.0f, 0.0f);
-                }
-            });
+        // Keep seated drivers' & passengers' renderX/Y/Z glued to their vehicle's smooth render position
+        // so overhead name tags follow the vehicle smoothly instead of staying at the entry spot.
+        for (auto& pkv : remotePeds) {
+            auto& rp = pkv.second;
+            if (rp.inVehicleId == 0) continue;
+            auto vit = remoteVehicles.find(rp.inVehicleId);
+            if (vit != remoteVehicles.end() && vit->second.hasRenderTransform) {
+                rp.renderX = vit->second.renderX;
+                rp.renderY = vit->second.renderY;
+                rp.renderZ = vit->second.renderZ + 0.35f;
+                rp.hasRenderPos = true;
+            }
         }
 #else
         (void)now;
@@ -6361,7 +6385,7 @@ struct SampIOSSession::Impl {
             now.time_since_epoch()).count();
         auto& engine = GTAIOSMappedEngine::shared();
         std::lock_guard<std::mutex> lock(self->renderPedPosesMutex);
-        if (self->renderPedPoses.empty()) {
+        if (self->renderPedPoses.empty() && self->renderVehiclePoses.empty()) {
             self->lastPreRenderTick = now;
             return;
         }
@@ -6372,6 +6396,65 @@ struct SampIOSSession::Impl {
         const float clampedDt = std::max(0.001f, std::min(dt, 0.05f));
         const float posAlpha = 1.0f - std::exp(-14.0f * clampedDt);
         const float rotAlpha = 1.0f - std::exp(-16.0f * clampedDt);
+
+        // 1. Frame-locked remote vehicles (eliminates physics-vs-interp stutter & keeps driver seated cleanly)
+        const float vehPosAlpha = 1.0f - std::exp(-15.0f * clampedDt);
+        for (auto& kv : self->renderVehiclePoses) {
+            void* veh = kv.first;
+            auto& vp = kv.second;
+            if (!veh || !vp.hasRenderTransform) continue;
+
+            const float ageSec = (vp.lastSyncMs > 0 && nowMs >= vp.lastSyncMs)
+                ? static_cast<float>(nowMs - vp.lastSyncMs) * 0.001f
+                : 0.0f;
+            if (ageSec > 1.5f) continue;
+
+            const float predSec = std::min(ageSec, 0.12f);
+            const float tx = vp.targetX + vp.vx * 50.0f * predSec;
+            const float ty = vp.targetY + vp.vy * 50.0f * predSec;
+            const float tz = vp.targetZ + vp.vz * 50.0f * predSec;
+
+            const float dist = std::hypot(tx - vp.renderX, ty - vp.renderY);
+            if (dist > 12.0f) {
+                vp.renderX = vp.targetX; vp.renderY = vp.targetY; vp.renderZ = vp.targetZ;
+                vp.renderQw = vp.targetQw; vp.renderQx = vp.targetQx; vp.renderQy = vp.targetQy; vp.renderQz = vp.targetQz;
+            } else {
+                vp.renderX += (tx - vp.renderX) * vehPosAlpha;
+                vp.renderY += (ty - vp.renderY) * vehPosAlpha;
+                vp.renderZ += (tz - vp.renderZ) * vehPosAlpha;
+
+                float tqw = vp.targetQw, tqx = vp.targetQx, tqy = vp.targetQy, tqz = vp.targetQz;
+                const float dot = vp.renderQw * tqw + vp.renderQx * tqx + vp.renderQy * tqy + vp.renderQz * tqz;
+                if (dot < 0.0f) { tqw = -tqw; tqx = -tqx; tqy = -tqy; tqz = -tqz; }
+                vp.renderQw += (tqw - vp.renderQw) * rotAlpha;
+                vp.renderQx += (tqx - vp.renderQx) * rotAlpha;
+                vp.renderQy += (tqy - vp.renderQy) * rotAlpha;
+                vp.renderQz += (tqz - vp.renderQz) * rotAlpha;
+                const float qlen = std::sqrt(vp.renderQw * vp.renderQw + vp.renderQx * vp.renderQx +
+                                             vp.renderQy * vp.renderQy + vp.renderQz * vp.renderQz);
+                if (qlen > 1e-5f) {
+                    vp.renderQw /= qlen; vp.renderQx /= qlen; vp.renderQy /= qlen; vp.renderQz /= qlen;
+                }
+            }
+
+            GTAVec3 oldVehPos{};
+            const bool hadOldPos = engine.getEntityPosition(veh, oldVehPos);
+            const GTAVec3 newVehPos{vp.renderX, vp.renderY, vp.renderZ};
+            engine.setEntityTransformQuat(veh, newVehPos, vp.renderQw, vp.renderQx, vp.renderQy, vp.renderQz, true);
+            engine.setPhysicalMoveSpeed(veh, vp.vx, vp.vy, vp.vz);
+            engine.setPhysicalTurnSpeed(veh, 0.0f, 0.0f, 0.0f);
+            if (vp.driverPed && hadOldPos) {
+                GTAVec3 pedPos{};
+                if (engine.getEntityPosition(vp.driverPed, pedPos)) {
+                    const GTAVec3 shifted{
+                        pedPos.x + (newVehPos.x - oldVehPos.x),
+                        pedPos.y + (newVehPos.y - oldVehPos.y),
+                        pedPos.z + (newVehPos.z - oldVehPos.z)
+                    };
+                    engine.setEntityPosition(vp.driverPed, shifted, true);
+                }
+            }
+        }
 
         for (auto& kv : self->renderPedPoses) {
             void* ped = kv.first;
@@ -6762,6 +6845,7 @@ struct SampIOSSession::Impl {
         {
             std::lock_guard<std::mutex> lock(renderPedPosesMutex);
             renderPedPoses.clear();
+            renderVehiclePoses.clear();
         }
         {
             std::lock_guard<std::mutex> g(nativeDamageMutex());
