@@ -859,6 +859,17 @@ void* GTAIOSMappedEngine::createRemoteCivilianPed(int model, int pedType, const 
 bool GTAIOSMappedEngine::destroyRemoteCivilianPed(void* ped) const {
     const auto st = validate();
     if (!st.remotePedCoreReady || !ped) return false;
+    const int32_t pedHandle = getPedHandle(ped);
+    if (pedHandle <= 0) return false; // already freed in pool
+    if (isWorldRunning()) {
+        // Use GTA:SA's native DELETE_CHAR (0x009B) so CWorld::Remove(ped), vehicle seat
+        // unlinking, task/animation cleanup, and pool deletion all happen safely without
+        // leaving a dangling CPed* inside CWorld::ms_aSectors.
+        runScriptCommand(0x009B, "i", pedHandle);
+        if (getPedHandle(ped) == 0) {
+            return true;
+        }
+    }
     const uintptr_t expectedVtable = imageBase() + kCivilianPedVTableRVA;
     if (*reinterpret_cast<const uintptr_t*>(ped) != expectedVtable) return false;
     using DeleteFn = void (*)(void*);
@@ -1332,6 +1343,19 @@ void* GTAIOSMappedEngine::createWorldObject(int modelId, const GTAVec3& position
 bool GTAIOSMappedEngine::destroyWorldObject(void* object) const {
     const auto st = validate();
     if (!st.objectCoreReady || !object) return false;
+    const int32_t objHandle = getObjectHandle(object);
+    if (objHandle <= 0) return false; // already freed in CPools::ms_pObjectPool
+    if (isWorldRunning()) {
+        // Use GTA:SA's native DELETE_OBJECT (0x0108) so CWorld::Remove(object) unlinks the
+        // object from CWorld::ms_aSectors BEFORE freeing the CObject pool slot. Calling raw
+        // CObject::~CObject without CWorld::Remove leaves a dangling pointer in ms_aSectors
+        // that crashes CRenderer::ScanSectorList -> SetupEntityVisibility on the next frame
+        // (e.g. immediately when a farm node object is destroyed after harvest animation).
+        runScriptCommand(0x0108, "i", objHandle);
+        if (getObjectHandle(object) == 0) {
+            return true;
+        }
+    }
     const uintptr_t expectedVtable = imageBase() + kObjectVTableRVA;
     if (*reinterpret_cast<const uintptr_t*>(object) != expectedVtable) return false;
     using DeleteFn = void (*)(void*);
@@ -2118,9 +2142,8 @@ bool GTAIOSMappedEngine::setDisplayRadar(bool show) const {
 bool GTAIOSMappedEngine::setPlayerControllable(bool controllable) const {
     if (!isWorldRunning()) return false;
     if (controllable) {
-        // Clear any leftover cutscene / widescreen borders (vanilla mainv1.scm intro)
-        // and ensure HUD is enabled so GTA:SA Mobile's touch joystick & buttons appear.
-        runScriptCommand(0x02EA, "");     // CLEAR_CUTSCENE
+        // Ensure widescreen borders are off and HUD/touch controls are visible.
+        // Avoid calling 0x02EA (CLEAR_CUTSCENE) repeatedly after animations/farming.
         runScriptCommand(0x02A3, "i", 0); // SET_WIDESCREEN_BORDERS 0
         runScriptCommand(0x0826, "i", 1); // DISPLAY_HUD 1
     }
