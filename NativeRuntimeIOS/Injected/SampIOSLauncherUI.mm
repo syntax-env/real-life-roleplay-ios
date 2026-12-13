@@ -2016,6 +2016,10 @@ void RLQuerySampServerInfo(NSString *host,
     BOOL forceUpd = NO;
     BOOL hasUpdate = [ZonaAppleDataSync hasNewerAppVersion:&remoteVer ipaURL:&ipaURL changelog:&changelog forceUpdate:&forceUpd];
 
+    NSString *prevCrash = self.crashLogURL
+        ? [NSString stringWithContentsOfURL:self.crashLogURL encoding:NSUTF8StringEncoding error:nil]
+        : nil;
+
     return @{
         @"platform": @"iOS",
         @"nickname": nick ?: @"",
@@ -2036,6 +2040,7 @@ void RLQuerySampServerInfo(NSString *host,
         @"graphicsQuality": [ud stringForKey:@"RealLifeRP.graphicsQuality"] ?: @"High",
         @"voiceEnabled": @(voiceOn),
         @"micPermissionGranted": @(micGranted),
+        @"hasCrashLog": @(prevCrash.length > 0),
     };
 }
 
@@ -2142,6 +2147,22 @@ void RLQuerySampServerInfo(NSString *host,
         NSURL *url = urlStr.length ? [NSURL URLWithString:urlStr] : nil;
         if (url) {
             [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+        }
+        result(@YES);
+        return;
+    }
+
+    if ([method isEqualToString:@"getCrashLog"]) {
+        NSString *logText = self.crashLogURL
+            ? [NSString stringWithContentsOfURL:self.crashLogURL encoding:NSUTF8StringEncoding error:nil]
+            : nil;
+        result(logText ?: @"");
+        return;
+    }
+
+    if ([method isEqualToString:@"clearCrashLog"]) {
+        if (self.crashLogURL) {
+            [NSFileManager.defaultManager removeItemAtURL:self.crashLogURL error:nil];
         }
         result(@YES);
         return;

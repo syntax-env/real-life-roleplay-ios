@@ -26,6 +26,8 @@ class LauncherState {
   final String graphicsQuality;
   final bool voiceEnabled;
   final bool micPermissionGranted;
+  final bool hasCrashLog;
+  final String crashLog;
 
   const LauncherState({
     this.platform = 'mobile',
@@ -51,6 +53,8 @@ class LauncherState {
     this.graphicsQuality = 'High',
     this.voiceEnabled = true,
     this.micPermissionGranted = true,
+    this.hasCrashLog = false,
+    this.crashLog = '',
   });
 
   LauncherState copyWith({
@@ -77,6 +81,8 @@ class LauncherState {
     String? graphicsQuality,
     bool? voiceEnabled,
     bool? micPermissionGranted,
+    bool? hasCrashLog,
+    String? crashLog,
   }) {
     return LauncherState(
       platform: platform ?? this.platform,
@@ -102,6 +108,8 @@ class LauncherState {
       graphicsQuality: graphicsQuality ?? this.graphicsQuality,
       voiceEnabled: voiceEnabled ?? this.voiceEnabled,
       micPermissionGranted: micPermissionGranted ?? this.micPermissionGranted,
+      hasCrashLog: hasCrashLog ?? this.hasCrashLog,
+      crashLog: crashLog ?? this.crashLog,
     );
   }
 
@@ -130,6 +138,8 @@ class LauncherState {
       graphicsQuality: map['graphicsQuality'] as String?,
       voiceEnabled: map['voiceEnabled'] as bool?,
       micPermissionGranted: map['micPermissionGranted'] as bool?,
+      hasCrashLog: map['hasCrashLog'] as bool?,
+      crashLog: map['crashLog'] as String?,
     );
   }
 }
@@ -296,6 +306,30 @@ class LauncherBridge {
     if (!_attachedToNative || url.isEmpty) return;
     try {
       await _channel.invokeMethod('openUrl', {'url': url});
+    } catch (_) {}
+  }
+
+  Future<String> getCrashLog() async {
+    if (!_attachedToNative) {
+      return state.value.crashLog;
+    }
+    try {
+      final log = await _channel.invokeMethod<String>('getCrashLog') ?? '';
+      state.value = state.value.copyWith(
+        hasCrashLog: log.trim().isNotEmpty,
+        crashLog: log,
+      );
+      return log;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<void> clearCrashLog() async {
+    state.value = state.value.copyWith(hasCrashLog: false, crashLog: '');
+    if (!_attachedToNative) return;
+    try {
+      await _channel.invokeMethod('clearCrashLog');
     } catch (_) {}
   }
 }

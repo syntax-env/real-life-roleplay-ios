@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import '../bridge/launcher_bridge.dart';
 import '../theme/rl_tokens.dart';
+import '../widgets/crash_log_modal.dart';
 import '../widgets/glass_widgets.dart';
 
 class SettingsTab extends StatefulWidget {
@@ -295,16 +296,34 @@ class _SettingsTabState extends State<SettingsTab> {
                     children: [
                       Expanded(
                         child: TextButton.icon(
+                          onPressed: () => showCrashLogModal(context),
+                          icon: Icon(
+                            Icons.bug_report_rounded,
+                            size: 15,
+                            color: st.hasCrashLog ? RLTokens.accentDanger : RLTokens.accentAmber,
+                          ),
+                          label: Text(
+                            st.hasCrashLog ? 'CRASH LOG •' : 'CRASH LOG',
+                            style: TextStyle(
+                              color: st.hasCrashLog ? RLTokens.accentDanger : Colors.white,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: TextButton.icon(
                           onPressed: () => LauncherBridge.instance.openUrl('https://discord.gg/realliferoleplay'),
                           icon: const Icon(Icons.forum_rounded, size: 15, color: RLTokens.accentCyan),
-                          label: const Text('DISCORD', style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800)),
+                          label: const Text('DISCORD', style: TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w800)),
                         ),
                       ),
                       Expanded(
                         child: TextButton.icon(
                           onPressed: () => LauncherBridge.instance.requestMicPermission(),
                           icon: const Icon(Icons.mic_rounded, size: 15, color: RLTokens.accentEmerald),
-                          label: const Text('MIC CHECK', style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800)),
+                          label: const Text('MIC', style: TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w800)),
                         ),
                       ),
                     ],

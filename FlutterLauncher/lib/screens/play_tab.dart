@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import '../bridge/launcher_bridge.dart';
 import '../theme/rl_tokens.dart';
+import '../widgets/crash_log_modal.dart';
 import '../widgets/glass_widgets.dart';
 
 class PlayTab extends StatefulWidget {
@@ -62,6 +63,48 @@ class _PlayTabState extends State<PlayTab> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (st.hasCrashLog)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: ScaleTap(
+                onTap: () => showCrashLogModal(context),
+                child: GlassPanel(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  borderRadius: RLTokens.radiusMd,
+                  tint: const Color(0x997F1D1D),
+                  borderColor: const Color(0x88F87171),
+                  child: Row(
+                    children: const [
+                      Icon(Icons.bug_report_rounded, color: Color(0xFFFCA5A5), size: 17),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Previous session crashed — tap to view & copy crash log',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      SizedBox(width: 8),
+                      Text(
+                        'VIEW LOG',
+                        style: TextStyle(
+                          color: Color(0xFFFCA5A5),
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 0.8,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
           if (st.updateAvailable)
             Padding(
               padding: const EdgeInsets.only(bottom: 10),
