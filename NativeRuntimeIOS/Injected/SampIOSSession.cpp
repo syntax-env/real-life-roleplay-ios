@@ -450,8 +450,8 @@ static void runOnMainSync(F&& f) {
     const int64_t nowMs = gameTaskSteadyNowMs();
     const int64_t lastTick = gGameRenderLastTickMs.load(std::memory_order_acquire);
     const bool renderThreadAlive = seenRender && (nowMs - lastTick) < 1500;
-    const auto gameState = GTAIOSMappedEngine::shared().readGameState();
-    const bool inGame = gameState.has_value() && *gameState == 10;
+    const uint32_t gameState = GTAIOSMappedEngine::shared().gameState();
+    const bool inGame = (gameState == 10u);
 
     if (renderThreadAlive || (inGame && seenRender)) {
         PendingGameTask task;
