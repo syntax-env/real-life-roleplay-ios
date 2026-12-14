@@ -44,15 +44,15 @@ on:
         default: true
         type: boolean
       runner:
-        description: "macOS runner (use Intel if ARM64 queue is busy)"
+        description: "macOS runner (Apple Silicon macos-latest is fastest)"
         required: false
-        default: "macos-15-intel"
+        default: "macos-latest"
         type: choice
         options:
-          - macos-15-intel
+          - macos-latest
           - macos-15
           - macos-14
-          - macos-latest
+          - macos-15-intel
 
 permissions:
   contents: read
