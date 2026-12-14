@@ -114,6 +114,51 @@ KillBannerState gBanner{};
 std::array<KillWorldBurst, kMaxBursts> gBursts{};
 size_t gNextBurstSlot = 0;
 
+// Songkran Water Gun 3D Liquid Droplet FX (Packet 249 — synced 1:1 with PC/Android)
+constexpr uint8_t kPktSongkranFxId         = 249;
+constexpr uint8_t kSongkranSubSprayJet     = 1;
+constexpr uint8_t kSongkranSubSplashBurst  = 2;
+constexpr size_t  kMaxWaterDropsIOS        = 768;
+
+struct LiquidDropIOS {
+    bool    active   = false;
+    float   x = 0.0f, y = 0.0f, z = 0.0f;
+    float   vx = 0.0f, vy = 0.0f, vz = 0.0f;
+    float   width    = 0.032f;
+    float   stretch  = 0.38f;
+    float   age      = 0.0f;
+    float   life     = 0.65f;
+    float   gravity  = 4.8f;
+    float   maxAlpha = 230.0f;
+    uint8_t r = 205, g = 242, b = 255;
+};
+
+std::array<LiquidDropIOS, kMaxWaterDropsIOS> gWaterDropsIOS{};
+size_t   gWaterDropNextIOS = 0;
+double   gWaterLastTickIOS = 0.0;
+uint32_t gWaterRngIOS      = 0x5A17C0DEu;
+
+inline float waterRand01IOS() {
+    uint32_t x = gWaterRngIOS;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    gWaterRngIOS = x;
+    return static_cast<float>(x & 0x00FFFFFFu) / 16777215.0f;
+}
+inline float waterRandRangeIOS(float lo, float hi) { return lo + (hi - lo) * waterRand01IOS(); }
+
+LiquidDropIOS& allocWaterDropIOS() {
+    for (size_t n = 0; n < kMaxWaterDropsIOS; ++n) {
+        size_t idx = (gWaterDropNextIOS + n) % kMaxWaterDropsIOS;
+        if (!gWaterDropsIOS[idx].active) {
+            gWaterDropNextIOS = (idx + 1) % kMaxWaterDropsIOS;
+            return gWaterDropsIOS[idx];
+        }
+    }
+    size_t idx = gWaterDropNextIOS;
+    gWaterDropNextIOS = (gWaterDropNextIOS + 1) % kMaxWaterDropsIOS;
+    return gWaterDropsIOS[idx];
+}
+
 // ============================================================================
 // 1:1 Port of Android/PC 3D RenderWare ZoneDome (Geodesic Sphere + Cylinder + BaseRing)
 // ============================================================================
@@ -261,6 +306,82 @@ void flushIm3DTriBatch(const GTAIOSMappedEngine& eng, RwIm3DVertexIOS* verts, in
         eng.rwIm3DRenderPrimitive(kRwPrimTypeTriList);
         eng.rwIm3DEnd();
     }
+}
+
+void buildOrthonormalBasisIOS(float dx, float dy, float dz,
+                              float& rx, float& ry, float& rz,
+                              float& ux, float& uy, float& uz) {
+    float upX = 0.0f, upY = 0.0f, upZ = 1.0f;
+    if (std::fabs(dz) > 0.92f) { upX = 1.0f; upY = 0.0f; upZ = 0.0f; }
+    rx = dy * upZ - dz * upY;
+    ry = dz * upX - dx * upZ;
+    rz = dx * upY - dy * upX;
+    float rLen = std::sqrt(rx * rx + ry * ry + rz * rz);
+    if (rLen > 1e-5f) { rx /= rLen; ry /= rLen; rz /= rLen; }
+    else { rx = 1.0f; ry = 0.0f; rz = 0.0f; }
+    ux = ry * dz - rz * dy;
+    uy = rz * dx - rx * dz;
+    uz = rx * dy - ry * dx;
+}
+
+void renderWaterDrops3DIOS(const GTAIOSMappedEngine& eng, const std::vector<LiquidDropIOS>& drops,
+                           const GTAVec3& camPos, bool hasCam) {
+    constexpr int kBatchCap = 576;
+    static RwIm3DVertexIOS sVerts[kBatchCap];
+    int vCount = 0;
+
+    for (const auto& p : drops) {
+        const float toX = hasCam ? (camPos.x - p.x) : 0.0f;
+        const float toY = hasCam ? (camPos.y - p.y) : 1.0f;
+        const float toZ = hasCam ? (camPos.z - p.z) : 0.0f;
+        if (hasCam) {
+            const float distSq = toX * toX + toY * toY + toZ * toZ;
+            if (distSq > 130.0f * 130.0f || distSq < 0.04f) continue;
+        }
+
+        const float t = std::max(0.0f, std::min(1.0f, p.age / p.life));
+        const uint8_t alpha = clampByte(p.maxAlpha * (1.0f - t * t));
+        if (alpha < 4) continue;
+
+        const uint32_t col = packRwColor(p.r, p.g, p.b, alpha);
+
+        float vLen = std::sqrt(p.vx * p.vx + p.vy * p.vy + p.vz * p.vz);
+        float dirX = 0.0f, dirY = 0.0f, dirZ = -1.0f;
+        if (vLen > 0.1f) { dirX = p.vx / vLen; dirY = p.vy / vLen; dirZ = p.vz / vLen; }
+
+        float sx = dirY * toZ - dirZ * toY;
+        float sy = dirZ * toX - dirX * toZ;
+        float sz = dirX * toY - dirY * toX;
+        float sLen = std::sqrt(sx * sx + sy * sy + sz * sz);
+        if (sLen > 1e-4f) { sx /= sLen; sy /= sLen; sz /= sLen; }
+        else { float rx, ry, rz, ux, uy, uz; buildOrthonormalBasisIOS(dirX, dirY, dirZ, rx, ry, rz, ux, uy, uz); sx = rx; sy = ry; sz = rz; }
+
+        const float halfW = p.width * (1.0f - 0.25f * t);
+        const float halfL = p.stretch * 0.5f;
+        const float bx = sx * halfW, by = sy * halfW, bz = sz * halfW;
+        const float lx = dirX * halfL, ly = dirY * halfL, lz = dirZ * halfL;
+
+        auto pushV = [&](float vx, float vy, float vz) {
+            RwIm3DVertexIOS& v = sVerts[vCount++];
+            v.x = vx; v.y = vy; v.z = vz; v.nx = 0.0f; v.ny = 0.0f; v.nz = 1.0f;
+            v.color = col; v.u = 0.0f; v.v = 0.0f;
+        };
+
+        // Tapered diamond liquid streak (crisp tip + tail)
+        pushV(p.x + lx, p.y + ly, p.z + lz);
+        pushV(p.x + bx, p.y + by, p.z + bz);
+        pushV(p.x - lx, p.y - ly, p.z - lz);
+
+        pushV(p.x + lx, p.y + ly, p.z + lz);
+        pushV(p.x - lx, p.y - ly, p.z - lz);
+        pushV(p.x - bx, p.y - by, p.z - bz);
+
+        if (vCount + 6 > kBatchCap) {
+            flushIm3DTriBatch(eng, sVerts, vCount);
+            vCount = 0;
+        }
+    }
+    if (vCount > 0) flushIm3DTriBatch(eng, sVerts, vCount);
 }
 
 void renderGeodesicDome3D(const GTAIOSMappedEngine& eng, const ZoneState& zn,
@@ -799,6 +920,85 @@ void RealLifeEffectsIOS::addBulletTracer(float ox, float oy, float oz, float hx,
     tr.startSec = nowSeconds();
 }
 
+void RealLifeEffectsIOS::onSongkranFxPacket(const uint8_t* data, size_t length) {
+    if (!data || length < 2 || data[0] != kPktSongkranFxId) return;
+
+    constexpr float kTwoPiLocal = 6.28318530717958647692f;
+    const uint8_t sub = data[1];
+    size_t offset = 2;
+
+    if (sub == kSongkranSubSprayJet) {
+        uint16_t shooterId = 0xFFFF;
+        float sx = 0.0f, sy = 0.0f, sz = 0.0f, dx = 0.0f, dy = 1.0f, dz = 0.0f, range = 18.0f;
+        if (!readLE(data, length, offset, shooterId)) return;
+        if (!readLE(data, length, offset, sx)) return;
+        if (!readLE(data, length, offset, sy)) return;
+        if (!readLE(data, length, offset, sz)) return;
+        if (!readLE(data, length, offset, dx)) return;
+        if (!readLE(data, length, offset, dy)) return;
+        if (!readLE(data, length, offset, dz)) return;
+        if (!readLE(data, length, offset, range)) return;
+
+        float len = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (len < 1e-4f) return;
+        const float fx = dx / len, fy = dy / len, fz = dz / len;
+        float rx, ry, rz, ux, uy, uz;
+        buildOrthonormalBasisIOS(fx, fy, fz, rx, ry, rz, ux, uy, uz);
+
+        const float clampedRange = std::max(5.0f, std::min(24.0f, range));
+        const float baseSpeed = std::max(22.0f, std::min(36.0f, clampedRange * 1.9f));
+
+        std::lock_guard<std::mutex> lock(gFxMutex);
+        for (int i = 0; i < 76; ++i) {
+            LiquidDropIOS& p = allocWaterDropIOS();
+            const bool isCore = (i < 40);
+            const float stagger = isCore ? (static_cast<float>(i) * 0.085f) : waterRandRangeIOS(0.0f, 3.0f);
+            const float ang = waterRandRangeIOS(0.0f, kTwoPiLocal);
+            const float cone = isCore ? waterRandRangeIOS(0.003f, 0.022f) : waterRandRangeIOS(0.022f, 0.095f);
+            const float spd = baseSpeed * (isCore ? waterRandRangeIOS(0.92f, 1.08f) : waterRandRangeIOS(0.68f, 1.12f));
+            const float spX = (rx * std::cos(ang) + ux * std::sin(ang)) * cone;
+            const float spY = (ry * std::cos(ang) + uy * std::sin(ang)) * cone;
+            const float spZ = (rz * std::cos(ang) + uz * std::sin(ang)) * cone;
+            p.active = true;
+            p.x = sx + fx * stagger; p.y = sy + fy * stagger; p.z = sz + fz * stagger;
+            p.vx = (fx + spX) * spd; p.vy = (fy + spY) * spd; p.vz = (fz + spZ) * spd + waterRandRangeIOS(0.35f, 1.1f);
+            p.age = 0.0f;
+            p.life = isCore ? waterRandRangeIOS(0.55f, 0.90f) : waterRandRangeIOS(0.45f, 0.80f);
+            p.gravity = 4.8f;
+            p.width = isCore ? waterRandRangeIOS(0.032f, 0.052f) : waterRandRangeIOS(0.018f, 0.036f);
+            p.stretch = isCore ? waterRandRangeIOS(0.38f, 0.68f) : waterRandRangeIOS(0.12f, 0.28f);
+            p.maxAlpha = isCore ? waterRandRangeIOS(220.0f, 252.0f) : waterRandRangeIOS(165.0f, 230.0f);
+            p.r = (i % 3 == 0) ? 240 : 175; p.g = (i % 3 == 0) ? 252 : 235; p.b = 255;
+        }
+    } else if (sub == kSongkranSubSplashBurst) {
+        float x = 0.0f, y = 0.0f, z = 0.0f, scale = 1.0f;
+        if (!readLE(data, length, offset, x)) return;
+        if (!readLE(data, length, offset, y)) return;
+        if (!readLE(data, length, offset, z)) return;
+        readLE(data, length, offset, scale);
+        const float sc = std::max(0.5f, std::min(2.5f, scale));
+
+        std::lock_guard<std::mutex> lock(gFxMutex);
+        for (int i = 0; i < 48; ++i) {
+            LiquidDropIOS& p = allocWaterDropIOS();
+            const float theta = waterRandRangeIOS(0.0f, kTwoPiLocal);
+            const float hSpd = waterRandRangeIOS(1.2f, 5.2f) * sc;
+            const float vSpd = waterRandRangeIOS(1.8f, 5.8f) * sc;
+            p.active = true;
+            p.x = x + std::cos(theta) * waterRandRangeIOS(0.0f, 0.18f * sc);
+            p.y = y + std::sin(theta) * waterRandRangeIOS(0.0f, 0.18f * sc);
+            p.z = z + waterRandRangeIOS(-0.15f, 0.25f);
+            p.vx = std::cos(theta) * hSpd; p.vy = std::sin(theta) * hSpd; p.vz = vSpd;
+            p.age = 0.0f; p.life = waterRandRangeIOS(0.35f, 0.72f);
+            p.gravity = 10.5f;
+            p.width = waterRandRangeIOS(0.022f, 0.048f) * sc;
+            p.stretch = waterRandRangeIOS(0.08f, 0.20f) * sc;
+            p.maxAlpha = waterRandRangeIOS(195.0f, 245.0f);
+            p.r = (i % 2 == 0) ? 240 : 170; p.g = (i % 2 == 0) ? 252 : 232; p.b = 255;
+        }
+    }
+}
+
 void RealLifeEffectsIOS::clearAll() {
     {
         std::lock_guard<std::mutex> lock(gFxMutex);
@@ -806,6 +1006,7 @@ void RealLifeEffectsIOS::clearAll() {
         gBanner.active = false;
         for (auto& b : gBursts) b.active = false;
         for (auto& tr : gBulletTracers) tr.active = false;
+        for (auto& d : gWaterDropsIOS) d.active = false;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
         [gKillAudioPlayer stop];
@@ -823,11 +1024,17 @@ void RealLifeEffectsIOS::clearAll() {
 void RealLifeEffectsIOS::renderZoneDomes3D() {
     std::array<ZoneState, kMaxZones> snapshot{};
     std::array<BulletTracer3D, kMaxBulletTracers> tracerSnapshot{};
+    static std::vector<LiquidDropIOS> waterDropSnap;
+    waterDropSnap.clear();
     bool anyActive = false;
     bool anyTracers = false;
+    bool anyWater = false;
     GTAVec3 camPos{0.0f, 0.0f, 0.0f};
     bool hasCam = false;
     const double now = nowSeconds();
+    float waterDt = (gWaterLastTickIOS > 0.0) ? static_cast<float>(now - gWaterLastTickIOS) : 0.016f;
+    gWaterLastTickIOS = now;
+    waterDt = std::max(0.001f, std::min(0.05f, waterDt));
     {
         std::lock_guard<std::mutex> lock(gFxMutex);
         for (size_t i = 0; i < gZones.size(); ++i) {
@@ -846,10 +1053,20 @@ void RealLifeEffectsIOS::renderZoneDomes3D() {
                 }
             }
         }
+        const float dragMul = std::exp(-0.55f * waterDt);
+        for (auto& p : gWaterDropsIOS) {
+            if (!p.active) continue;
+            p.age += waterDt;
+            if (p.age >= p.life) { p.active = false; continue; }
+            p.vx *= dragMul; p.vy *= dragMul; p.vz = p.vz * dragMul - p.gravity * waterDt;
+            p.x += p.vx * waterDt; p.y += p.vy * waterDt; p.z += p.vz * waterDt;
+            waterDropSnap.push_back(p);
+            anyWater = true;
+        }
         camPos = gLastCamPos;
         hasCam = gHasLastCamPos;
     }
-    if (!anyActive && !anyTracers) return;
+    if (!anyActive && !anyTracers && !anyWater) return;
 
     auto& eng = GTAIOSMappedEngine::shared();
     if (!eng.isWorldRunning()) return;
@@ -947,6 +1164,23 @@ void RealLifeEffectsIOS::renderZoneDomes3D() {
             const float fade = std::max(0.0f, 1.0f - static_cast<float>((now - tr.startSec) / 0.22));
             renderBulletTracer3D(eng, tr, fade);
         }
+    }
+
+    if (anyWater) {
+        if (!stateInitialized) {
+            eng.rwDefinedState();
+            eng.rwRenderStateSet(kRwStateTextureRaster,     nullptr);
+            eng.rwRenderStateSet(kRwStateZTestEnable,       reinterpret_cast<void*>(static_cast<uintptr_t>(1)));
+            eng.rwRenderStateSet(kRwStateZWriteEnable,      reinterpret_cast<void*>(static_cast<uintptr_t>(0)));
+            eng.rwRenderStateSet(kRwStateVertexAlphaEnable, reinterpret_cast<void*>(static_cast<uintptr_t>(1)));
+            eng.rwRenderStateSet(kRwStateShadeMode,         reinterpret_cast<void*>(kRwShadeModeGouraud));
+            eng.rwRenderStateSet(kRwStateFogEnable,         reinterpret_cast<void*>(static_cast<uintptr_t>(0)));
+            eng.rwRenderStateSet(kRwStateSrcBlend,          reinterpret_cast<void*>(kRwBlendSrcAlpha));
+            stateInitialized = true;
+        }
+        eng.rwRenderStateSet(kRwStateDestBlend, reinterpret_cast<void*>(kRwBlendInvSrcAlpha));
+        eng.rwRenderStateSet(kRwStateCullMode,  reinterpret_cast<void*>(kRwCullNone));
+        renderWaterDrops3DIOS(eng, waterDropSnap, camPos, hasCam);
     }
 
     if (stateInitialized) {

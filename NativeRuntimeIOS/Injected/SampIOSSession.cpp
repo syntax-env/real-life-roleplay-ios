@@ -189,6 +189,7 @@ constexpr uint8_t kPktPassengerSync = 211;
 constexpr uint8_t kPktSpectatorSync = 212;
 constexpr uint8_t kPktCef = 220;
 constexpr uint8_t kPktSampVoice = 222;
+constexpr uint8_t kPktSongkranFx = 249;
 constexpr uint8_t kPktWeaponSkin = 250;
 constexpr uint8_t kPktKillFx = 252;
 constexpr uint8_t kPktZoneDome = 253;
@@ -7329,6 +7330,11 @@ struct SampIOSSession::Impl {
                         SampVoiceIOS::shared().onControlPacket(packet->data + 1, packet->length - 1);
                     }
 #endif
+                } else if (id == kPktSongkranFx) {
+#if defined(__APPLE__)
+                    RealLifeEffectsIOS::shared().onSongkranFxPacket(packet->data, packet->length);
+#endif
+                    emitCustomPacket(id, packet->data, packet->length);
                 } else if (id == kPktWeaponSkin) {
 #if defined(__APPLE__)
                     handleWeaponSkinPacket(packet->data, packet->length);
