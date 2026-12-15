@@ -134,6 +134,9 @@ constexpr uintptr_t kRwTextureCreateRVA         = 0x002B04E8;
 constexpr uintptr_t kRwTextureSetNameRVA        = 0x002B0574;
 constexpr uintptr_t kRwTextureDestroyRVA        = 0x002B03EC; // RwTextureDestroy(RwTexture*)
 constexpr uintptr_t kGetFirstSkinnedAtomicRVA   = 0x00319328;
+constexpr uintptr_t kGetAnimHierarchyFromClumpRVA = 0x00319738; // GetAnimHierarchyFromSkinClump(RpClump*)
+constexpr uintptr_t kRpHAnimIDGetIndexRVA       = 0x00297900; // RpHAnimIDGetIndex(RpHAnimHierarchy*, int)
+constexpr uintptr_t kRpHAnimHierGetMatricesRVA  = 0x002978B8; // RpHAnimHierarchyGetMatrixArray(RpHAnimHierarchy*)
 constexpr uintptr_t kRpSkinAtomicSetHierRVA     = 0x0029DD10; // RpSkinAtomicSetHAnimHierarchy(RpAtomic*, RpHAnimHierarchy*)
 constexpr uintptr_t kRpSkinAtomicGetHierRVA     = 0x0029DD24; // RpSkinAtomicGetHAnimHierarchy(RpAtomic*)
 constexpr uintptr_t kRpSkinGeomGetSkinRVA       = 0x0029DD38; // RpSkinGeometryGetSkin(RpGeometry*)
@@ -763,6 +766,140 @@ bool GTAIOSMappedEngine::setEntityTransformEulerScaled(void* entity, const GTAVe
         writeFloat(matrix, 0x28, readFloat(matrix, 0x28) * sz);
     }
     if (updateWorld) syncEntityRenderAndSectors(entity);
+    return true;
+}
+
+static int sampBoneToGtaBoneId(int sampBone) {
+    switch (sampBone) {
+        case 1:  return 3;  // Spine
+        case 2:  return 5;  // Head
+        case 3:  return 32; // Left upper arm
+        case 4:  return 22; // Right upper arm
+        case 5:  return 34; // Left hand
+        case 6:  return 24; // Right hand
+        case 7:  return 41; // Left thigh
+        case 8:  return 51; // Right thigh
+        case 9:  return 43; // Left foot
+        case 10: return 53; // Right foot
+        case 11: return 52; // Right calf
+        case 12: return 42; // Left calf
+        case 13: return 33; // Left forearm
+        case 14: return 23; // Right forearm
+        case 15: return 31; // Left clavicle
+        case 16: return 21; // Right clavicle
+        case 17: return 4;  // Neck
+        case 18: return 8;  // Jaw
+        default: return 3;  // Fallback: Spine
+    }
+}
+
+void GTAIOSMappedEngine::setObjectCollision(void* object, bool enabled) const {
+    if (!object || !isWorldRunning()) return;
+    const int32_t handle = getObjectHandle(object);
+    if (handle > 0) {
+        runScriptCommand(0x0382, "ii", handle, enabled ? 1 : 0); // SET_OBJECT_COLLISION
+    }
+}
+
+bool GTAIOSMappedEngine::updateAttachedObjectToPedBone(void* obj, void* ped, int sampBoneId,
+                                                       float ox, float oy, float oz,
+                                                       float rxDeg, float ryDeg, float rzDeg,
+                                                       float scaleX, float scaleY, float scaleZ) const {
+    if (!obj || !ped) return false;
+    const uintptr_t base = imageBase();
+    if (!base) return false;
+
+    void* clump = readPointer(ped, 0x20); // CEntity::m_pRwObject (RpClump*)
+    if (!clump) return false;
+
+    using GetHierFn = void* (*)(void*);
+    using GetIdxFn  = int (*)(void*, int);
+    using GetMatsFn = const float* (*)(void*);
+
+    void* hier = reinterpret_cast<GetHierFn>(base + kGetAnimHierarchyFromClumpRVA)(clump);
+    if (!hier) return false;
+
+    const int gtaBone = sampBoneToGtaBoneId(sampBoneId);
+    const int idx = reinterpret_cast<GetIdxFn>(base + kRpHAnimIDGetIndexRVA)(hier, gtaBone);
+    if (idx < 0 || idx >= 128) return false;
+
+    const float* mats = reinterpret_cast<GetMatsFn>(base + kRpHAnimHierGetMatricesRVA)(hier);
+    if (!mats) return false;
+
+    // RwMatrix stride = 0x40 (16 floats): right[0..2], up[4..6], at[8..10], pos[12..14]
+    const float* bm = mats + static_cast<size_t>(idx) * 16u;
+    const float brx = bm[0],  bry = bm[1],  brz = bm[2];
+    const float bux = bm[4],  buy = bm[5],  buz = bm[6];
+    const float bax = bm[8],  bay = bm[9],  baz = bm[10];
+    const float bpx = bm[12], bpy = bm[13], bpz = bm[14];
+
+    if (!std::isfinite(bpx) || !std::isfinite(bpy) || !std::isfinite(bpz) ||
+        std::fabs(bpx) >= 20000.0f || std::fabs(bpy) >= 20000.0f || std::fabs(bpz) >= 20000.0f) {
+        return false;
+    }
+
+    // 1. Exact SA-MP bone-local offset -> world position (matches Android CPlayerPed::ProcessAttach)
+    const float posX = bpx + brx * ox + bux * oy + bax * oz;
+    const float posY = bpy + bry * ox + buy * oy + bay * oz;
+    const float posZ = bpz + brz * ox + buz * oy + baz * oz;
+
+    // 2. Apply local rotations X -> Y -> Z onto the bone's 3x3 basis (RwMatrixRotate rwCOMBINEPRECONCAT)
+    float r0 = brx, r1 = bry, r2 = brz;
+    float u0 = bux, u1 = buy, u2 = buz;
+    float a0 = bax, a1 = bay, a2 = baz;
+
+    constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
+    if (std::isfinite(rxDeg) && std::fabs(rxDeg) > 1e-4f) {
+        const float c = std::cos(rxDeg * kDegToRad), s = std::sin(rxDeg * kDegToRad);
+        const float nu0 = u0 * c + a0 * s, nu1 = u1 * c + a1 * s, nu2 = u2 * c + a2 * s;
+        const float na0 = a0 * c - u0 * s, na1 = a1 * c - u1 * s, na2 = a2 * c - u2 * s;
+        u0 = nu0; u1 = nu1; u2 = nu2;
+        a0 = na0; a1 = na1; a2 = na2;
+    }
+    if (std::isfinite(ryDeg) && std::fabs(ryDeg) > 1e-4f) {
+        const float c = std::cos(ryDeg * kDegToRad), s = std::sin(ryDeg * kDegToRad);
+        const float nr0 = r0 * c - a0 * s, nr1 = r1 * c - a1 * s, nr2 = r2 * c - a2 * s;
+        const float na0 = r0 * s + a0 * c, na1 = r1 * s + a1 * c, na2 = r2 * s + a2 * c;
+        r0 = nr0; r1 = nr1; r2 = nr2;
+        a0 = na0; a1 = na1; a2 = na2;
+    }
+    if (std::isfinite(rzDeg) && std::fabs(rzDeg) > 1e-4f) {
+        const float c = std::cos(rzDeg * kDegToRad), s = std::sin(rzDeg * kDegToRad);
+        const float nr0 = r0 * c + u0 * s, nr1 = r1 * c + u1 * s, nr2 = r2 * c + u2 * s;
+        const float nu0 = u0 * c - r0 * s, nu1 = u1 * c - r1 * s, nu2 = u2 * c - r2 * s;
+        r0 = nr0; r1 = nr1; r2 = nr2;
+        u0 = nu0; u1 = nu1; u2 = nu2;
+    }
+
+    // 3. Apply clamped scale to basis vectors
+    auto clampScale = [](float v) {
+        if (!std::isfinite(v) || v <= 0.05f) return 1.0f;
+        return std::max(0.05f, std::min(5.0f, v));
+    };
+    const float sx = clampScale(scaleX);
+    const float sy = clampScale(scaleY);
+    const float sz = clampScale(scaleZ);
+
+    void* matrix = readPointer(obj, kMatrixPtrOffset);
+    if (!matrix) return false;
+    writeFloat(matrix, 0x00, r0 * sx);
+    writeFloat(matrix, 0x04, r1 * sx);
+    writeFloat(matrix, 0x08, r2 * sx);
+    writeFloat(matrix, 0x10, u0 * sy);
+    writeFloat(matrix, 0x14, u1 * sy);
+    writeFloat(matrix, 0x18, u2 * sy);
+    writeFloat(matrix, 0x20, a0 * sz);
+    writeFloat(matrix, 0x24, a1 * sz);
+    writeFloat(matrix, 0x28, a2 * sz);
+    writeFloat(matrix, 0x30, posX);
+    writeFloat(matrix, 0x34, posY);
+    writeFloat(matrix, 0x38, posZ);
+
+    // Sync simple placement + RwFrame LTM without triggering physics collision
+    writeFloat(obj, kSimplePosXOffset, posX);
+    writeFloat(obj, kSimplePosYOffset, posY);
+    writeFloat(obj, kSimplePosZOffset, posZ);
+    syncEntityRenderAndSectors(obj);
     return true;
 }
 

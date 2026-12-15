@@ -61,6 +61,11 @@ public:
                                        float rxDeg, float ryDeg, float rzDeg,
                                        float scaleX, float scaleY, float scaleZ,
                                        bool updateWorld = true) const;
+    bool updateAttachedObjectToPedBone(void* obj, void* ped, int sampBoneId,
+                                       float ox, float oy, float oz,
+                                       float rxDeg, float ryDeg, float rzDeg,
+                                       float scaleX, float scaleY, float scaleZ) const;
+    void setObjectCollision(void* object, bool enabled) const;
     bool setEntityTransformQuat(void* entity, const GTAVec3& position,
                                 float qw, float qx, float qy, float qz,
                                 bool updateWorld = true) const;

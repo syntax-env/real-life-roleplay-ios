@@ -983,15 +983,32 @@ struct SampIOSSession::Impl {
         void* driverPed = nullptr;
         std::vector<void*> passengerPeds;
     };
+    struct RenderAttachedObject {
+        void* object = nullptr;
+        void* ped = nullptr;
+        bool isLocal = false;
+        int32_t boneId = 1;
+        float ox = 0.0f, oy = 0.0f, oz = 0.0f;
+        float rx = 0.0f, ry = 0.0f, rz = 0.0f;
+        float sx = 1.0f, sy = 1.0f, sz = 1.0f;
+    };
     std::mutex renderPedPosesMutex;
     std::unordered_map<void*, RenderPedPose> renderPedPoses;
     std::unordered_map<void*, RenderVehiclePose> renderVehiclePoses;
+    std::unordered_map<uint32_t, RenderAttachedObject> renderAttachedObjects;
     std::chrono::steady_clock::time_point lastPreRenderTick{};
 
     void removeRenderPed(void* ped) {
         if (!ped) return;
         std::lock_guard<std::mutex> lock(renderPedPosesMutex);
         renderPedPoses.erase(ped);
+        for (auto it = renderAttachedObjects.begin(); it != renderAttachedObjects.end(); ) {
+            if (!it->second.isLocal && it->second.ped == ped) {
+                it = renderAttachedObjects.erase(it);
+            } else {
+                ++it;
+            }
+        }
         for (auto& kv : renderVehiclePoses) {
             if (kv.second.driverPed == ped) kv.second.driverPed = nullptr;
             auto& pax = kv.second.passengerPeds;
@@ -3582,6 +3599,10 @@ struct SampIOSSession::Impl {
         auto it = attachedObjects.find(key);
         if (it != attachedObjects.end()) {
 #if defined(__APPLE__)
+            {
+                std::lock_guard<std::mutex> lock(renderPedPosesMutex);
+                renderAttachedObjects.erase(key);
+            }
             if (it->second.object) {
                 void* obj = it->second.object;
                 it->second.object = nullptr;
@@ -4036,6 +4057,10 @@ struct SampIOSSession::Impl {
         for (auto ait = attachedObjects.begin(); ait != attachedObjects.end(); ) {
             if (static_cast<uint16_t>(ait->first >> 8) == playerId) {
 #if defined(__APPLE__)
+                {
+                    std::lock_guard<std::mutex> lock(renderPedPosesMutex);
+                    renderAttachedObjects.erase(ait->first);
+                }
                 if (ait->second.object) {
                     void* obj = ait->second.object;
                     runOnMainSync([obj] { GTAIOSMappedEngine::shared().destroyWorldObject(obj); });
@@ -4087,6 +4112,7 @@ struct SampIOSSession::Impl {
             std::lock_guard<std::mutex> lock(renderPedPosesMutex);
             renderPedPoses.clear();
             renderVehiclePoses.clear();
+            renderAttachedObjects.clear();
         }
         std::vector<void*> peds;
         for (auto& entry : remotePeds) if (entry.second.ped) peds.push_back(entry.second.ped);
@@ -4620,6 +4646,7 @@ struct SampIOSSession::Impl {
             std::lock_guard<std::mutex> lock(renderPedPosesMutex);
             renderPedPoses.clear();
             renderVehiclePoses.clear();
+            renderAttachedObjects.clear();
         }
         runOnMainSync([] {
             auto& engine = GTAIOSMappedEngine::shared();
@@ -6649,32 +6676,6 @@ struct SampIOSSession::Impl {
         bool spawned = false;
         { std::lock_guard<std::mutex> lock(mutex); spawned = current.localSpawned; }
         if (!spawned) return;
-        static auto boneOffset = [](int32_t boneId, float& bx, float& by, float& bz) {
-            // Complete SA-MP 18-bone table: 1=spine, 2=head, 3/4=upper arm, 5/6=hand,
-            // 7/8=thigh, 9/10=foot, 11/12=calf, 13/14=forearm, 15/16=clavicle, 17=neck, 18=jaw
-            bx = 0.0f; by = 0.0f; bz = 0.12f;
-            switch (boneId) {
-                case 1:  bz =  0.16f; break;                        // spine
-                case 2:  bz =  0.68f; break;                        // head
-                case 3:  bx = -0.22f; bz =  0.30f; break;           // left upper arm
-                case 4:  bx =  0.22f; bz =  0.30f; break;           // right upper arm
-                case 5:  bx = -0.24f; by =  0.18f; bz =  0.04f; break; // left hand
-                case 6:  bx =  0.24f; by =  0.18f; bz =  0.04f; break; // right hand
-                case 7:  bx = -0.12f; bz = -0.28f; break;           // left thigh
-                case 8:  bx =  0.12f; bz = -0.28f; break;           // right thigh
-                case 9:  bx = -0.12f; bz = -0.78f; break;           // left foot
-                case 10: bx =  0.12f; bz = -0.78f; break;           // right foot
-                case 11: bx =  0.12f; bz = -0.54f; break;           // right calf
-                case 12: bx = -0.12f; bz = -0.54f; break;           // left calf
-                case 13: bx = -0.24f; by =  0.10f; bz =  0.16f; break; // left forearm
-                case 14: bx =  0.24f; by =  0.10f; bz =  0.16f; break; // right forearm
-                case 15: bx = -0.13f; bz =  0.42f; break;           // left clavicle
-                case 16: bx =  0.13f; bz =  0.42f; break;           // right clavicle
-                case 17: bz =  0.50f; break;                        // neck
-                case 18: by =  0.06f; bz =  0.60f; break;           // jaw
-                default: break;
-            }
-        };
         uint16_t localId = kInvalidPlayerId;
         { std::lock_guard<std::mutex> lock(mutex); localId = current.localPlayerId; }
         std::vector<uint32_t> orphanKeys;
@@ -6687,12 +6688,16 @@ struct SampIOSSession::Impl {
             const bool hasLocal = (localPed != nullptr) && engine.getEntityPosition(localPed, localPos);
             if (hasLocal) localHeading = engine.getEntityHeadingRadians(localPed);
             for (auto& kv : attachedObjects) {
-                const uint16_t pid = static_cast<uint16_t>(kv.first >> 8);
+                const uint32_t key = kv.first;
+                const uint16_t pid = static_cast<uint16_t>(key >> 8);
                 auto& ao = kv.second;
+                const bool isLocal = (pid == localId);
+                void* ownerPed = nullptr;
                 GTAVec3 pPos{};
                 float pHead = 0.0f;
                 bool ok = false;
-                if (pid == localId) {
+                if (isLocal) {
+                    ownerPed = localPed;
                     ok = hasLocal;
                     pPos = localPos;
                     pHead = localHeading;
@@ -6700,38 +6705,59 @@ struct SampIOSSession::Impl {
                     auto rit = remotePeds.find(pid);
                     if (rit == remotePeds.end()) {
                         // Remote owner left stream — clean up orphaned attached object
+                        {
+                            std::lock_guard<std::mutex> lock(renderPedPosesMutex);
+                            renderAttachedObjects.erase(key);
+                        }
                         if (ao.object) {
                             engine.destroyWorldObject(ao.object);
                             ao.object = nullptr;
                         }
-                        orphanKeys.push_back(kv.first);
+                        orphanKeys.push_back(key);
                         continue;
                     }
-                    if (rit->second.ped) {
-                        ok = engine.getEntityPosition(rit->second.ped, pPos);
-                        pHead = engine.getEntityHeadingRadians(rit->second.ped);
+                    ownerPed = rit->second.ped;
+                    if (ownerPed) {
+                        ok = engine.getEntityPosition(ownerPed, pPos);
+                        pHead = engine.getEntityHeadingRadians(ownerPed);
                     }
                 }
-                if (!ok) continue;
-                float bx = 0, by = 0, bz = 0;
-                boneOffset(ao.boneId, bx, by, bz);
-                const float lx = bx + ao.ox;
-                const float ly = by + ao.oy;
-                const float c = std::cos(pHead), s = std::sin(pHead);
-                const GTAVec3 wPos{ pPos.x + lx * c - ly * s, pPos.y + lx * s + ly * c, pPos.z + bz + ao.oz };
-                const float headDeg = pHead * (180.0f / kPi);
+                if (!ok || !ownerPed) continue;
                 if (!ao.object && ao.pendingSpawn) {
-                    ao.object = engine.createWorldObject(ao.modelId, wPos, ao.rx, ao.ry, headDeg + ao.rz);
+                    const float headDeg = pHead * (180.0f / kPi);
+                    ao.object = engine.createWorldObject(ao.modelId, pPos, ao.rx, ao.ry, headDeg + ao.rz);
                     if (ao.object) {
-                        engine.setEntityTransformEulerScaled(ao.object, wPos, ao.rx, ao.ry, headDeg + ao.rz,
-                                                             ao.sx, ao.sy, ao.sz, true);
+                        // Disable collision so the attached object never fights the ped's physics!
+                        engine.setObjectCollision(ao.object, false);
+                        engine.updateAttachedObjectToPedBone(ao.object, ownerPed, ao.boneId,
+                                                             ao.ox, ao.oy, ao.oz,
+                                                             ao.rx, ao.ry, ao.rz,
+                                                             ao.sx, ao.sy, ao.sz);
                         ao.pendingSpawn = false;
-                    } else if (++ao.spawnAttempts >= 3) {
+                        RenderAttachedObject ra{};
+                        ra.object = ao.object;
+                        ra.ped = ownerPed;
+                        ra.isLocal = isLocal;
+                        ra.boneId = ao.boneId;
+                        ra.ox = ao.ox; ra.oy = ao.oy; ra.oz = ao.oz;
+                        ra.rx = ao.rx; ra.ry = ao.ry; ra.rz = ao.rz;
+                        ra.sx = ao.sx; ra.sy = ao.sy; ra.sz = ao.sz;
+                        std::lock_guard<std::mutex> lock(renderPedPosesMutex);
+                        renderAttachedObjects[key] = ra;
+                    } else if (++ao.spawnAttempts >= 30) {
                         ao.pendingSpawn = false;
                     }
                 } else if (ao.object) {
-                    engine.setEntityTransformEulerScaled(ao.object, wPos, ao.rx, ao.ry, headDeg + ao.rz,
-                                                         ao.sx, ao.sy, ao.sz, true);
+                    // Keep ownerPed pointer refreshed (e.g. after remote ped re-stream)
+                    std::lock_guard<std::mutex> lock(renderPedPosesMutex);
+                    auto& ra = renderAttachedObjects[key];
+                    ra.object = ao.object;
+                    ra.ped = ownerPed;
+                    ra.isLocal = isLocal;
+                    ra.boneId = ao.boneId;
+                    ra.ox = ao.ox; ra.oy = ao.oy; ra.oz = ao.oz;
+                    ra.rx = ao.rx; ra.ry = ao.ry; ra.rz = ao.rz;
+                    ra.sx = ao.sx; ra.sy = ao.sy; ra.sz = ao.sz;
                 }
             }
         });
@@ -6920,7 +6946,8 @@ struct SampIOSSession::Impl {
             now.time_since_epoch()).count();
         auto& engine = GTAIOSMappedEngine::shared();
         std::lock_guard<std::mutex> lock(self->renderPedPosesMutex);
-        if (self->renderPedPoses.empty() && self->renderVehiclePoses.empty()) {
+        if (self->renderPedPoses.empty() && self->renderVehiclePoses.empty() &&
+            self->renderAttachedObjects.empty()) {
             self->lastPreRenderTick = now;
             return;
         }
@@ -7075,6 +7102,26 @@ struct SampIOSSession::Impl {
             engine.setPhysicalMoveSpeed(ped, 0.0f, 0.0f, 0.0f);
             engine.setPhysicalTurnSpeed(ped, 0.0f, 0.0f, 0.0f);
             ++pit;
+        }
+
+        // 3. Frame-locked player attached objects (exact RpHAnimHierarchy 3D bone matrix every RenderScene frame)
+        void* localPed = engine.findPlayerPed(-1);
+        for (auto ait = self->renderAttachedObjects.begin(); ait != self->renderAttachedObjects.end(); ) {
+            auto& ra = ait->second;
+            if (!ra.object || engine.getObjectHandle(ra.object) == 0) {
+                ait = self->renderAttachedObjects.erase(ait);
+                continue;
+            }
+            void* ped = ra.isLocal ? localPed : ra.ped;
+            if (!ped || (!ra.isLocal && engine.getPedHandle(ped) == 0)) {
+                ++ait;
+                continue;
+            }
+            engine.updateAttachedObjectToPedBone(ra.object, ped, ra.boneId,
+                                                 ra.ox, ra.oy, ra.oz,
+                                                 ra.rx, ra.ry, ra.rz,
+                                                 ra.sx, ra.sy, ra.sz);
+            ++ait;
         }
 #endif
     }
@@ -7434,6 +7481,7 @@ struct SampIOSSession::Impl {
             std::lock_guard<std::mutex> lock(renderPedPosesMutex);
             renderPedPoses.clear();
             renderVehiclePoses.clear();
+            renderAttachedObjects.clear();
         }
         {
             std::lock_guard<std::mutex> g(nativeDamageMutex());
