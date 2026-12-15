@@ -456,10 +456,11 @@ static void runOnMainSync(F&& f) {
         return;
     }
 
-    // 2. When GTA's 3D world/render thread is active (gameState == 10), ALWAYS serialize
-    //    GTA entity/world/sector mutations onto GTA's render thread inside RLHookRenderScene
-    //    (right before CRenderer::ScanSectorList). Mutating CWorld::ms_aSectors from UIKit's
-    //    main thread races with ScanSectorList and causes SIGBUS in CRenderer::SetupEntityVisibility.
+    // 2. When GTA's 3D world is running (gameState == 10), ALWAYS serialize GTA entity/world/
+    //    streaming mutations onto GTA's render thread (even on the very first frame before
+    //    seenRender becomes true). Falling back to UIKit's main queue while gameState == 10
+    //    races with CStreaming::Update -> CStreaming::GetNextFileOnCd and corrupts
+    //    ms_pStartRequestedList -> SIGSEGV fault=0x0 at gtasa+0x3096d4.
     const bool seenRender = gGameRenderThreadSeen.load(std::memory_order_acquire);
     const int64_t nowMs = gameTaskSteadyNowMs();
     const int64_t lastTick = gGameRenderLastTickMs.load(std::memory_order_acquire);
@@ -467,7 +468,7 @@ static void runOnMainSync(F&& f) {
     const uint32_t gameState = GTAIOSMappedEngine::shared().gameState();
     const bool inGame = (gameState == 10u);
 
-    if (renderThreadAlive || (inGame && seenRender)) {
+    if (renderThreadAlive || inGame) {
         PendingGameTask task;
         task.fn = std::forward<F>(f);
         {
@@ -475,7 +476,7 @@ static void runOnMainSync(F&& f) {
             gGameTaskQueue.push_back(&task);
         }
         std::unique_lock<std::mutex> lock(gGameTaskMutex);
-        const int waitMs = renderThreadAlive ? 250 : 30;
+        const int waitMs = (renderThreadAlive || !seenRender) ? 500 : 50;
         const bool completed = gGameTaskCv.wait_for(
             lock, std::chrono::milliseconds(waitMs), [&]() { return task.done; });
         if (!completed) {
@@ -6935,6 +6936,10 @@ struct SampIOSSession::Impl {
     // creations/deletions are drained in PostRenderCallback right after gOrigRenderScene().
     static void onPreRenderRemotePeds() {
 #if defined(__APPLE__)
+        gGameRenderThreadId = pthread_self();
+        gGameRenderLastTickMs.store(gameTaskSteadyNowMs(), std::memory_order_release);
+        gGameRenderThreadSeen.store(true, std::memory_order_release);
+
         Impl* self = nullptr;
         {
             std::lock_guard<std::mutex> g(nativeDamageMutex());

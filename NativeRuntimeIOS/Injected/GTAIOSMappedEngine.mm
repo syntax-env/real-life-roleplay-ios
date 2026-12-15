@@ -1975,13 +1975,9 @@ static void RLHookInitImageList() {
             NSLog(@"[RealLifeIMG] Mounted TEXDB\\REALLIFE.IMG at slot=%d (%@)", slot, rlImgPath);
         }
 
-        if (findInstalledGameFileCI(@[@"texdb/samp.img", @"texdb/samp/samp.img"]).length) {
-            addImage("TEXDB\\SAMP.IMG", true);
-        }
-        // NOTE: Do NOT mount SAMPCOL.IMG on iOS! Its extra .col files overflow the vanilla
-        // CPools::ms_pColModelPool cap during CColStore::LoadAllBoundingBoxes -> CColModel::new
-        // returns NULL -> SIGSEGV fault=0x0 at gtasa+0x14ce90. Custom objects safely use
-        // ensureValidColModel() (gFallbackObjectColModel) instead.
+        // NOTE: Match Android Streaming.cpp (#if VER_SAMP): mount REALLIFE.IMG alongside stock
+        // GTA3.IMG + GTA_INT.IMG, and do NOT mount SAMP.IMG / SAMPCOL.IMG (which overflow vanilla
+        // pools on iOS). Custom objects without a .col safely use ensureValidColModel().
     }
 }
 
