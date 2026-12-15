@@ -186,7 +186,91 @@ static BOOL RLIsBikeModel(int modelId) {
 }
 @end
 
-#pragma mark - Glow-Glass Circular HUD Button (Newthings 3.0 Style)
+#pragma mark - Calibrated Obsidian & Burnished Amber Design Tokens (In-Game HUD)
+
+static inline UIColor *RLHudObsidian(CGFloat alpha) {
+    return [UIColor colorWithRed:11.0/255.0 green:13.0/255.0 blue:19.0/255.0 alpha:alpha];
+}
+static inline UIColor *RLHudSurfaceElevated(CGFloat alpha) {
+    return [UIColor colorWithRed:20.0/255.0 green:24.0/255.0 blue:35.0/255.0 alpha:alpha];
+}
+static inline UIColor *RLHudAmber(CGFloat alpha) {
+    return [UIColor colorWithRed:224.0/255.0 green:164.0/255.0 blue:62.0/255.0 alpha:alpha];
+}
+static inline UIColor *RLHudOnline(CGFloat alpha) {
+    return [UIColor colorWithRed:52.0/255.0 green:179.0/255.0 blue:122.0/255.0 alpha:alpha];
+}
+static inline UIColor *RLHudDanger(CGFloat alpha) {
+    return [UIColor colorWithRed:217.0/255.0 green:83.0/255.0 blue:83.0/255.0 alpha:alpha];
+}
+static inline UIColor *RLHudCtaLight(void) {
+    return [UIColor colorWithRed:244.0/255.0 green:245.0/255.0 blue:247.0/255.0 alpha:1.0];
+}
+static inline UIColor *RLHudInkDark(void) {
+    return [UIColor colorWithRed:10.0/255.0 green:11.0/255.0 blue:15.0/255.0 alpha:1.0];
+}
+static inline UIColor *RLHudInkPrimary(void) {
+    return [UIColor colorWithRed:245.0/255.0 green:246.0/255.0 blue:248.0/255.0 alpha:1.0];
+}
+static inline void RLTriggerLightHaptic(void) {
+    if (@available(iOS 10.0, *)) {
+        static UIImpactFeedbackGenerator *gen = nil;
+        static dispatch_once_t onceToken;
+        dispatch_once(&onceToken, ^{
+            gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        });
+        [gen impactOccurred];
+    }
+}
+
+#pragma mark - Tactile Obsidian Action Button (UI/UX Pro Max)
+
+@interface RLTactileButton : UIButton
+@property(nonatomic, strong) CAGradientLayer *topSheenLayer;
+@end
+
+@implementation RLTactileButton
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.clipsToBounds = YES;
+        self.layer.cornerRadius = 9.0;
+        self.layer.borderWidth = 1.0;
+        self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+        _topSheenLayer = [CAGradientLayer layer];
+        _topSheenLayer.colors = @[
+            (id)[UIColor colorWithWhite:1.0 alpha:0.10].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor
+        ];
+        _topSheenLayer.locations = @[@0.0, @0.45];
+        _topSheenLayer.startPoint = CGPointMake(0.5, 0.0);
+        _topSheenLayer.endPoint = CGPointMake(0.5, 1.0);
+        [self.layer insertSublayer:_topSheenLayer atIndex:0];
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    self.topSheenLayer.frame = self.bounds;
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+    BOOL changed = (self.highlighted != highlighted);
+    [super setHighlighted:highlighted];
+    if (changed && highlighted) {
+        RLTriggerLightHaptic();
+    }
+    [UIView animateWithDuration:0.11 delay:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        self.transform = highlighted ? CGAffineTransformMakeScale(0.96, 0.96) : CGAffineTransformIdentity;
+        self.alpha = highlighted ? 0.86 : 1.0;
+    } completion:nil];
+}
+
+@end
+
+#pragma mark - Refractive Obsidian Circular HUD Button (UI/UX Pro Max)
 
 @interface RLGlowGlassButton : UIButton
 @property(nonatomic, assign) BOOL activeGlow;
@@ -206,22 +290,23 @@ static BOOL RLIsBikeModel(int modelId) {
     if (self) {
         self.clipsToBounds = NO;
         self.backgroundColor = UIColor.clearColor;
-        self.layer.shadowColor = UIColor.whiteColor.CGColor;
-        self.layer.shadowOffset = CGSizeZero;
-        self.layer.shadowRadius = 7.0;
+        // Subtle dark elevation shadow (no neon white outer glow)
+        self.layer.shadowColor = [UIColor colorWithRed:4.0/255.0 green:5.0/255.0 blue:9.0/255.0 alpha:1.0].CGColor;
+        self.layer.shadowOffset = CGSizeMake(0, 4.0);
+        self.layer.shadowRadius = 10.0;
         self.layer.shadowOpacity = 0.45;
 
         _outerRingLayer = [CAShapeLayer layer];
         _outerRingLayer.fillColor = UIColor.clearColor.CGColor;
-        _outerRingLayer.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.46].CGColor;
-        _outerRingLayer.lineWidth = 1.15;
+        _outerRingLayer.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+        _outerRingLayer.lineWidth = 1.0;
         [self.layer addSublayer:_outerRingLayer];
 
         _glassClipView = [[UIView alloc] initWithFrame:self.bounds];
         _glassClipView.clipsToBounds = YES;
         _glassClipView.userInteractionEnabled = NO;
-        _glassClipView.layer.borderWidth = 1.35;
-        _glassClipView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.78].CGColor;
+        _glassClipView.layer.borderWidth = 1.1;
+        _glassClipView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.24].CGColor;
         [self addSubview:_glassClipView];
 
         UIBlurEffectStyle blurStyle = UIBlurEffectStyleDark;
@@ -229,42 +314,40 @@ static BOOL RLIsBikeModel(int modelId) {
             blurStyle = UIBlurEffectStyleSystemUltraThinMaterialDark;
         }
         _blurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:blurStyle]];
-        _blurView.alpha = 0.0;
-        _blurView.hidden = YES;
+        _blurView.alpha = 0.85;
         _blurView.userInteractionEnabled = NO;
         [_glassClipView addSubview:_blurView];
 
         _tintOverlay = [[UIView alloc] initWithFrame:self.bounds];
-        _tintOverlay.backgroundColor = [UIColor colorWithRed:235.0/255.0 green:244.0/255.0 blue:255.0/255.0 alpha:34.0/255.0];
+        _tintOverlay.backgroundColor = RLHudObsidian(0.68);
         _tintOverlay.userInteractionEnabled = NO;
         [_glassClipView addSubview:_tintOverlay];
 
         _sheenLayer = [CAGradientLayer layer];
         _sheenLayer.colors = @[
-            (id)[UIColor colorWithWhite:1.0 alpha:0.08].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.16].CGColor,
             (id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor
         ];
-        _sheenLayer.locations = @[@0.0, @0.55, @1.0];
+        _sheenLayer.locations = @[@0.0, @0.42];
         _sheenLayer.startPoint = CGPointMake(0.5, 0.0);
         _sheenLayer.endPoint = CGPointMake(0.5, 1.0);
         [_glassClipView.layer addSublayer:_sheenLayer];
 
         _dotsLayer = [CAShapeLayer layer];
-        _dotsLayer.fillColor = UIColor.whiteColor.CGColor;
-        _dotsLayer.shadowColor = UIColor.blackColor.CGColor;
-        _dotsLayer.shadowOffset = CGSizeMake(0, 0.5);
-        _dotsLayer.shadowRadius = 1.5;
-        _dotsLayer.shadowOpacity = 0.45;
+        _dotsLayer.fillColor = RLHudInkPrimary().CGColor;
         _dotsLayer.hidden = YES;
         [self.layer addSublayer:_dotsLayer];
 
-        [self setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-        self.titleLabel.layer.shadowColor = UIColor.blackColor.CGColor;
-        self.titleLabel.layer.shadowOffset = CGSizeMake(0, 0.5);
-        self.titleLabel.layer.shadowRadius = 1.5;
-        self.titleLabel.layer.shadowOpacity = 0.45;
+        [self setTitleColor:RLHudInkPrimary() forState:UIControlStateNormal];
     }
     return self;
+}
+
+// Expand hit area to at least 44x44pt without bloating visual HUD footprint
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    CGFloat dx = MIN(0.0, (self.bounds.size.width - 44.0) * 0.5);
+    CGFloat dy = MIN(0.0, (self.bounds.size.height - 44.0) * 0.5);
+    return CGRectContainsPoint(CGRectInset(self.bounds, dx, dy), point);
 }
 
 - (void)setActiveGlow:(BOOL)activeGlow {
@@ -280,25 +363,33 @@ static BOOL RLIsBikeModel(int modelId) {
 
 - (void)refreshGlowAppearance {
     if (self.activeGlow) {
-        self.tintOverlay.backgroundColor = [UIColor colorWithWhite:0.92 alpha:0.24];
-        self.glassClipView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.94].CGColor;
-        self.outerRingLayer.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.48].CGColor;
-        self.layer.shadowRadius = 9.0;
-        self.layer.shadowOpacity = 0.72;
+        self.tintOverlay.backgroundColor = [UIColor colorWithRed:32.0/255.0 green:26.0/255.0 blue:16.0/255.0 alpha:0.84];
+        self.glassClipView.layer.borderColor = RLHudAmber(0.82).CGColor;
+        self.outerRingLayer.strokeColor = RLHudAmber(0.32).CGColor;
+        self.dotsLayer.fillColor = RLHudAmber(1.0).CGColor;
+        [self setTitleColor:RLHudAmber(1.0) forState:UIControlStateNormal];
     } else {
-        self.tintOverlay.backgroundColor = [UIColor colorWithRed:235.0/255.0 green:244.0/255.0 blue:255.0/255.0 alpha:34.0/255.0];
-        self.glassClipView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.75].CGColor;
-        self.outerRingLayer.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.46].CGColor;
-        self.layer.shadowRadius = 7.0;
-        self.layer.shadowOpacity = 0.45;
+        self.tintOverlay.backgroundColor = RLHudObsidian(0.68);
+        self.glassClipView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.24].CGColor;
+        self.outerRingLayer.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+        self.dotsLayer.fillColor = RLHudInkPrimary().CGColor;
+        [self setTitleColor:RLHudInkPrimary() forState:UIControlStateNormal];
     }
 }
 
 - (void)setHighlighted:(BOOL)highlighted {
+    BOOL changed = (self.highlighted != highlighted);
     [super setHighlighted:highlighted];
-    [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
-        self.transform = highlighted ? CGAffineTransformMakeScale(0.90, 0.90) : CGAffineTransformIdentity;
-        self.layer.shadowOpacity = highlighted ? 0.88 : (self.activeGlow ? 0.72 : 0.45);
+    if (changed && highlighted) {
+        RLTriggerLightHaptic();
+    }
+    [UIView animateWithDuration:0.11 delay:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        self.transform = highlighted ? CGAffineTransformMakeScale(0.92, 0.92) : CGAffineTransformIdentity;
+        if (highlighted) {
+            self.glassClipView.layer.borderColor = RLHudAmber(0.92).CGColor;
+        } else {
+            self.glassClipView.layer.borderColor = (self.activeGlow ? RLHudAmber(0.82) : [UIColor colorWithWhite:1.0 alpha:0.24]).CGColor;
+        }
     } completion:nil];
 }
 
@@ -313,7 +404,7 @@ static BOOL RLIsBikeModel(int modelId) {
     self.tintOverlay.frame = b;
     self.sheenLayer.frame = b;
 
-    CGRect outerRect = CGRectInset(b, -5.5, -5.5);
+    CGRect outerRect = CGRectInset(b, -3.5, -3.5);
     self.outerRingLayer.frame = b;
     self.outerRingLayer.path = [UIBezierPath bezierPathWithOvalInRect:outerRect].CGPath;
     self.layer.shadowPath = [UIBezierPath bezierPathWithOvalInRect:b].CGPath;
@@ -322,8 +413,8 @@ static BOOL RLIsBikeModel(int modelId) {
     UIBezierPath *dotsPath = [UIBezierPath bezierPath];
     CGFloat cx = CGRectGetMidX(b);
     CGFloat cy = CGRectGetMidY(b);
-    CGFloat dotR = 2.35;
-    CGFloat spacing = 7.6;
+    CGFloat dotR = 2.2;
+    CGFloat spacing = 7.4;
     for (int i = -1; i <= 1; ++i) {
         CGRect dotRect = CGRectMake(cx + i * spacing - dotR, cy - dotR, dotR * 2.0, dotR * 2.0);
         [dotsPath appendPath:[UIBezierPath bezierPathWithOvalInRect:dotRect]];
@@ -336,9 +427,10 @@ static BOOL RLIsBikeModel(int modelId) {
 
 @end
 
-#pragma mark - Native GTA:SA Style Circular Weapon Switcher Button
+#pragma mark - Refractive Obsidian Circular Weapon Switcher Button
 
 @interface RLGtaWeaponSwitchButton : UIButton
+@property(nonatomic, strong) CAGradientLayer *sheenLayer;
 @property(nonatomic, strong) CAShapeLayer *gunLayer;
 @property(nonatomic, strong) CAShapeLayer *arrowsOutlineLayer;
 @property(nonatomic, strong) CAShapeLayer *arrowsFillLayer;
@@ -349,30 +441,40 @@ static BOOL RLIsBikeModel(int modelId) {
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
-        self.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.14];
-        self.layer.borderWidth = 2.8;
-        self.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.95].CGColor;
+        self.backgroundColor = RLHudObsidian(0.74);
+        self.layer.borderWidth = 1.25;
+        self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.24].CGColor;
         self.clipsToBounds = YES;
 
+        _sheenLayer = [CAGradientLayer layer];
+        _sheenLayer.colors = @[
+            (id)[UIColor colorWithWhite:1.0 alpha:0.14].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor
+        ];
+        _sheenLayer.locations = @[@0.0, @0.45];
+        _sheenLayer.startPoint = CGPointMake(0.5, 0.0);
+        _sheenLayer.endPoint = CGPointMake(0.5, 1.0);
+        [self.layer addSublayer:_sheenLayer];
+
         _gunLayer = [CAShapeLayer layer];
-        _gunLayer.fillColor = UIColor.whiteColor.CGColor;
-        _gunLayer.strokeColor = UIColor.blackColor.CGColor;
-        _gunLayer.lineWidth = 1.6;
+        _gunLayer.fillColor = RLHudInkPrimary().CGColor;
+        _gunLayer.strokeColor = RLHudObsidian(0.92).CGColor;
+        _gunLayer.lineWidth = 1.2;
         _gunLayer.lineJoin = kCALineJoinRound;
         [self.layer addSublayer:_gunLayer];
 
         _arrowsOutlineLayer = [CAShapeLayer layer];
         _arrowsOutlineLayer.fillColor = UIColor.clearColor.CGColor;
-        _arrowsOutlineLayer.strokeColor = UIColor.blackColor.CGColor;
-        _arrowsOutlineLayer.lineWidth = 5.4;
+        _arrowsOutlineLayer.strokeColor = RLHudObsidian(0.92).CGColor;
+        _arrowsOutlineLayer.lineWidth = 4.6;
         _arrowsOutlineLayer.lineCap = kCALineCapRound;
         _arrowsOutlineLayer.lineJoin = kCALineJoinRound;
         [self.layer addSublayer:_arrowsOutlineLayer];
 
         _arrowsFillLayer = [CAShapeLayer layer];
         _arrowsFillLayer.fillColor = UIColor.clearColor.CGColor;
-        _arrowsFillLayer.strokeColor = UIColor.whiteColor.CGColor;
-        _arrowsFillLayer.lineWidth = 2.6;
+        _arrowsFillLayer.strokeColor = RLHudAmber(0.95).CGColor;
+        _arrowsFillLayer.lineWidth = 2.2;
         _arrowsFillLayer.lineCap = kCALineCapRound;
         _arrowsFillLayer.lineJoin = kCALineJoinRound;
         [self.layer addSublayer:_arrowsFillLayer];
@@ -381,12 +483,17 @@ static BOOL RLIsBikeModel(int modelId) {
 }
 
 - (void)setHighlighted:(BOOL)highlighted {
+    BOOL changed = (self.highlighted != highlighted);
     [super setHighlighted:highlighted];
-    UIColor *fill = highlighted ? [UIColor colorWithRed:0.94 green:0.34 blue:0.34 alpha:1.0] : UIColor.whiteColor;
+    if (changed && highlighted) {
+        RLTriggerLightHaptic();
+    }
+    UIColor *fill = highlighted ? RLHudAmber(1.0) : RLHudInkPrimary();
     self.gunLayer.fillColor = fill.CGColor;
-    self.arrowsFillLayer.strokeColor = fill.CGColor;
+    self.arrowsFillLayer.strokeColor = highlighted ? RLHudInkPrimary().CGColor : RLHudAmber(0.95).CGColor;
+    self.layer.borderColor = (highlighted ? RLHudAmber(0.9) : [UIColor colorWithWhite:1.0 alpha:0.24]).CGColor;
     [UIView animateWithDuration:0.10 delay:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
-        self.transform = highlighted ? CGAffineTransformMakeScale(0.91, 0.91) : CGAffineTransformIdentity;
+        self.transform = highlighted ? CGAffineTransformMakeScale(0.92, 0.92) : CGAffineTransformIdentity;
     } completion:nil];
 }
 
@@ -396,6 +503,7 @@ static BOOL RLIsBikeModel(int modelId) {
     if (CGRectIsEmpty(b)) return;
     CGFloat s = MIN(b.size.width, b.size.height);
     self.layer.cornerRadius = s * 0.5;
+    self.sheenLayer.frame = b;
     CGFloat cx = CGRectGetMidX(b);
     CGFloat cy = CGRectGetMidY(b);
 
@@ -794,12 +902,21 @@ static BOOL RLIsBikeModel(int modelId) {
 }
 
 - (UIButton *)button:(NSString *)title action:(SEL)action color:(UIColor *)color {
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    RLTactileButton *button = [RLTactileButton buttonWithType:UIButtonTypeCustom];
     [button setTitle:title forState:UIControlStateNormal];
-    [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    button.titleLabel.font = RLBrandFont(13, UIFontWeightSemibold);
-    button.backgroundColor = color ?: [UIColor colorWithRed:0.10 green:0.42 blue:0.95 alpha:1.0];
-    button.layer.cornerRadius = 10;
+    UIColor *bg = color ?: RLHudSurfaceElevated(0.95);
+    button.backgroundColor = bg;
+    // Automatic high-contrast ink for light CTA surfaces
+    CGFloat r = 0, g = 0, b = 0, a = 1;
+    BOOL isLightBg = ([bg getRed:&r green:&g blue:&b alpha:&a] && (0.299 * r + 0.587 * g + 0.114 * b) > 0.65 && a > 0.5);
+    [button setTitleColor:(isLightBg ? RLHudInkDark() : RLHudInkPrimary()) forState:UIControlStateNormal];
+    button.titleLabel.font = RLBrandFont(12.5, UIFontWeightBold);
+    if (isLightBg) {
+        button.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.35].CGColor;
+    } else if (a < 0.05) {
+        button.layer.borderWidth = 0.0;
+        button.topSheenLayer.hidden = YES;
+    }
     [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     return button;
 }
@@ -807,14 +924,14 @@ static BOOL RLIsBikeModel(int modelId) {
 - (UITextField *)styledFieldWithPlaceholder:(NSString *)placeholder {
     UITextField *field = [UITextField new];
     field.attributedPlaceholder = [[NSAttributedString alloc] initWithString:placeholder attributes:@{
-        NSForegroundColorAttributeName: [UIColor colorWithWhite:0.62 alpha:1]
+        NSForegroundColorAttributeName: [UIColor colorWithRed:154.0/255.0 green:163.0/255.0 blue:181.0/255.0 alpha:0.75]
     }];
-    field.textColor = UIColor.whiteColor;
+    field.textColor = RLHudInkPrimary();
     field.font = RLBrandFont(13, UIFontWeightMedium);
-    field.backgroundColor = [UIColor colorWithWhite:0.13 alpha:1];
-    field.layer.cornerRadius = 10;
+    field.backgroundColor = [UIColor colorWithRed:8.0/255.0 green:10.0/255.0 blue:15.0/255.0 alpha:0.92];
+    field.layer.cornerRadius = 9;
     field.layer.borderWidth = 1;
-    field.layer.borderColor = [UIColor colorWithWhite:0.30 alpha:1].CGColor;
+    field.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
     field.autocorrectionType = UITextAutocorrectionTypeNo;
     field.autocapitalizationType = UITextAutocapitalizationTypeNone;
     field.returnKeyType = UIReturnKeyDone;
@@ -832,9 +949,10 @@ static BOOL RLIsBikeModel(int modelId) {
         btn.imageView.contentMode = UIViewContentModeScaleAspectFit;
         btn.imageEdgeInsets = UIEdgeInsetsMake(7, 7, 7, 7);
     } else if (@available(iOS 13.0, *)) {
-        [btn setImage:[UIImage systemImageNamed:symbol] forState:UIControlStateNormal];
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:15.5 weight:UIImageSymbolWeightSemibold];
+        [btn setImage:[UIImage systemImageNamed:symbol withConfiguration:cfg] forState:UIControlStateNormal];
     }
-    btn.tintColor = UIColor.whiteColor;
+    btn.tintColor = RLHudInkPrimary();
     btn.translatesAutoresizingMaskIntoConstraints = NO;
     [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     return btn;
@@ -843,11 +961,11 @@ static BOOL RLIsBikeModel(int modelId) {
 - (UIButton *)virtualKeyButton:(NSString *)title tag:(NSInteger)tag {
     RLGlowGlassButton *btn = [[RLGlowGlassButton alloc] initWithFrame:CGRectZero];
     [btn setTitle:title forState:UIControlStateNormal];
-    btn.titleLabel.font = [UIFont systemFontOfSize:(title.length >= 3 ? 9.5 : 11.5) weight:UIFontWeightBold];
+    btn.titleLabel.font = [UIFont systemFontOfSize:(title.length >= 3 ? 9.5 : 12.0) weight:UIFontWeightHeavy];
     btn.tag = tag;
     btn.translatesAutoresizingMaskIntoConstraints = NO;
-    [btn.widthAnchor constraintEqualToConstant:36].active = YES;
-    [btn.heightAnchor constraintEqualToConstant:36].active = YES;
+    [btn.widthAnchor constraintEqualToConstant:38].active = YES;
+    [btn.heightAnchor constraintEqualToConstant:38].active = YES;
     [btn addTarget:self action:@selector(handleVirtualKeyTap:) forControlEvents:UIControlEventTouchUpInside];
     return btn;
 }
@@ -898,8 +1016,9 @@ static BOOL RLIsBikeModel(int modelId) {
     self.textDrawLayer.layer.zPosition = 9990;
     [window addSubview:self.textDrawLayer];
 
-    self.textDrawCancelButton = [self button:@"ESC • Close Cursor" action:@selector(handleCancelTextDrawSelect) color:[UIColor colorWithRed:0.78 green:0.18 blue:0.22 alpha:0.92]];
+    self.textDrawCancelButton = [self button:@"ESC · Close Cursor" action:@selector(handleCancelTextDrawSelect) color:RLHudDanger(0.92)];
     self.textDrawCancelButton.titleLabel.font = RLBrandFont(11.5, UIFontWeightBold);
+    self.textDrawCancelButton.layer.cornerRadius = 15.0;
     self.textDrawCancelButton.hidden = YES;
     self.textDrawCancelButton.translatesAutoresizingMaskIntoConstraints = NO;
     self.textDrawCancelButton.layer.zPosition = 9997;
@@ -925,16 +1044,12 @@ static BOOL RLIsBikeModel(int modelId) {
     UITapGestureRecognizer *chatTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(openChatInput)];
     [self.chatContainer addGestureRecognizer:chatTap];
 
-    // --- 2. Floating (...) Glow-Glass Circle (Newthings 3.0 style below radar) + Expandable Virtual Keys + Diagnostic text ---
+    // --- 2. Floating (...) Refractive Obsidian Circle + Expandable Virtual Keys ---
     self.virtualKeysBackdrop = [UIView new];
-    self.virtualKeysBackdrop.backgroundColor = [UIColor colorWithWhite:0.10 alpha:0.16];
-    self.virtualKeysBackdrop.layer.cornerRadius = 22;
-    self.virtualKeysBackdrop.layer.borderWidth = 0.9;
-    self.virtualKeysBackdrop.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
-    self.virtualKeysBackdrop.layer.shadowColor = UIColor.whiteColor.CGColor;
-    self.virtualKeysBackdrop.layer.shadowOffset = CGSizeZero;
-    self.virtualKeysBackdrop.layer.shadowRadius = 8.0;
-    self.virtualKeysBackdrop.layer.shadowOpacity = 0.25;
+    self.virtualKeysBackdrop.backgroundColor = RLHudObsidian(0.76);
+    self.virtualKeysBackdrop.layer.cornerRadius = 24;
+    self.virtualKeysBackdrop.layer.borderWidth = 1.0;
+    self.virtualKeysBackdrop.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
     self.virtualKeysBackdrop.userInteractionEnabled = NO;
     self.virtualKeysBackdrop.translatesAutoresizingMaskIntoConstraints = NO;
     self.virtualKeysBackdrop.hidden = YES;
@@ -981,32 +1096,40 @@ static BOOL RLIsBikeModel(int modelId) {
     self.fpsLabel.layer.zPosition = 9997;
     [window addSubview:self.fpsLabel];
 
-    // --- 3. Top-Right Airy Glass HUD Stack (100% Pixel-Matched with Android & Newthings Reference) ---
+    // --- 3. Top-Right Refractive Obsidian Glass HUD Stack ---
     auto addFrostedGlassBackdrop = ^(UIView *container, CGFloat cornerRadius, CGFloat borderAlpha) {
-        container.backgroundColor = [UIColor colorWithRed:235.0/255.0 green:244.0/255.0 blue:255.0/255.0 alpha:36.0/255.0];
+        container.backgroundColor = RLHudObsidian(0.76);
         container.layer.cornerRadius = cornerRadius;
         container.layer.borderWidth = 1.0;
-        container.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:borderAlpha].CGColor;
+        container.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:MIN(borderAlpha, 0.22)].CGColor;
         container.clipsToBounds = YES;
+        if (@available(iOS 13.0, *)) {
+            UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+            blur.alpha = 0.72;
+            blur.userInteractionEnabled = NO;
+            blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            blur.frame = container.bounds;
+            [container insertSubview:blur atIndex:0];
+        }
     };
 
     self.moneyPill = [UIView new];
-    addFrostedGlassBackdrop(self.moneyPill, 19.0, 0.52);
+    addFrostedGlassBackdrop(self.moneyPill, 19.0, 0.20);
     self.moneyPill.translatesAutoresizingMaskIntoConstraints = NO;
     self.moneyPill.layer.zPosition = 10000;
     self.moneyPill.hidden = YES;
     [window addSubview:self.moneyPill];
 
     UIView *moneyBadge = [UIView new];
-    moneyBadge.backgroundColor = [UIColor colorWithRed:0.16 green:0.78 blue:0.42 alpha:1.0];
+    moneyBadge.backgroundColor = RLHudOnline(1.0);
     moneyBadge.layer.cornerRadius = 11.5;
     moneyBadge.translatesAutoresizingMaskIntoConstraints = NO;
     [self.moneyPill addSubview:moneyBadge];
 
     UILabel *moneyIcon = [UILabel new];
     moneyIcon.text = @"$";
-    moneyIcon.textColor = [UIColor colorWithRed:0.06 green:0.34 blue:0.16 alpha:1.0];
-    moneyIcon.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightBlack];
+    moneyIcon.textColor = RLHudInkDark();
+    moneyIcon.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightBlack];
     moneyIcon.textAlignment = NSTextAlignmentCenter;
     moneyIcon.translatesAutoresizingMaskIntoConstraints = NO;
     [moneyBadge addSubview:moneyIcon];
@@ -1059,9 +1182,9 @@ static BOOL RLIsBikeModel(int modelId) {
     self.capsuleCollapseButton.userInteractionEnabled = NO;
     [window addSubview:self.capsuleCollapseButton];
 
-    // Secondary frosted glass pill right below the 4-icon capsule: [ N  |  ⚙ ]
+    // Secondary refractive obsidian pill right below the 4-icon capsule: [ N | Settings ]
     self.actionSettingsPill = [UIView new];
-    addFrostedGlassBackdrop(self.actionSettingsPill, 17.0, 0.50);
+    addFrostedGlassBackdrop(self.actionSettingsPill, 18.0, 0.20);
     self.actionSettingsPill.translatesAutoresizingMaskIntoConstraints = NO;
     self.actionSettingsPill.layer.zPosition = 10000;
     self.actionSettingsPill.hidden = YES;
@@ -1069,19 +1192,19 @@ static BOOL RLIsBikeModel(int modelId) {
 
     UIButton *quickNBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     [quickNBtn setTitle:@"N" forState:UIControlStateNormal];
-    [quickNBtn setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    quickNBtn.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightHeavy];
+    [quickNBtn setTitleColor:RLHudAmber(1.0) forState:UIControlStateNormal];
+    quickNBtn.titleLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightHeavy];
     quickNBtn.tag = 6; // Virtual key N
     [quickNBtn addTarget:self action:@selector(handleVirtualKeyTap:) forControlEvents:UIControlEventTouchUpInside];
     quickNBtn.translatesAutoresizingMaskIntoConstraints = NO;
 
     UIButton *quickSettingsBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    quickSettingsBtn.tintColor = UIColor.whiteColor;
+    quickSettingsBtn.tintColor = RLHudInkPrimary();
     if (@available(iOS 13.0, *)) {
-        UIImageSymbolConfiguration *gearCfg = [UIImageSymbolConfiguration configurationWithPointSize:15.0 weight:UIImageSymbolWeightBold];
+        UIImageSymbolConfiguration *gearCfg = [UIImageSymbolConfiguration configurationWithPointSize:14.5 weight:UIImageSymbolWeightSemibold];
         [quickSettingsBtn setImage:[UIImage systemImageNamed:@"gearshape.fill" withConfiguration:gearCfg] forState:UIControlStateNormal];
     } else {
-        [quickSettingsBtn setTitle:@"⚙" forState:UIControlStateNormal];
+        [quickSettingsBtn setTitle:@"CFG" forState:UIControlStateNormal];
     }
     [quickSettingsBtn addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
     quickSettingsBtn.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1092,6 +1215,19 @@ static BOOL RLIsBikeModel(int modelId) {
     actionSettingsStack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.actionSettingsPill addSubview:actionSettingsStack];
 
+    // Hairline divider between N and Settings inside the pill
+    UIView *actionPillDivider = [UIView new];
+    actionPillDivider.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+    actionPillDivider.userInteractionEnabled = NO;
+    actionPillDivider.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.actionSettingsPill addSubview:actionPillDivider];
+    [NSLayoutConstraint activateConstraints:@[
+        [actionPillDivider.centerXAnchor constraintEqualToAnchor:self.actionSettingsPill.centerXAnchor],
+        [actionPillDivider.centerYAnchor constraintEqualToAnchor:self.actionSettingsPill.centerYAnchor],
+        [actionPillDivider.widthAnchor constraintEqualToConstant:1.0],
+        [actionPillDivider.heightAnchor constraintEqualToConstant:16.0],
+    ]];
+
     // --- 3b. Standalone Circular Voice Mic Button (original GTA:SA black-stroked circle, resizable & draggable) ---
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     CGFloat savedMicSize = [defaults objectForKey:@"rl_mic_size"] ? [defaults floatForKey:@"rl_mic_size"] : 50.0;
@@ -1101,10 +1237,10 @@ static BOOL RLIsBikeModel(int modelId) {
     CGFloat savedMicCenterY = [defaults objectForKey:@"rl_mic_center_y"] ? [defaults floatForKey:@"rl_mic_center_y"] : -8.0;
 
     self.micButton = [UIButton buttonWithType:UIButtonTypeCustom];
-    self.micButton.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.14];
+    self.micButton.backgroundColor = RLHudObsidian(0.74);
     self.micButton.layer.cornerRadius = savedMicSize * 0.5;
-    self.micButton.layer.borderWidth = 2.8;
-    self.micButton.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.95].CGColor;
+    self.micButton.layer.borderWidth = 1.25;
+    self.micButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.24].CGColor;
     self.micButton.clipsToBounds = YES;
     self.micButton.imageView.contentMode = UIViewContentModeScaleAspectFit;
     CGFloat inset = round(savedMicSize * 0.18);
@@ -1125,33 +1261,33 @@ static BOOL RLIsBikeModel(int modelId) {
 
     // --- 3c. Floating HUD Button Edit Bar (Live Resize & Drag for Voice Mic + Weapon Switcher) ---
     self.micEditBar = [UIView new];
-    self.micEditBar.backgroundColor = [UIColor colorWithRed:0.05 green:0.08 blue:0.15 alpha:0.94];
-    self.micEditBar.layer.cornerRadius = 14;
-    self.micEditBar.layer.borderWidth = 1.2;
-    self.micEditBar.layer.borderColor = [UIColor colorWithRed:0.98 green:0.80 blue:0.18 alpha:0.85].CGColor;
+    self.micEditBar.backgroundColor = RLHudObsidian(0.92);
+    self.micEditBar.layer.cornerRadius = 12;
+    self.micEditBar.layer.borderWidth = 1.0;
+    self.micEditBar.layer.borderColor = RLHudAmber(0.60).CGColor;
     self.micEditBar.translatesAutoresizingMaskIntoConstraints = NO;
     self.micEditBar.hidden = YES;
     self.micEditBar.layer.zPosition = 10005;
     [window addSubview:self.micEditBar];
 
-    self.micEditTargetBtn = [self button:@"MIC" action:@selector(toggleEditSelectedTarget) color:[UIColor colorWithRed:0.20 green:0.30 blue:0.46 alpha:1.0]];
+    self.micEditTargetBtn = [self button:@"MIC" action:@selector(toggleEditSelectedTarget) color:RLHudSurfaceElevated(1.0)];
     self.micEditTargetBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11];
-    [self.micEditTargetBtn setTitleColor:[UIColor colorWithRed:0.98 green:0.82 blue:0.25 alpha:1.0] forState:UIControlStateNormal];
-    UIButton *micMinusBtn = [self button:@"−" action:@selector(decreaseMicSize) color:[UIColor colorWithWhite:0.22 alpha:1.0]];
+    [self.micEditTargetBtn setTitleColor:RLHudAmber(1.0) forState:UIControlStateNormal];
+    UIButton *micMinusBtn = [self button:@"−" action:@selector(decreaseMicSize) color:RLHudSurfaceElevated(1.0)];
     micMinusBtn.titleLabel.font = [UIFont boldSystemFontOfSize:16];
     self.micSizeSlider = [UISlider new];
     self.micSizeSlider.minimumValue = 36.0f;
     self.micSizeSlider.maximumValue = 100.0f;
     self.micSizeSlider.value = (float)savedMicSize;
-    self.micSizeSlider.minimumTrackTintColor = [UIColor colorWithRed:0.22 green:0.74 blue:0.97 alpha:1.0];
+    self.micSizeSlider.minimumTrackTintColor = RLHudAmber(1.0);
     [self.micSizeSlider addTarget:self action:@selector(handleMicSizeSliderChanged:) forControlEvents:UIControlEventValueChanged];
-    UIButton *micPlusBtn = [self button:@"+" action:@selector(increaseMicSize) color:[UIColor colorWithWhite:0.22 alpha:1.0]];
+    UIButton *micPlusBtn = [self button:@"+" action:@selector(increaseMicSize) color:RLHudSurfaceElevated(1.0)];
     micPlusBtn.titleLabel.font = [UIFont boldSystemFontOfSize:16];
     self.micSizeValueLabel = [self label:[NSString stringWithFormat:@"%.0f", savedMicSize] size:11 weight:UIFontWeightBold];
     self.micSizeValueLabel.textAlignment = NSTextAlignmentCenter;
-    UIButton *micResetBtn = [self button:@"Reset" action:@selector(resetMicButtonLayout) color:[UIColor colorWithWhite:0.24 alpha:1.0]];
+    UIButton *micResetBtn = [self button:@"Reset" action:@selector(resetMicButtonLayout) color:RLHudSurfaceElevated(1.0)];
     micResetBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11];
-    UIButton *micDoneBtn = [self button:@"Done" action:@selector(finishVoiceEditMode) color:[UIColor colorWithRed:0.12 green:0.68 blue:0.36 alpha:1.0]];
+    UIButton *micDoneBtn = [self button:@"Done" action:@selector(finishVoiceEditMode) color:RLHudCtaLight()];
     micDoneBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.5];
 
     UIStackView *micEditStack = [[UIStackView alloc] initWithArrangedSubviews:@[
@@ -1187,10 +1323,10 @@ static BOOL RLIsBikeModel(int modelId) {
 
     // --- 5. Chat / Command Input Bar ---
     self.chatInputBar = [UIView new];
-    self.chatInputBar.backgroundColor = [UIColor colorWithRed:0.05 green:0.08 blue:0.14 alpha:0.96];
+    self.chatInputBar.backgroundColor = RLHudObsidian(0.94);
     self.chatInputBar.layer.cornerRadius = 12;
     self.chatInputBar.layer.borderWidth = 1;
-    self.chatInputBar.layer.borderColor = [UIColor colorWithRed:0.20 green:0.58 blue:1.0 alpha:0.65].CGColor;
+    self.chatInputBar.layer.borderColor = RLHudAmber(0.55).CGColor;
     self.chatInputBar.translatesAutoresizingMaskIntoConstraints = NO;
     self.chatInputBar.hidden = YES;
     self.chatInputBar.layer.zPosition = 10002;
@@ -1200,8 +1336,8 @@ static BOOL RLIsBikeModel(int modelId) {
     self.chatInputField.returnKeyType = UIReturnKeySend;
     self.chatInputField.translatesAutoresizingMaskIntoConstraints = NO;
 
-    UIButton *sendBtn = [self button:@"Send" action:@selector(sendChatInput) color:[UIColor colorWithRed:0.12 green:0.50 blue:0.96 alpha:1.0]];
-    UIButton *closeChatBtn = [self button:@"×" action:@selector(closeChatInput) color:[UIColor colorWithWhite:0.22 alpha:1.0]];
+    UIButton *sendBtn = [self button:@"SEND" action:@selector(sendChatInput) color:RLHudCtaLight()];
+    UIButton *closeChatBtn = [self button:@"×" action:@selector(closeChatInput) color:RLHudSurfaceElevated(1.0)];
     sendBtn.translatesAutoresizingMaskIntoConstraints = NO;
     closeChatBtn.translatesAutoresizingMaskIntoConstraints = NO;
     [self.chatInputBar addSubview:self.chatInputField];
@@ -1210,31 +1346,33 @@ static BOOL RLIsBikeModel(int modelId) {
 
     // --- 6. Compact Quick Settings / Connection Panel (Hidden by Default!) ---
     self.panel = [UIView new];
-    self.panel.backgroundColor = [UIColor colorWithRed:0.05 green:0.08 blue:0.15 alpha:0.96];
-    self.panel.layer.cornerRadius = 16;
+    self.panel.backgroundColor = RLHudObsidian(0.95);
+    self.panel.layer.cornerRadius = 14;
     self.panel.layer.borderWidth = 1;
-    self.panel.layer.borderColor = [UIColor colorWithRed:0.22 green:0.58 blue:1.0 alpha:0.55].CGColor;
+    self.panel.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
     self.panel.translatesAutoresizingMaskIntoConstraints = NO;
     self.panel.hidden = YES;
     self.panel.layer.zPosition = 10001;
     [window addSubview:self.panel];
 
-    UILabel *panelTitle = [self label:@"REAL LIFE ROLEPLAY • MENU" size:15 weight:UIFontWeightBold];
-    panelTitle.font = RLDisplayFont(15);
+    UILabel *panelTitle = [self label:@"REAL LIFE ROLEPLAY · MENU" size:14 weight:UIFontWeightBold];
+    panelTitle.font = RLDisplayFont(14);
+    panelTitle.textColor = RLHudAmber(1.0);
     self.serverField = [self styledFieldWithPlaceholder:@"Server IP:Port"];
     self.serverField.text = [NSString stringWithFormat:@"%@:%ld", RLLauncherResolvedServerHost(), (long)RLLauncherResolvedServerPort()];
     self.nicknameField = [self styledFieldWithPlaceholder:@"Nickname"];
     self.nicknameField.text = RLLauncherSavedNickname();
-    self.syncButton = [self button:@"Verify Data" action:@selector(syncData) color:[UIColor colorWithWhite:0.20 alpha:1.0]];
-    self.connectButton = [self button:@"Connect" action:@selector(connectOrDisconnect) color:[UIColor colorWithRed:0.12 green:0.48 blue:0.96 alpha:1.0]];
-    self.editVoiceButton = [self button:@"Edit Voice / HUD" action:@selector(enterVoiceEditModeFromPanel) color:[UIColor colorWithRed:0.18 green:0.32 blue:0.52 alpha:1.0]];
+    self.syncButton = [self button:@"Verify Data" action:@selector(syncData) color:RLHudSurfaceElevated(1.0)];
+    self.connectButton = [self button:@"Connect" action:@selector(connectOrDisconnect) color:RLHudCtaLight()];
+    self.editVoiceButton = [self button:@"Edit HUD" action:@selector(enterVoiceEditModeFromPanel) color:RLHudSurfaceElevated(1.0)];
     self.editVoiceButton.titleLabel.font = [UIFont boldSystemFontOfSize:12.0];
-    self.editChatButton = [self button:@"Edit Chat" action:@selector(enterChatEditModeFromPanel) color:[UIColor colorWithRed:0.06 green:0.46 blue:0.68 alpha:1.0]];
+    self.editChatButton = [self button:@"Edit Chat" action:@selector(enterChatEditModeFromPanel) color:RLHudSurfaceElevated(1.0)];
     self.editChatButton.titleLabel.font = [UIFont boldSystemFontOfSize:12.0];
     self.progressView = [UIProgressView new];
+    self.progressView.progressTintColor = RLHudAmber(1.0);
     self.progressView.progress = 0;
     self.statusLabel = [self label:@"Ready" size:11 weight:UIFontWeightRegular];
-    self.statusLabel.textColor = [UIColor colorWithWhite:0.82 alpha:1];
+    self.statusLabel.textColor = [UIColor colorWithRed:228.0/255.0 green:231.0/255.0 blue:238.0/255.0 alpha:0.82];
     UIButton *panelClose = [self button:@"×" action:@selector(hidePanel) color:UIColor.clearColor];
     panelClose.titleLabel.font = [UIFont systemFontOfSize:22 weight:UIFontWeightMedium];
 
@@ -1252,10 +1390,10 @@ static BOOL RLIsBikeModel(int modelId) {
     [window addSubview:self.scoreboardBackdrop];
 
     UIView *sbCard = [UIView new];
-    sbCard.backgroundColor = [UIColor colorWithRed:0.05 green:0.08 blue:0.15 alpha:0.97];
-    sbCard.layer.cornerRadius = 16;
+    sbCard.backgroundColor = RLHudObsidian(0.96);
+    sbCard.layer.cornerRadius = 14;
     sbCard.layer.borderWidth = 1;
-    sbCard.layer.borderColor = [UIColor colorWithRed:0.22 green:0.58 blue:1.0 alpha:0.60].CGColor;
+    sbCard.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
     sbCard.translatesAutoresizingMaskIntoConstraints = NO;
     [self.scoreboardBackdrop addSubview:sbCard];
 
@@ -1317,17 +1455,17 @@ static BOOL RLIsBikeModel(int modelId) {
     [window addSubview:self.dialogBackdrop];
 
     self.dialogCard = [UIView new];
-    self.dialogCard.backgroundColor = [UIColor colorWithRed:0.05 green:0.08 blue:0.14 alpha:0.97];
-    self.dialogCard.layer.cornerRadius = 16;
+    self.dialogCard.backgroundColor = RLHudObsidian(0.96);
+    self.dialogCard.layer.cornerRadius = 14;
     self.dialogCard.layer.borderWidth = 1;
-    self.dialogCard.layer.borderColor = [UIColor colorWithRed:0.22 green:0.56 blue:1.0 alpha:0.72].CGColor;
+    self.dialogCard.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
     self.dialogCard.translatesAutoresizingMaskIntoConstraints = NO;
     [self.dialogBackdrop addSubview:self.dialogCard];
 
-    self.dialogTitleLabel = [self label:@"" size:16 weight:UIFontWeightBold];
-    self.dialogHeaderLabel = [self label:@"" size:12 weight:UIFontWeightSemibold];
-    self.dialogHeaderLabel.textColor = [UIColor colorWithRed:0.58 green:0.80 blue:1.0 alpha:1.0];
-    self.dialogHeaderLabel.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.07];
+    self.dialogTitleLabel = [self label:@"" size:15.5 weight:UIFontWeightBold];
+    self.dialogHeaderLabel = [self label:@"" size:11.5 weight:UIFontWeightSemibold];
+    self.dialogHeaderLabel.textColor = RLHudAmber(1.0);
+    self.dialogHeaderLabel.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.05];
     self.dialogHeaderLabel.hidden = YES;
 
     self.dialogMessageView = [UITextView new];
@@ -1348,8 +1486,8 @@ static BOOL RLIsBikeModel(int modelId) {
     self.dialogInputField = [self styledFieldWithPlaceholder:@"Enter text..."];
     self.dialogInputField.hidden = YES;
 
-    self.dialogButton1 = [self button:@"OK" action:@selector(dialogConfirm) color:[UIColor colorWithRed:0.12 green:0.48 blue:0.96 alpha:1.0]];
-    self.dialogButton2 = [self button:@"Cancel" action:@selector(dialogCancel) color:[UIColor colorWithWhite:0.24 alpha:1.0]];
+    self.dialogButton1 = [self button:@"OK" action:@selector(dialogConfirm) color:RLHudCtaLight()];
+    self.dialogButton2 = [self button:@"Cancel" action:@selector(dialogCancel) color:RLHudSurfaceElevated(1.0)];
 
     UIStackView *dialogButtons = [[UIStackView alloc] initWithArrangedSubviews:@[self.dialogButton1, self.dialogButton2]];
     dialogButtons.axis = UILayoutConstraintAxisHorizontal;
@@ -2535,11 +2673,19 @@ static void RLSetOpenALMasterGain(float gain) {
     } else {
         [self.micButton setTitle:(muted ? @"MUTE" : @"MIC") forState:UIControlStateNormal];
     }
-    self.micButton.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.14];
-    self.micButton.layer.borderWidth = self.micEditMode ? 3.0 : 2.8;
+    self.micButton.backgroundColor = muted
+        ? [UIColor colorWithRed:42.0/255.0 green:14.0/255.0 blue:16.0/255.0 alpha:0.84]
+        : (active
+            ? [UIColor colorWithRed:14.0/255.0 green:38.0/255.0 blue:28.0/255.0 alpha:0.84]
+            : RLHudObsidian(0.74));
+    self.micButton.layer.borderWidth = self.micEditMode ? 2.2 : ((active || muted) ? 1.8 : 1.25);
     self.micButton.layer.borderColor = self.micEditMode
-        ? [UIColor colorWithRed:0.98 green:0.80 blue:0.18 alpha:1.0].CGColor
-        : [UIColor colorWithWhite:0.0 alpha:0.95].CGColor;
+        ? RLHudAmber(0.95).CGColor
+        : (muted
+            ? RLHudDanger(0.85).CGColor
+            : (active
+                ? RLHudOnline(0.90).CGColor
+                : [UIColor colorWithWhite:1.0 alpha:0.24].CGColor));
 }
 
 - (void)refreshEditBarForSelectedTarget {
@@ -2775,6 +2921,7 @@ static void RLSetOpenALMasterGain(float gain) {
 }
 
 - (void)toggleVoiceMic {
+    RLTriggerLightHaptic();
     if (self.micEditMode) {
         self.editSelectedTarget = 0;
         [self refreshEditBarForSelectedTarget];
@@ -2843,11 +2990,13 @@ static void RLSetOpenALMasterGain(float gain) {
 - (void)updateConnectButtonForRunning:(BOOL)running {
     if (running) {
         [self.connectButton setTitle:@"Disconnect" forState:UIControlStateNormal];
-        self.connectButton.backgroundColor = [UIColor colorWithRed:0.78 green:0.18 blue:0.20 alpha:1.0];
+        self.connectButton.backgroundColor = RLHudDanger(0.92);
+        [self.connectButton setTitleColor:RLHudInkPrimary() forState:UIControlStateNormal];
         self.connectButton.enabled = YES;
     } else {
         [self.connectButton setTitle:@"Connect" forState:UIControlStateNormal];
-        self.connectButton.backgroundColor = [UIColor colorWithRed:0.12 green:0.48 blue:0.96 alpha:1.0];
+        self.connectButton.backgroundColor = RLHudCtaLight();
+        [self.connectButton setTitleColor:RLHudInkDark() forState:UIControlStateNormal];
         self.connectButton.enabled = YES;
     }
 }
