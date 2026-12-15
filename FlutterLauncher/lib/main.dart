@@ -31,7 +31,8 @@ class RealLifeLauncherApp extends StatelessWidget {
         scaffoldBackgroundColor: RLTokens.bgBase,
         colorScheme: const ColorScheme.dark(
           primary: RLTokens.accentGold,
-          secondary: Colors.white,
+          secondary: RLTokens.ctaSurface,
+          surface: RLTokens.bgElevated,
         ),
       ),
       home: const LauncherShell(),
@@ -46,59 +47,35 @@ class LauncherShell extends StatefulWidget {
   State<LauncherShell> createState() => _LauncherShellState();
 }
 
-class _LauncherShellState extends State<LauncherShell>
-    with SingleTickerProviderStateMixin {
+class _LauncherShellState extends State<LauncherShell> {
   int _tabIndex = 0;
-  late final AnimationController _bgMotion;
-
-  @override
-  void initState() {
-    super.initState();
-    _bgMotion = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 22),
-    )..repeat(reverse: true);
-  }
-
-  @override
-  void dispose() {
-    _bgMotion.dispose();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+
     return Scaffold(
       resizeToAvoidBottomInset: false,
       body: Stack(
         fit: StackFit.expand,
         children: [
-          // Ambient Ken Burns cinematic backdrop
-          AnimatedBuilder(
-            animation: _bgMotion,
-            builder: (context, child) {
-              final scale = 1.0 + (_bgMotion.value * 0.06);
-              return Transform.scale(scale: scale, child: child);
-            },
-            child: Image.asset(
-              'assets/images/bg_launcher_cinematic.jpg',
-              fit: BoxFit.cover,
-              errorBuilder: (_, _, _) => Container(color: RLTokens.bgBase),
-            ),
+          // Isolated Ken Burns cinematic backdrop (zero parent rebuilds)
+          const AmbientBackdrop(
+            assetPath: 'assets/images/bg_launcher_cinematic.jpg',
           ),
 
-          // Directional GTA VI editorial vignette (dark left + bottom, open right artwork)
+          // Directional editorial vignette: legible left stage, open right artwork
           const DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.centerLeft,
                 end: Alignment.centerRight,
                 colors: [
-                  Color(0xD907080D),
-                  Color(0x8807080D),
-                  Color(0x2207080D),
+                  Color(0xE60A0B0F),
+                  Color(0x990A0B0F),
+                  Color(0x1F0A0B0F),
                 ],
-                stops: [0.0, 0.48, 1.0],
+                stops: [0.0, 0.50, 1.0],
               ),
             ),
           ),
@@ -108,16 +85,16 @@ class _LauncherShellState extends State<LauncherShell>
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: [
-                  Color(0x7A07080D),
-                  Color(0x0007080D),
-                  Color(0xDE06070B),
+                  Color(0x800A0B0F),
+                  Color(0x000A0B0F),
+                  Color(0xE00A0B0F),
                 ],
-                stops: [0.0, 0.45, 1.0],
+                stops: [0.0, 0.42, 1.0],
               ),
             ),
           ),
 
-          // Main Console Layout: Left Sidebar Rail + Right Editorial Stage
+          // Main Console Shell: Left Vertical Rail + Right Editorial Stage
           SafeArea(
             child: ValueListenableBuilder<LauncherState>(
               valueListenable: LauncherBridge.instance.state,
@@ -135,71 +112,109 @@ class _LauncherShellState extends State<LauncherShell>
 
                 return Row(
                   children: [
-                    // Left Vertical Console Rail
                     ConsoleSidebarRail(
                       selectedIndex: _tabIndex,
                       onSelected: (i) => setState(() => _tabIndex = i),
                       items: railItems,
-                      onDiscordTap: () => LauncherBridge.instance.openUrl('https://discord.gg/realliferoleplay'),
+                      onDiscordTap: () => LauncherBridge.instance
+                          .openUrl('https://discord.gg/realliferoleplay'),
                     ),
 
-                    // Right Editorial Stage
                     Expanded(
                       child: Column(
                         children: [
-                          // Top Editorial Telemetry Strip
+                          // Top Refractive Telemetry Strip
                           Padding(
-                            padding: const EdgeInsets.fromLTRB(26, 12, 24, 0),
+                            padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
                             child: Row(
                               children: [
-                                Container(
-                                  width: 8,
-                                  height: 8,
-                                  decoration: BoxDecoration(
-                                    color: st.serverOnline ? RLTokens.accentEmerald : RLTokens.accentGold,
-                                    shape: BoxShape.circle,
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: (st.serverOnline ? RLTokens.accentEmerald : RLTokens.accentGold)
-                                            .withValues(alpha: 0.8),
-                                        blurRadius: 8,
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  st.serverOnline
-                                      ? 'ONLINE  •  ${st.onlinePlayers}/${st.maxPlayers} PLAYERS  •  ${st.pingMs}MS'
-                                      : 'SERVER READY  •  ${st.serverHost}:${st.serverPort}',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w800,
-                                    letterSpacing: 1.2,
-                                    fontFeatures: [FontFeature.tabularFigures()],
+                                ScaleTap(
+                                  onTap: () => LauncherBridge.instance.queryServerStatus(),
+                                  semanticLabel: 'Refresh server status',
+                                  child: EditorialPanel(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 7,
+                                    ),
+                                    borderRadius: RLTokens.radiusPill,
+                                    color: RLTokens.surfaceCard,
+                                    borderColor: RLTokens.borderSubtle,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        LiveStatusDot(
+                                          color: st.serverOnline
+                                              ? RLTokens.statusOnline
+                                              : RLTokens.accentGold,
+                                          size: 7,
+                                        ),
+                                        const SizedBox(width: 7),
+                                        Text(
+                                          st.serverOnline
+                                              ? 'ONLINE  ·  ${st.onlinePlayers}/${st.maxPlayers}  ·  ${st.pingMs} MS'
+                                              : 'READY  ·  ${st.serverHost}:${st.serverPort}',
+                                          style: const TextStyle(
+                                            color: RLTokens.textPrimary,
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                            letterSpacing: 0.9,
+                                            fontFeatures: [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
                                 const Spacer(),
-                                Text(
-                                  '${st.platform.toUpperCase()}  •  v${st.appVersion}',
-                                  style: const TextStyle(
-                                    color: RLTokens.textMuted,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w800,
-                                    letterSpacing: 1.2,
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0x660A0B0F),
+                                    borderRadius: BorderRadius.circular(RLTokens.radiusPill),
+                                    border: Border.all(color: RLTokens.borderSubtle),
+                                  ),
+                                  child: Text(
+                                    '${st.platform.toUpperCase()}  ·  v${st.appVersion}',
+                                    style: const TextStyle(
+                                      color: RLTokens.textMuted,
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: 1.0,
+                                      fontFeatures: [FontFeature.tabularFigures()],
+                                    ),
                                   ),
                                 ),
                               ],
                             ),
                           ),
 
-                          // Active Screen
+                          // Active Tab with Shared-Axis Transition
                           Expanded(
                             child: AnimatedSwitcher(
-                              duration: RLTokens.smooth,
-                              switchInCurve: Curves.easeOutCubic,
+                              duration: reducedMotion
+                                  ? Duration.zero
+                                  : RLTokens.smooth,
+                              switchInCurve: RLTokens.easeOut,
                               switchOutCurve: Curves.easeIn,
+                              transitionBuilder: (child, animation) {
+                                if (reducedMotion) return child;
+                                final slide = Tween<Offset>(
+                                  begin: const Offset(0, 0.025),
+                                  end: Offset.zero,
+                                ).animate(animation);
+                                return FadeTransition(
+                                  opacity: animation,
+                                  child: SlideTransition(
+                                    position: slide,
+                                    child: child,
+                                  ),
+                                );
+                              },
                               child: KeyedSubtree(
                                 key: ValueKey<int>(_tabIndex),
                                 child: _buildTab(st),

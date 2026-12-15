@@ -4,7 +4,7 @@ import '../bridge/launcher_bridge.dart';
 import '../theme/rl_tokens.dart';
 import '../widgets/glass_widgets.dart';
 
-/// Dedicated Console Crash Log View (accessible straight from the left sidebar rail).
+/// Dedicated Console Crash Log View with skeleton shimmer loading & clean empty state.
 class CrashLogTab extends StatefulWidget {
   const CrashLogTab({super.key});
 
@@ -57,11 +57,11 @@ class _CrashLogTabState extends State<CrashLogTab> {
     final hasLog = _logText.trim().isNotEmpty;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 14, 24, 20),
+      padding: const EdgeInsets.fromLTRB(24, 12, 24, 20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Editorial Section Header
+          // Editorial Section Header + 44px Action Controls
           Row(
             children: [
               Column(
@@ -71,8 +71,8 @@ class _CrashLogTabState extends State<CrashLogTab> {
                     'DIAGNOSTICS',
                     style: TextStyle(
                       color: RLTokens.accentGold,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w900,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
                       letterSpacing: 1.8,
                     ),
                   ),
@@ -80,8 +80,8 @@ class _CrashLogTabState extends State<CrashLogTab> {
                   Text(
                     'CRASH LOGS',
                     style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 22,
+                      color: RLTokens.textPrimary,
+                      fontSize: 21,
                       fontWeight: FontWeight.w900,
                       letterSpacing: -0.3,
                     ),
@@ -91,41 +91,61 @@ class _CrashLogTabState extends State<CrashLogTab> {
               const Spacer(),
               ScaleTap(
                 onTap: _loadLog,
-                child: EditorialPanel(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                  borderRadius: RLTokens.radiusSm,
-                  child: Row(
-                    children: const [
-                      Icon(Icons.refresh_rounded, color: RLTokens.textSecondary, size: 15),
-                      SizedBox(width: 6),
-                      Text(
-                        'REFRESH',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 0.8,
+                semanticLabel: 'Refresh crash logs',
+                child: SizedBox(
+                  height: RLTokens.minTouchTarget,
+                  child: EditorialPanel(
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    borderRadius: RLTokens.radiusSm,
+                    child: Row(
+                      children: const [
+                        Icon(
+                          Icons.refresh_rounded,
+                          color: RLTokens.textSecondary,
+                          size: 16,
                         ),
-                      ),
-                    ],
+                        SizedBox(width: 6),
+                        Text(
+                          'REFRESH',
+                          style: TextStyle(
+                            color: RLTokens.textPrimary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.7,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
               const SizedBox(width: 8),
               ScaleTap(
                 onTap: hasLog ? _clearLog : null,
-                child: EditorialPanel(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                  borderRadius: RLTokens.radiusSm,
-                  color: hasLog ? const Color(0x33EF4444) : RLTokens.surfaceCard,
-                  borderColor: hasLog ? const Color(0x66EF4444) : RLTokens.borderSubtle,
-                  child: Text(
-                    'CLEAR',
-                    style: TextStyle(
-                      color: hasLog ? RLTokens.accentDanger : RLTokens.textMuted,
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 0.8,
+                semanticLabel: 'Clear crash logs',
+                child: SizedBox(
+                  height: RLTokens.minTouchTarget,
+                  child: EditorialPanel(
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    borderRadius: RLTokens.radiusSm,
+                    color: hasLog
+                        ? RLTokens.statusDangerSoft
+                        : RLTokens.surfaceCard,
+                    borderColor: hasLog
+                        ? RLTokens.statusDanger.withValues(alpha: 0.5)
+                        : RLTokens.borderSubtle,
+                    child: Center(
+                      child: Text(
+                        'CLEAR',
+                        style: TextStyle(
+                          color: hasLog
+                              ? RLTokens.statusDanger
+                              : RLTokens.textMuted,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.7,
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -133,27 +153,33 @@ class _CrashLogTabState extends State<CrashLogTab> {
               const SizedBox(width: 8),
               ScaleTap(
                 onTap: hasLog ? _copyLog : null,
+                semanticLabel: 'Copy crash log to clipboard',
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  height: RLTokens.minTouchTarget,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
                   decoration: BoxDecoration(
-                    color: hasLog ? Colors.white : const Color(0x28FFFFFF),
+                    color: hasLog
+                        ? (_copied ? RLTokens.statusOnline : RLTokens.ctaSurface)
+                        : const Color(0x26FFFFFF),
                     borderRadius: BorderRadius.circular(RLTokens.radiusSm),
                   ),
                   child: Row(
                     children: [
                       Icon(
                         _copied ? Icons.check_rounded : Icons.copy_rounded,
-                        size: 14,
+                        size: 15,
                         color: hasLog ? RLTokens.textOnLight : RLTokens.textMuted,
                       ),
                       const SizedBox(width: 6),
                       Text(
                         _copied ? 'COPIED' : 'COPY LOG',
                         style: TextStyle(
-                          color: hasLog ? RLTokens.textOnLight : RLTokens.textMuted,
+                          color: hasLog
+                              ? RLTokens.textOnLight
+                              : RLTokens.textMuted,
                           fontSize: 11,
                           fontWeight: FontWeight.w900,
-                          letterSpacing: 0.8,
+                          letterSpacing: 0.7,
                         ),
                       ),
                     ],
@@ -162,48 +188,73 @@ class _CrashLogTabState extends State<CrashLogTab> {
               ),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
 
-          // Terminal Log Panel
+          // Terminal Log Viewport
           Expanded(
             child: EditorialPanel(
-              padding: const EdgeInsets.all(14),
+              padding: const EdgeInsets.all(16),
               borderRadius: RLTokens.radiusMd,
-              color: const Color(0xD905070C),
+              color: const Color(0xDF07080C),
               borderColor: hasLog
-                  ? RLTokens.accentDanger.withValues(alpha: 0.45)
+                  ? RLTokens.statusDanger.withValues(alpha: 0.45)
                   : RLTokens.borderSubtle,
               child: _loading
-                  ? const Center(
-                      child: SizedBox(
-                        width: 24,
-                        height: 24,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2.2,
-                          color: RLTokens.accentGold,
-                        ),
-                      ),
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: const [
+                        SkeletonShimmer(height: 12, width: 220),
+                        SizedBox(height: 10),
+                        SkeletonShimmer(height: 12, width: 380),
+                        SizedBox(height: 10),
+                        SkeletonShimmer(height: 12, width: 310),
+                        SizedBox(height: 10),
+                        SkeletonShimmer(height: 12, width: 260),
+                      ],
                     )
                   : !hasLog
                       ? Center(
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
-                            children: const [
-                              Icon(Icons.verified_user_rounded, color: RLTokens.accentEmerald, size: 30),
-                              SizedBox(height: 8),
-                              Text(
+                            children: [
+                              Container(
+                                width: 46,
+                                height: 46,
+                                decoration: BoxDecoration(
+                                  color: RLTokens.statusOnlineSoft,
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: RLTokens.statusOnline
+                                        .withValues(alpha: 0.4),
+                                  ),
+                                ),
+                                alignment: Alignment.center,
+                                child: const Icon(
+                                  Icons.verified_user_outlined,
+                                  color: RLTokens.statusOnline,
+                                  size: 24,
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              const Text(
                                 'NO CRASH LOGS RECORDED',
                                 style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w900,
+                                  color: RLTokens.textPrimary,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w800,
                                   letterSpacing: 1.0,
                                 ),
                               ),
-                              SizedBox(height: 3),
-                              Text(
-                                'Your recent game sessions exited cleanly.',
-                                style: TextStyle(color: RLTokens.textMuted, fontSize: 11.5),
+                              const SizedBox(height: 4),
+                              const Text(
+                                'Recent sessions exited cleanly. Crash reports will appear here automatically.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: RLTokens.textMuted,
+                                  fontSize: 12,
+                                  height: 1.4,
+                                ),
                               ),
                             ],
                           ),
@@ -214,8 +265,8 @@ class _CrashLogTabState extends State<CrashLogTab> {
                             style: const TextStyle(
                               color: Color(0xFFE2E8F0),
                               fontFamily: 'monospace',
-                              fontSize: 11,
-                              height: 1.42,
+                              fontSize: 11.5,
+                              height: 1.5,
                             ),
                           ),
                         ),
