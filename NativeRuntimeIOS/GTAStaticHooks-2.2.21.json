@@ -344,6 +344,12 @@
       "rva": "0x001A8F54",
       "expected_bytes": ["0xFF", "0x03", "0x02", "0xD1", "0xE9", "0x23", "0x01", "0x6D"],
       "enabled": true
+    },
+    {
+      "name": "CStreaming::InitImageList",
+      "rva": "0x00303F50",
+      "expected_bytes": ["0xF6", "0x57", "0xBD", "0xA9", "0xF4", "0x4F", "0x01", "0xA9"],
+      "enabled": true
     }
   ]
 }

@@ -250,8 +250,8 @@ static NSArray<NSString *> *ZACandidatePaths(NSString *relative) {
         @"texdb/samp/samp.img": @[@"texdb/samp.img"],
         @"texdb/sampcol.img": @[@"texdb/samp/SAMPCOL.img"],
         @"texdb/samp/sampcol.img": @[@"texdb/SAMPCOL.img"],
-        @"texdb/reallife.img": @[@"texdb/reallife/reallife.img"],
-        @"texdb/reallife/reallife.img": @[@"texdb/reallife.img"],
+        @"texdb/reallife.img": @[@"texdb/reallife/reallife.img", @"SAMP/reallife.img", @"reallife.img"],
+        @"texdb/reallife/reallife.img": @[@"texdb/reallife.img", @"SAMP/reallife.img", @"reallife.img"],
         @"samp/reallife.ide": @[@"SAMP/reallife.ide", @"SAMP/REALLIFE.IDE", @"reallife.ide", @"data/reallife.ide"],
         @"samp/reallife.col": @[@"SAMP/reallife.col", @"SAMP/REALLIFE.COL"]
     };

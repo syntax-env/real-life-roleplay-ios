@@ -15,6 +15,7 @@
 #include "PedClothesIOS.h"
 #include "WeaponSkinIOS.h"
 #include "RealLifeEffectsIOS.h"
+#import "ZonaApplePathRedirect.h"
 
 namespace zonaapple {
 namespace {
@@ -100,6 +101,7 @@ constexpr uintptr_t kStreamingModelStateRVA     = 0x0086762C; // +0x10 m_nLoadSt
 constexpr size_t    kStreamingModelStride       = 0x14;
 constexpr uintptr_t kStreamingFilesBaseRVA      = 0x008E8064; // CStreaming::ms_files[8], stride 0x30 (+0x2C = stream handle)
 constexpr size_t    kStreamingFileStride        = 0x30;
+constexpr uintptr_t kStreamingAddImageToListRVA = 0x003040C8; // CStreaming::AddImageToList(const char*, bool)
 constexpr uintptr_t kMobileSettingsRVA          = 0x00790F38; // MobileSettings::ms_MobileSettings[], stride 0x28
 constexpr uintptr_t kSettingMenuItemVTableRVA   = 0x004A0868; // SettingMenuItem vtable (0x4A0858 + 0x10)
 constexpr uintptr_t kOperatorNewRVA             = 0x0043DD84; // operator new(size_t)
@@ -369,7 +371,8 @@ static bool hasValidStreamArchiveEntry(uintptr_t base, int model) {
     if (streamHandle == 0xFFFFFFFFu) return false;
     if (streamHandle != 0) return true;
     const char* fname = reinterpret_cast<const char*>(fileEntry);
-    return (imgId == 0 && fname[0] != '\0' && strcasestr(fname, "GTA3.IMG") != nullptr);
+    // Slot 0 legitimately has streamHandle == 0 (0 << 24) whether it is REALLIFE.IMG or GTA3.IMG.
+    return (imgId == 0 && fname[0] != '\0');
 }
 
 bool GTAIOSMappedEngine::requestModel(int model, int flags) const {
@@ -1621,6 +1624,214 @@ using TexDbLoadFn = void* (*)(const char*, bool, int);
 static TexDbLoadFn gOrigTexDbLoad = nullptr;
 static bool gCustomTexDbsLoaded = false;
 
+using InitImageListFn = void (*)();
+static InitImageListFn gOrigInitImageList = nullptr;
+
+static bool isValidImgEntryMagicIOS(const char* name, const uint8_t* p, size_t n) {
+    if (!name || !p || n < 12) return false;
+    const size_t len = std::strlen(name);
+    auto endsWithCI = [&](const char* ext) {
+        const size_t el = std::strlen(ext);
+        return len >= el && strcasecmp(name + len - el, ext) == 0;
+    };
+    if (endsWithCI(".dff")) {
+        uint32_t id = 0;
+        std::memcpy(&id, p, 4);
+        return id == 0x10u; // rwID_CLUMP
+    }
+    if (endsWithCI(".txd")) {
+        uint32_t id = 0;
+        std::memcpy(&id, p, 4);
+        return id == 0x16u; // rwID_TEXDICTIONARY
+    }
+    if (endsWithCI(".ifp")) {
+        return std::memcmp(p, "ANP3", 4) == 0 || std::memcmp(p, "ANP2", 4) == 0 || std::memcmp(p, "ANPK", 4) == 0;
+    }
+    if (endsWithCI(".col")) {
+        return std::memcmp(p, "COLL", 4) == 0 || std::memcmp(p, "COL2", 4) == 0 || std::memcmp(p, "COL3", 4) == 0;
+    }
+    return false;
+}
+
+// Port of Android Streaming.cpp NormalizeReallifeImgOnDisk():
+// Repairs custom VER2 reallife.img archives whose sector payloads have leading padding bytes.
+static void normalizeReallifeImgOnDiskIOS(NSString* fullPath) {
+    if (!fullPath.length) return;
+    FILE* f = std::fopen(fullPath.UTF8String, "rb");
+    if (!f) return;
+    std::fseek(f, 0, SEEK_END);
+    const long fszLong = std::ftell(f);
+    if (fszLong < 2048) { std::fclose(f); return; }
+    const size_t fileSize = static_cast<size_t>(fszLong);
+    std::fseek(f, 0, SEEK_SET);
+
+    char hdr[4] = {};
+    uint32_t count = 0;
+    if (std::fread(hdr, 1, 4, f) != 4 || std::memcmp(hdr, "VER2", 4) != 0 ||
+        std::fread(&count, 4, 1, f) != 1 || count == 0 || count > 65536) {
+        std::fclose(f);
+        return;
+    }
+
+    struct ImgDirEntry { uint32_t off; uint16_t sz1; uint16_t sz2; char name[24]; };
+    std::vector<ImgDirEntry> entries(count);
+    if (std::fread(entries.data(), sizeof(ImgDirEntry), count, f) != count) {
+        std::fclose(f);
+        return;
+    }
+
+    constexpr size_t kSector = 2048;
+    constexpr size_t kMaxShift = 64;
+    int aligned0 = 0;
+    int checked = 0;
+    int shiftHits[kMaxShift + 1] = {};
+    uint32_t minOff = UINT32_MAX;
+
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t off = entries[i].off;
+        const uint32_t sz = entries[i].sz1 ? entries[i].sz1 : entries[i].sz2;
+        if (off == 0 || sz == 0) continue;
+        if (off < minOff) minOff = off;
+
+        const size_t byteOff = static_cast<size_t>(off) * kSector;
+        if (byteOff + 16 > fileSize) continue;
+
+        char nameBuf[25] = {};
+        std::memcpy(nameBuf, entries[i].name, 24);
+        nameBuf[24] = '\0';
+
+        uint8_t probe[kMaxShift + 32] = {};
+        const size_t toRead = std::min(sizeof(probe), fileSize - byteOff);
+        if (std::fseek(f, static_cast<long>(byteOff), SEEK_SET) != 0) continue;
+        if (std::fread(probe, 1, toRead, f) != toRead) continue;
+
+        ++checked;
+        if (isValidImgEntryMagicIOS(nameBuf, probe, toRead)) {
+            ++aligned0;
+        } else {
+            for (size_t s = 1; s <= kMaxShift && s + 16 <= toRead; ++s) {
+                if (isValidImgEntryMagicIOS(nameBuf, probe + s, toRead - s)) {
+                    ++shiftHits[s];
+                    break;
+                }
+            }
+        }
+    }
+
+    if (aligned0 > 0 || checked == 0 || minOff == UINT32_MAX) {
+        std::fclose(f);
+        return;
+    }
+
+    size_t bestShift = 0;
+    int bestHits = 0;
+    for (size_t s = 1; s <= kMaxShift; ++s) {
+        if (shiftHits[s] > bestHits) { bestHits = shiftHits[s]; bestShift = s; }
+    }
+
+    const size_t dataStart = static_cast<size_t>(minOff) * kSector;
+    if (bestShift == 0 || bestHits < (checked >= 2 ? 2 : 1) || dataStart + bestShift >= fileSize) {
+        std::fclose(f);
+        return;
+    }
+
+    std::vector<uint8_t> data(fileSize);
+    std::fseek(f, 0, SEEK_SET);
+    const size_t nread = std::fread(data.data(), 1, fileSize, f);
+    std::fclose(f);
+    if (nread != fileSize) return;
+
+    const size_t moveBytes = fileSize - (dataStart + bestShift);
+    std::memmove(data.data() + dataStart, data.data() + dataStart + bestShift, moveBytes);
+    const size_t newSize = fileSize - bestShift;
+    const size_t alignedNewSize = (newSize + kSector - 1) & ~(kSector - 1);
+    data.resize(alignedNewSize, 0);
+
+    NSString* tmpPath = [fullPath stringByAppendingString:@".fixtmp"];
+    FILE* out = std::fopen(tmpPath.UTF8String, "wb");
+    if (!out) return;
+    const size_t nwritten = std::fwrite(data.data(), 1, data.size(), out);
+    std::fflush(out);
+    std::fclose(out);
+    if (nwritten == data.size()) {
+        std::rename(tmpPath.UTF8String, fullPath.UTF8String);
+        NSLog(@"[RealLifeIMG] Repaired shifted reallife.img on disk: -%zu bytes (%d/%d entries)",
+              bestShift, bestHits, checked);
+    } else {
+        std::remove(tmpPath.UTF8String);
+    }
+}
+
+static NSString* findInstalledGameFileCI(NSArray<NSString*>* relCandidates) {
+    NSURL* root = [ZonaApplePathRedirect gameDataDirectory];
+    if (!root) return nil;
+    NSFileManager* fm = NSFileManager.defaultManager;
+    for (NSString* rel in relCandidates) {
+        NSURL* cur = root;
+        BOOL ok = YES;
+        for (NSString* comp in [rel componentsSeparatedByString:@"/"]) {
+            if (!comp.length) continue;
+            NSURL* exact = [cur URLByAppendingPathComponent:comp];
+            if ([fm fileExistsAtPath:exact.path]) {
+                cur = exact;
+                continue;
+            }
+            NSArray<NSString*>* kids = [fm contentsOfDirectoryAtPath:cur.path error:nil];
+            NSString* match = nil;
+            for (NSString* kid in kids) {
+                if ([kid caseInsensitiveCompare:comp] == NSOrderedSame) { match = kid; break; }
+            }
+            if (!match) { ok = NO; break; }
+            cur = [cur URLByAppendingPathComponent:match];
+        }
+        if (ok && [fm fileExistsAtPath:cur.path]) return cur.path;
+    }
+    return nil;
+}
+
+// Verified in GTA:SA iOS v2.2.21 CFileLoader::LoadLevel (0x147DD4..0x147DF0):
+// Rockstar hardcoded LoadLevel to IGNORE all IMG lines in gta.dat except DATA\SCRIPT\SCRIPT.IMG!
+// Hook CStreaming::InitImageList (0x303F50) to mount REALLIFE.IMG FIRST (matching Android
+// Streaming.cpp so custom models & vanilla overrides like Skin 298 work), followed by GTA3.IMG,
+// GTA_INT.IMG, and optional SAMP.IMG / SAMPCOL.IMG.
+static void RLHookInitImageList() {
+    const uintptr_t base = gLimitHookGtasaBase;
+    if (!base) {
+        if (gOrigInitImageList) gOrigInitImageList();
+        return;
+    }
+
+    // Clear CStreaming::ms_files[0..7] identically to stock CStreaming::InitImageList
+    std::memset(reinterpret_cast<void*>(base + kStreamingFilesBaseRVA), 0, 8u * kStreamingFileStride);
+
+    using AddImageFn = int (*)(const char*, bool);
+    auto addImage = reinterpret_cast<AddImageFn>(base + kStreamingAddImageToListRVA);
+
+    @autoreleasepool {
+        NSString* rlImgPath = findInstalledGameFileCI(@[
+            @"texdb/reallife.img",
+            @"texdb/reallife/reallife.img",
+            @"SAMP/reallife.img",
+            @"reallife.img"
+        ]);
+        if (rlImgPath.length) {
+            normalizeReallifeImgOnDiskIOS(rlImgPath);
+            int slot = addImage("TEXDB\\REALLIFE.IMG", true);
+            NSLog(@"[RealLifeIMG] Mounted TEXDB\\REALLIFE.IMG FIRST at slot=%d (%@)", slot, rlImgPath);
+        }
+
+        addImage("TEXDB\\GTA3.IMG", true);
+        addImage("TEXDB\\GTA_INT.IMG", true);
+
+        if (findInstalledGameFileCI(@[@"texdb/samp.img", @"texdb/samp/samp.img"]).length) {
+            addImage("TEXDB\\SAMP.IMG", true);
+        }
+        if (findInstalledGameFileCI(@[@"texdb/sampcol.img", @"texdb/samp/SAMPCOL.img"]).length) {
+            addImage("TEXDB\\SAMPCOL.IMG", true);
+        }
+    }
+}
+
 using PedRenderFn = void (*)(void*);
 static PedRenderFn gOrigPedRender = nullptr;
 
@@ -1806,6 +2017,9 @@ bool GTAIOSMappedEngine::installModelLimitAdjusterHooks() const {
     hooks.install("TextureDatabaseRuntime::Load",
                   reinterpret_cast<void*>(&RLHookTexDbLoad),
                   reinterpret_cast<void**>(&gOrigTexDbLoad));
+    hooks.install("CStreaming::InitImageList",
+                  reinterpret_cast<void*>(&RLHookInitImageList),
+                  reinterpret_cast<void**>(&gOrigInitImageList));
     hooks.install("CPed::Render",
                   reinterpret_cast<void*>(&RLHookPedRender),
                   reinterpret_cast<void**>(&gOrigPedRender));
