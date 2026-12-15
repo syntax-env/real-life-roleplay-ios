@@ -378,11 +378,35 @@ static bool hasValidStreamArchiveEntry(uintptr_t base, int model) {
     return (imgId == 0 && fname[0] != '\0');
 }
 
+static bool isSafeModelForRequest(uintptr_t base, int model) {
+    if (!base || model < 0 || model >= 20000) return false;
+    void* mi = reinterpret_cast<void* const*>(base + kModelInfoPtrsRVA)[model];
+    if (!mi) return false;
+    const uintptr_t vtable = *reinterpret_cast<const uintptr_t*>(mi);
+    if (vtable < 0x100000000ULL || (vtable & 0x7ULL) != 0) return false;
+    // Validate m_nTxdIndex (+0x12) so RequestModel(20000 + txdIdx) cannot index out of bounds.
+    const int16_t txdIdx = *reinterpret_cast<const int16_t*>(reinterpret_cast<const uint8_t*>(mi) + 0x12);
+    if (txdIdx < -1 || (txdIdx >= 0 && (20000 + static_cast<int>(txdIdx)) >= 25000)) {
+        return false;
+    }
+    // Validate mi->GetAnimFileIndex() (vtable + 0x78): CStreaming::RequestModel (0x307F2C..0x307F48)
+    // recursively calls RequestModel(25575 + animIdx, 8) with NO bounds check -> SIGBUS if garbage!
+    using GetAnimFn = int (*)(void*);
+    auto getAnim = *reinterpret_cast<GetAnimFn const*>(vtable + 0x78);
+    if (getAnim) {
+        const int animIdx = getAnim(mi);
+        if (animIdx != -1 && (animIdx < 0 || (25575 + animIdx) >= 26316)) {
+            return false;
+        }
+    }
+    return hasValidStreamArchiveEntry(base, model);
+}
+
 bool GTAIOSMappedEngine::requestModel(int model, int flags) const {
     const auto st = validate();
     if (!st.streamingCoreReady || model < 0 || model >= 20000) return false;
     const uintptr_t base = imageBase();
-    if (!hasValidStreamArchiveEntry(base, model)) return false;
+    if (!isSafeModelForRequest(base, model)) return false;
     using Fn = void (*)(int, uint32_t);
     reinterpret_cast<Fn>(base + kStreamingRequestModelRVA)(model, static_cast<uint32_t>(flags));
     return true;
@@ -414,7 +438,7 @@ bool GTAIOSMappedEngine::prepareModel(int model, int flags) const {
     const uint8_t loadState = *reinterpret_cast<const uint8_t*>(
         base + kStreamingModelStateRVA + static_cast<uintptr_t>(model) * kStreamingModelStride);
     if (loadState == 1) return true; // LOADSTATE_LOADED
-    if (!hasValidStreamArchiveEntry(base, model)) return false;
+    if (!isSafeModelForRequest(base, model)) return false;
     // Prefer GTA's native synchronous script opcodes (REQUEST_MODEL + LOAD_ALL_MODELS_NOW)
     // so the model finishes loading immediately instead of returning while async I/O is pending.
     if (isWorldRunning()) {
