@@ -1872,25 +1872,47 @@ static void normalizeReallifeImgOnDiskIOS(NSString* fullPath) {
         return;
     }
 
-    std::vector<uint8_t> data(fileSize);
-    std::fseek(f, 0, SEEK_SET);
-    const size_t nread = std::fread(data.data(), 1, fileSize, f);
-    std::fclose(f);
-    if (nread != fileSize) return;
-
-    const size_t moveBytes = fileSize - (dataStart + bestShift);
-    std::memmove(data.data() + dataStart, data.data() + dataStart + bestShift, moveBytes);
-    const size_t newSize = fileSize - bestShift;
-    const size_t alignedNewSize = (newSize + kSector - 1) & ~(kSector - 1);
-    data.resize(alignedNewSize, 0);
-
+    // Stream-copy in 64 KB chunks (never allocate full fileSize in RAM -> prevents iOS Jetsam OOM SIGKILL).
     NSString* tmpPath = [fullPath stringByAppendingString:@".fixtmp"];
     FILE* out = std::fopen(tmpPath.UTF8String, "wb");
-    if (!out) return;
-    const size_t nwritten = std::fwrite(data.data(), 1, data.size(), out);
+    if (!out) { std::fclose(f); return; }
+
+    uint8_t chunk[65536];
+    bool writeOk = true;
+    std::fseek(f, 0, SEEK_SET);
+    size_t remainingHeader = dataStart;
+    while (remainingHeader > 0 && writeOk) {
+        const size_t n = std::min(sizeof(chunk), remainingHeader);
+        if (std::fread(chunk, 1, n, f) != n || std::fwrite(chunk, 1, n, out) != n) {
+            writeOk = false;
+            break;
+        }
+        remainingHeader -= n;
+    }
+
+    size_t totalWritten = dataStart;
+    if (writeOk && std::fseek(f, static_cast<long>(dataStart + bestShift), SEEK_SET) == 0) {
+        size_t n = 0;
+        while ((n = std::fread(chunk, 1, sizeof(chunk), f)) > 0) {
+            if (std::fwrite(chunk, 1, n, out) != n) { writeOk = false; break; }
+            totalWritten += n;
+        }
+    } else {
+        writeOk = false;
+    }
+    std::fclose(f);
+
+    if (writeOk) {
+        const size_t pad = (kSector - (totalWritten % kSector)) % kSector;
+        if (pad > 0) {
+            std::memset(chunk, 0, pad);
+            if (std::fwrite(chunk, 1, pad, out) != pad) writeOk = false;
+        }
+    }
     std::fflush(out);
     std::fclose(out);
-    if (nwritten == data.size()) {
+
+    if (writeOk) {
         std::rename(tmpPath.UTF8String, fullPath.UTF8String);
         NSLog(@"[RealLifeIMG] Repaired shifted reallife.img on disk: -%zu bytes (%d/%d entries)",
               bestShift, bestHits, checked);
@@ -1928,18 +1950,14 @@ static NSString* findInstalledGameFileCI(NSArray<NSString*>* relCandidates) {
 
 // Verified in GTA:SA iOS v2.2.21 CFileLoader::LoadLevel (0x147DD4..0x147DF0):
 // Rockstar hardcoded LoadLevel to IGNORE all IMG lines in gta.dat except DATA\SCRIPT\SCRIPT.IMG!
-// Hook CStreaming::InitImageList (0x303F50) to mount REALLIFE.IMG FIRST (matching Android
-// Streaming.cpp so custom models & vanilla overrides like Skin 298 work), followed by GTA3.IMG,
-// GTA_INT.IMG, and optional SAMP.IMG / SAMPCOL.IMG.
+// Hook CStreaming::InitImageList (0x303F50): run stock InitImageList first so GTA3.IMG stays
+// safely at slot 0 and GTA_INT.IMG at slot 1, then mount REALLIFE.IMG and SAMP.IMG.
 static void RLHookInitImageList() {
-    const uintptr_t base = gLimitHookGtasaBase;
-    if (!base) {
-        if (gOrigInitImageList) gOrigInitImageList();
-        return;
+    if (gOrigInitImageList) {
+        gOrigInitImageList();
     }
-
-    // Clear CStreaming::ms_files[0..7] identically to stock CStreaming::InitImageList
-    std::memset(reinterpret_cast<void*>(base + kStreamingFilesBaseRVA), 0, 8u * kStreamingFileStride);
+    const uintptr_t base = gLimitHookGtasaBase;
+    if (!base) return;
 
     using AddImageFn = int (*)(const char*, bool);
     auto addImage = reinterpret_cast<AddImageFn>(base + kStreamingAddImageToListRVA);
@@ -1954,11 +1972,8 @@ static void RLHookInitImageList() {
         if (rlImgPath.length) {
             normalizeReallifeImgOnDiskIOS(rlImgPath);
             int slot = addImage("TEXDB\\REALLIFE.IMG", true);
-            NSLog(@"[RealLifeIMG] Mounted TEXDB\\REALLIFE.IMG FIRST at slot=%d (%@)", slot, rlImgPath);
+            NSLog(@"[RealLifeIMG] Mounted TEXDB\\REALLIFE.IMG at slot=%d (%@)", slot, rlImgPath);
         }
-
-        addImage("TEXDB\\GTA3.IMG", true);
-        addImage("TEXDB\\GTA_INT.IMG", true);
 
         if (findInstalledGameFileCI(@[@"texdb/samp.img", @"texdb/samp/samp.img"]).length) {
             addImage("TEXDB\\SAMP.IMG", true);
@@ -2225,12 +2240,9 @@ void GTAIOSMappedEngine::applyGraphicsQualityPreset(const char* presetName) cons
         const int32_t maxVal = *reinterpret_cast<const int32_t*>(entryAddr + 0x08u);
         if (maxVal < minVal) return;
         const int32_t clamped = std::max(minVal, std::min(maxVal, desired));
+        // Write value directly; never invoke runtime onChanged() from UIKit main thread
+        // (off-thread OpenGL/RenderWare calls can deadlock or crash).
         *reinterpret_cast<int32_t*>(entryAddr + 0x00u) = clamped;
-        using OnChangedFn = void (*)(int);
-        auto onChanged = *reinterpret_cast<OnChangedFn const*>(entryAddr + 0x20u);
-        if (onChanged) {
-            onChanged(clamped);
-        }
     };
 
     setMobileSetting(0, visualFx);

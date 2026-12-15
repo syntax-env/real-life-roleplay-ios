@@ -3844,6 +3844,7 @@ static void RLInstall120FpsDisplayLinkHook(void) {
 
 __attribute__((constructor)) static void ZonaAppleInjectedBootstrap(void) {
     @autoreleasepool {
+        RLInstallCrashHandlers();
         RLInstall120FpsDisplayLinkHook();
         if (RLNeedsPrebootLauncherGate()) {
             Method m = class_getInstanceMethod(UIApplication.class, @selector(setDelegate:));
