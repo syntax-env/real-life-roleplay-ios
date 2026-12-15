@@ -1963,9 +1963,10 @@ static void RLHookInitImageList() {
         if (findInstalledGameFileCI(@[@"texdb/samp.img", @"texdb/samp/samp.img"]).length) {
             addImage("TEXDB\\SAMP.IMG", true);
         }
-        if (findInstalledGameFileCI(@[@"texdb/sampcol.img", @"texdb/samp/SAMPCOL.img"]).length) {
-            addImage("TEXDB\\SAMPCOL.IMG", true);
-        }
+        // NOTE: Do NOT mount SAMPCOL.IMG on iOS! Its extra .col files overflow the vanilla
+        // CPools::ms_pColModelPool cap during CColStore::LoadAllBoundingBoxes -> CColModel::new
+        // returns NULL -> SIGSEGV fault=0x0 at gtasa+0x14ce90. Custom objects safely use
+        // ensureValidColModel() (gFallbackObjectColModel) instead.
     }
 }
 
