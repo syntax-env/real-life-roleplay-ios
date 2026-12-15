@@ -6891,12 +6891,11 @@ struct SampIOSSession::Impl {
     // Runs synchronously on GTA's render thread inside RLHookRenderScene (RIGHT AFTER
     // CPed::ProcessControl and RIGHT BEFORE RenderScene draws any ped), completely eliminating
     // walk_player / run_player / sprint_civi root-motion back-and-forth glitching.
+    // NOTE: Must NEVER delete/destroy entities here because CRenderer::ConstructRenderList()
+    // has already populated CRenderer::ms_aVisibleEntityPtrs[] for this frame; entity
+    // creations/deletions are drained in PostRenderCallback right after gOrigRenderScene().
     static void onPreRenderRemotePeds() {
 #if defined(__APPLE__)
-        // Drain all queued SA-MP world/entity mutations synchronously on GTA's render thread
-        // BEFORE locking renderPedPosesMutex and BEFORE RenderScene -> CRenderer::ScanSectorList.
-        drainGameThreadTasksOnRenderThread();
-
         Impl* self = nullptr;
         {
             std::lock_guard<std::mutex> g(nativeDamageMutex());
@@ -7190,6 +7189,7 @@ struct SampIOSSession::Impl {
         }
         GTAIOSMappedEngine::shared().setPedDamageCallback(&onNativePedDamage);
         GTAIOSMappedEngine::shared().setPreRenderCallback(&onPreRenderRemotePeds);
+        GTAIOSMappedEngine::shared().setPostRenderCallback(&drainGameThreadTasksOnRenderThread);
 #endif
         activeHost = host;
         activePort = port;
@@ -7415,6 +7415,7 @@ struct SampIOSSession::Impl {
         }
 #if defined(__APPLE__)
         GTAIOSMappedEngine::shared().setPreRenderCallback(nullptr);
+        GTAIOSMappedEngine::shared().setPostRenderCallback(nullptr);
         GTAIOSMappedEngine::shared().setPedDamageCallback(nullptr);
         {
             std::lock_guard<std::mutex> lock(renderPedPosesMutex);

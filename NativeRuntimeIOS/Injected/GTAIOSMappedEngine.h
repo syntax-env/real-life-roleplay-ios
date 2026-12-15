@@ -140,6 +140,8 @@ public:
     void setPedDamageCallback(PedDamageCallback cb) const;
     using PreRenderCallback = void (*)();
     void setPreRenderCallback(PreRenderCallback cb) const;
+    using PostRenderCallback = void (*)();
+    void setPostRenderCallback(PostRenderCallback cb) const;
     uint32_t gameState() const;
     bool isWorldRunning() const;
     bool unblockRockstarBootFlags() const;

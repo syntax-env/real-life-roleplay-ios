@@ -1635,6 +1635,7 @@ static void RLHookPedRender(void* ped) {
 using RenderSceneFn = void (*)(int);
 static RenderSceneFn gOrigRenderScene = nullptr;
 static std::atomic<GTAIOSMappedEngine::PreRenderCallback> gPreRenderCallback{nullptr};
+static std::atomic<GTAIOSMappedEngine::PostRenderCallback> gPostRenderCallback{nullptr};
 
 static void RLHookRenderScene(int flag) {
     if (auto cb = gPreRenderCallback.load(std::memory_order_acquire)) {
@@ -1643,6 +1644,14 @@ static void RLHookRenderScene(int flag) {
     if (gOrigRenderScene) gOrigRenderScene(flag);
     if (flag != 0) {
         RealLifeEffectsIOS::shared().renderZoneDomes3D();
+        // Drain queued entity/world mutations AFTER RenderScene finishes drawing
+        // CRenderer::ms_aVisibleEntityPtrs[]. CRenderer::ConstructRenderList() runs
+        // before RenderScene() in Idle(), so deleting entities before gOrigRenderScene()
+        // leaves destroyed CPlaceable vtable (0x49BD50) pointers in ms_aVisibleEntityPtrs[]
+        // that crash CRenderer::RenderOneNonRoad -> vtable[0xA0].
+        if (auto postCb = gPostRenderCallback.load(std::memory_order_acquire)) {
+            postCb();
+        }
     }
 }
 
@@ -1818,6 +1827,10 @@ void GTAIOSMappedEngine::setPedDamageCallback(PedDamageCallback cb) const {
 
 void GTAIOSMappedEngine::setPreRenderCallback(PreRenderCallback cb) const {
     gPreRenderCallback.store(cb, std::memory_order_release);
+}
+
+void GTAIOSMappedEngine::setPostRenderCallback(PostRenderCallback cb) const {
+    gPostRenderCallback.store(cb, std::memory_order_release);
 }
 
 uint32_t GTAIOSMappedEngine::gameState() const {
