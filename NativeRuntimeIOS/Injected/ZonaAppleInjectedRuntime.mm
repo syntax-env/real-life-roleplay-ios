@@ -309,17 +309,10 @@ static inline void RLTriggerLightHaptic(void) {
         _glassClipView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.24].CGColor;
         [self addSubview:_glassClipView];
 
-        UIBlurEffectStyle blurStyle = UIBlurEffectStyleDark;
-        if (@available(iOS 13.0, *)) {
-            blurStyle = UIBlurEffectStyleSystemUltraThinMaterialDark;
-        }
-        _blurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:blurStyle]];
-        _blurView.alpha = 0.85;
-        _blurView.userInteractionEnabled = NO;
-        [_glassClipView addSubview:_blurView];
+        _blurView = nil; // Avoid per-frame GPU framebuffer blur readback over 3D Metal/GLES surface
 
         _tintOverlay = [[UIView alloc] initWithFrame:self.bounds];
-        _tintOverlay.backgroundColor = RLHudObsidian(0.68);
+        _tintOverlay.backgroundColor = RLHudObsidian(0.78);
         _tintOverlay.userInteractionEnabled = NO;
         [_glassClipView addSubview:_tintOverlay];
 
@@ -1096,21 +1089,13 @@ static inline void RLTriggerLightHaptic(void) {
     self.fpsLabel.layer.zPosition = 9997;
     [window addSubview:self.fpsLabel];
 
-    // --- 3. Top-Right Refractive Obsidian Glass HUD Stack ---
+    // --- 3. Top-Right Refractive Obsidian Glass HUD Stack (Zero-Readback GPU Optimized) ---
     auto addFrostedGlassBackdrop = ^(UIView *container, CGFloat cornerRadius, CGFloat borderAlpha) {
-        container.backgroundColor = RLHudObsidian(0.76);
+        container.backgroundColor = RLHudObsidian(0.80);
         container.layer.cornerRadius = cornerRadius;
         container.layer.borderWidth = 1.0;
         container.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:MIN(borderAlpha, 0.22)].CGColor;
         container.clipsToBounds = YES;
-        if (@available(iOS 13.0, *)) {
-            UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
-            blur.alpha = 0.72;
-            blur.userInteractionEnabled = NO;
-            blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-            blur.frame = container.bounds;
-            [container insertSubview:blur atIndex:0];
-        }
     };
 
     self.moneyPill = [UIView new];
@@ -1820,7 +1805,11 @@ static inline void RLTriggerLightHaptic(void) {
 - (void)onFpsDisplayLink:(CADisplayLink *)link {
     [self syncPauseMenuOverlayVisibility];
     if (!self.pauseMenuHiddenActive) {
-        [self update3DTextLabelsOverlay];
+        static CFTimeInterval sLastOverlayUpdate = 0;
+        if (link.timestamp - sLastOverlayUpdate >= 0.0155) { // Cap UIKit 3D label layout at <= 60 Hz
+            sLastOverlayUpdate = link.timestamp;
+            [self update3DTextLabelsOverlay];
+        }
     }
     if (self.fpsLastTimestamp == 0) {
         self.fpsLastTimestamp = link.timestamp;
@@ -1874,6 +1863,8 @@ static void RLSetOpenALMasterGain(float gain) {
             }
             if (!strongSelf.loadingSceneApplied) {
                 engine.dismissMobileMenuScreens();
+                NSString *gfxPreset = [NSUserDefaults.standardUserDefaults stringForKey:@"RealLifeRP.graphicsQuality"] ?: @"High";
+                engine.applyGraphicsQualityPreset(gfxPreset.UTF8String);
                 strongSelf.loadingSceneApplied = YES;
                 if (!strongSelf.serverCameraTookOver) {
                     engine.applySampLoadingScene();
@@ -2216,7 +2207,7 @@ static void RLSetOpenALMasterGain(float gain) {
 
     // Remote Player Name Tags + HP/Armour Bars + Overhead Chat Bubbles + Voice Speaker Icon
     std::unordered_set<uint16_t> localVoiceSpeakers;
-    {
+    if (!nameTags.empty()) {
         const auto activeSpks = zonaapple::SampVoiceIOS::shared().activeSpeakerInfos();
         for (const auto& spk : activeSpks) {
             for (const auto& st : spk.streams) {
@@ -3795,15 +3786,25 @@ typedef void (*RLSetPreferredFpsIMP)(id, SEL, NSInteger);
 static RLDisplayLinkCreateIMP gOrigDisplayLinkCreate = nullptr;
 static RLSetPreferredFpsIMP gOrigSetPreferredFps = nullptr;
 
+static NSInteger RLResolvedTargetFps(void) {
+    NSInteger saved = [NSUserDefaults.standardUserDefaults integerForKey:RLPrefFpsLimitKey];
+    if (saved <= 0) saved = 60;
+    const NSInteger maxFps = MAX((NSInteger)60, UIScreen.mainScreen.maximumFramesPerSecond);
+    if (saved < 30) saved = 30;
+    if (saved > maxFps) saved = maxFps;
+    return saved;
+}
+
 static void RLApply120FpsToDisplayLink(CADisplayLink *link) {
     if (!link) return;
-    const NSInteger maxFps = UIScreen.mainScreen.maximumFramesPerSecond;
-    if (maxFps >= 120) {
-        if (@available(iOS 15.0, *)) {
-            link.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
-        } else if (gOrigSetPreferredFps) {
-            gOrigSetPreferredFps(link, @selector(setPreferredFramesPerSecond:), 120);
-        }
+    const NSInteger target = RLResolvedTargetFps();
+    if (@available(iOS 15.0, *)) {
+        // Lock preferredFrameRateRange to the chosen FPS target (default 60) to prevent
+        // ProMotion 120->40->120 oscillation and thermal-throttle FPS drops.
+        const float f = (float)target;
+        link.preferredFrameRateRange = CAFrameRateRangeMake(f, f, f);
+    } else if (gOrigSetPreferredFps) {
+        gOrigSetPreferredFps(link, @selector(setPreferredFramesPerSecond:), target);
     }
 }
 
@@ -3816,13 +3817,8 @@ static id RLHookedDisplayLinkCreate(id self, SEL _cmd, id target, SEL sel) {
 }
 
 static void RLHookedSetPreferredFps(id self, SEL _cmd, NSInteger fps) {
-    const NSInteger maxFps = UIScreen.mainScreen.maximumFramesPerSecond;
-    if (maxFps >= 120 && fps >= 0) {
-        if (@available(iOS 15.0, *)) {
-            ((CADisplayLink *)self).preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
-        } else if (gOrigSetPreferredFps) {
-            gOrigSetPreferredFps(self, _cmd, 120);
-        }
+    if (fps >= 0) {
+        RLApply120FpsToDisplayLink((CADisplayLink *)self);
         return;
     }
     if (gOrigSetPreferredFps) {

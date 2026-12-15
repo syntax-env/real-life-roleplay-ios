@@ -155,6 +155,7 @@ public:
     // Camera, HUD, World, Player, Vehicle & Map RP helpers.
     int32_t getLocalPlayerActorHandle() const;
     bool applySampLoadingScene() const;
+    void applyGraphicsQualityPreset(const char* presetName) const;
     bool setCameraPos(float x, float y, float z) const;
     bool setCameraLookAt(float x, float y, float z, int cutStyle = 2) const;
     bool interpolateCameraPos(float fx, float fy, float fz, float tx, float ty, float tz, int timeMs, int cutStyle) const;

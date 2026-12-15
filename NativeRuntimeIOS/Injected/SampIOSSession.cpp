@@ -408,10 +408,22 @@ static int64_t gameTaskSteadyNowMs() {
 
 static void drainGameThreadTasksOnRenderThread() {
     gGameRenderThreadId = pthread_self();
-    gGameRenderLastTickMs.store(gameTaskSteadyNowMs(), std::memory_order_release);
+    const int64_t startMs = gameTaskSteadyNowMs();
+    gGameRenderLastTickMs.store(startMs, std::memory_order_release);
     gGameRenderThreadSeen.store(true, std::memory_order_release);
 
+    // Per-frame time budget (4.5ms): always execute at least 1 task for guaranteed forward
+    // progress, then defer remaining queued tasks (e.g. burst of 30 streamed-in objects/peds)
+    // to the next frame so frame pacing stays locked at 60 FPS with zero stutter spikes.
+    const auto startTp = std::chrono::steady_clock::now();
+    int executed = 0;
+
     for (;;) {
+        if (executed > 0) {
+            const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - startTp).count();
+            if (elapsedUs >= 4500) break;
+        }
         PendingGameTask* task = nullptr;
         {
             std::lock_guard<std::mutex> lock(gGameTaskMutex);
@@ -426,6 +438,7 @@ static void drainGameThreadTasksOnRenderThread() {
         }
         if (!task) break;
         task->fn();
+        ++executed;
         {
             std::lock_guard<std::mutex> lock(gGameTaskMutex);
             task->done = true;

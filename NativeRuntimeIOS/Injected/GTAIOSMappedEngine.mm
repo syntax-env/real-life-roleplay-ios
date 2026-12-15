@@ -1833,6 +1833,62 @@ void GTAIOSMappedEngine::setPostRenderCallback(PostRenderCallback cb) const {
     gPostRenderCallback.store(cb, std::memory_order_release);
 }
 
+void GTAIOSMappedEngine::applyGraphicsQualityPreset(const char* presetName) const {
+    const uintptr_t base = imageBase();
+    if (!base) return;
+
+    // Verified in GTA:SA iOS v2.2.21 (0x4E3A90 -> runtime 0x00790F28, stride 0x28):
+    //   +0x00 int32_t value, +0x04 minVal, +0x08 maxVal, +0x0C isSlider
+    //   +0x10 const char* name (kMobileSettingsRVA + id * 0x28)
+    //   +0x18 const char** optionNames
+    //   +0x20 void (*onChanged)(int)
+    // Setting IDs:
+    //   0 = MOB_VS (Visual Effects 0..3)
+    //   1 = MOB_RES (Resolution 0..100, Rockstar default 65!)
+    //   2 = MOB_DD (Draw Distance 0..100, Rockstar default 70)
+    //   5 = MOB_SH (Shadows 0..2: 0=Off, 1=Classic, 2=Advanced)
+    //   7 = CAR_REF (Car Reflections 0..3: 0=Off, 1=Low, 2=Med, 3=High)
+    //  30 = FEM_FRM (Frame Limiter 0..1: 0=Off)
+    int32_t visualFx = 2;
+    int32_t resolution = 92;
+    int32_t drawDist = 76;
+    int32_t shadows = 1;
+    int32_t carRef = 2;
+
+    if (presetName) {
+        if (strcasecmp(presetName, "Low") == 0) {
+            visualFx = 0; resolution = 72; drawDist = 52; shadows = 0; carRef = 0;
+        } else if (strcasecmp(presetName, "Medium") == 0 || strcasecmp(presetName, "Med") == 0) {
+            visualFx = 1; resolution = 82; drawDist = 66; shadows = 1; carRef = 1;
+        } else if (strcasecmp(presetName, "Ultra") == 0) {
+            visualFx = 3; resolution = 100; drawDist = 90; shadows = 2; carRef = 3;
+        }
+    }
+
+    auto setMobileSetting = [base](int32_t id, int32_t desired) {
+        const uintptr_t entryAddr = base + (kMobileSettingsRVA - 0x10u) + static_cast<uintptr_t>(id) * 0x28u;
+        const char* namePtr = *reinterpret_cast<const char* const*>(entryAddr + 0x10u);
+        if (!namePtr) return;
+        const int32_t minVal = *reinterpret_cast<const int32_t*>(entryAddr + 0x04u);
+        const int32_t maxVal = *reinterpret_cast<const int32_t*>(entryAddr + 0x08u);
+        if (maxVal < minVal) return;
+        const int32_t clamped = std::max(minVal, std::min(maxVal, desired));
+        *reinterpret_cast<int32_t*>(entryAddr + 0x00u) = clamped;
+        using OnChangedFn = void (*)(int);
+        auto onChanged = *reinterpret_cast<OnChangedFn const*>(entryAddr + 0x20u);
+        if (onChanged) {
+            onChanged(clamped);
+        }
+    };
+
+    setMobileSetting(0, visualFx);
+    setMobileSetting(1, resolution);
+    setMobileSetting(2, drawDist);
+    setMobileSetting(5, shadows);
+    setMobileSetting(7, carRef);
+    setMobileSetting(30, 0); // Keep Rockstar's 30fps Frame Limiter OFF so DisplayLink paces FPS
+}
+
 uint32_t GTAIOSMappedEngine::gameState() const {
     const uintptr_t base = imageBase();
     if (!base) return 0;
