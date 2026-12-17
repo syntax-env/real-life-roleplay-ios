@@ -561,6 +561,14 @@ struct SampIOSSession::Impl {
         float surfY = 0.0f;
         float surfZ = 0.0f;
         uint8_t specialAction = 0;
+        // Weapon/Stats sync fields (SA-MP 0.3.7 parity)
+        uint8_t weaponSlots[13]{};
+        uint16_t weaponAmmo[13]{};
+        int32_t money = 0;
+        int32_t drunkLevel = 0;
+        // Spectator sync fields
+        GTAVec3 spectatorCameraPos{0.0f, 0.0f, 0.0f};
+        bool isSpectating = false;
         std::string chatBubble;
         uint32_t chatBubbleColor = 0xFFFFFFFF;
         float chatBubbleDistance = 30.0f;
@@ -4606,6 +4614,99 @@ struct SampIOSSession::Impl {
 #endif
     }
 
+    // ID_SPECTATOR_SYNC (212) - receive handler for remote players spectating
+    void handleSpectatorSync(Packet* packet) {
+        if (!packet || !packet->data || packet->length < 20) return;
+        RakNet::BitStream bs(packet->data, packet->length, false);
+        if (packet->data[0] == ID_TIMESTAMP) {
+            if (packet->length <= 5) return;
+            bs.IgnoreBits(40);
+        }
+        uint8_t pktId = 0;
+        uint16_t playerId = kInvalidPlayerId;
+        SpectatorSyncRaw sp{};
+        if (!bs.Read(pktId) || pktId != kPktSpectatorSync || !bs.Read(playerId)) return;
+        if (!bs.Read(reinterpret_cast<char*>(&sp), sizeof(sp))) return;
+        auto it = remotePeds.find(playerId);
+        if (it == remotePeds.end()) return;
+        const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        it->second.x = sp.x; it->second.y = sp.y; it->second.z = sp.z;
+        it->second.lastSyncMs = nowMs;
+        // Store spectator camera position for potential name tag / overhead display
+        it->second.spectatorCameraPos = {sp.x, sp.y, sp.z};
+        it->second.isSpectating = true;
+#if defined(__APPLE__)
+        // Spectator sync received - could update overhead name tag position to camera pos
+        // but typically spectating players are invisible to others, so this is informational
+#endif
+    }
+
+    // ID_WEAPONS_UPDATE (204) - receive handler for remote player weapon/ammo changes
+    void handleWeaponsUpdate(Packet* packet) {
+        if (!packet || !packet->data || packet->length < 5) return;
+        RakNet::BitStream bs(packet->data, packet->length, false);
+        if (packet->data[0] == ID_TIMESTAMP) {
+            if (packet->length <= 5) return;
+            bs.IgnoreBits(40);
+        }
+        uint8_t pktId = 0;
+        uint16_t playerId = kInvalidPlayerId;
+        if (!bs.Read(pktId) || pktId != kPktWeaponsUpdate || !bs.Read(playerId)) return;
+        auto it = remotePeds.find(playerId);
+        if (it == remotePeds.end()) return;
+        // Format: 13 slots of (slotIndex[0-12], weaponType, ammo)
+        for (int slot = 0; slot < 13; ++slot) {
+            uint8_t slotIdx = 0;
+            uint8_t weaponType = 0;
+            uint16_t ammo = 0;
+            if (!bs.Read(slotIdx) || !bs.Read(weaponType) || !bs.Read(ammo)) break;
+            if (slotIdx >= 13) continue;
+            it->second.weaponSlots[slotIdx] = weaponType;
+            it->second.weaponAmmo[slotIdx] = ammo;
+        }
+        // Update current weapon to first non-zero slot if current is 0
+        if (it->second.weapon == 0) {
+            for (int i = 0; i < 13; ++i) {
+                if (it->second.weaponSlots[i] != 0) {
+                    it->second.weapon = it->second.weaponSlots[i];
+                    break;
+                }
+            }
+        }
+#if defined(__APPLE__)
+        if (it->second.ped) {
+            void* ped = it->second.ped;
+            runOnMainSync([ped, weapon = it->second.weapon] {
+                if (weapon > 0 && weapon <= 46) {
+                    GTAIOSMappedEngine::shared().givePedWeapon(ped, weapon, 9999);
+                }
+            });
+        }
+#endif
+    }
+
+    // ID_STATS_UPDATE (205) - receive handler for remote player money/stats changes
+    void handleStatsUpdate(Packet* packet) {
+        if (!packet || !packet->data || packet->length < 8) return;
+        RakNet::BitStream bs(packet->data, packet->length, false);
+        if (packet->data[0] == ID_TIMESTAMP) {
+            if (packet->length <= 5) return;
+            bs.IgnoreBits(40);
+        }
+        uint8_t pktId = 0;
+        uint16_t playerId = kInvalidPlayerId;
+        uint32_t money = 0;
+        int32_t drunkLevel = 0;
+        if (!bs.Read(pktId) || pktId != kPktStatsUpdate || !bs.Read(playerId)) return;
+        if (!bs.Read(money) || !bs.Read(drunkLevel)) return;
+        auto it = remotePeds.find(playerId);
+        if (it == remotePeds.end()) return;
+        it->second.money = money;
+        it->second.drunkLevel = drunkLevel;
+        // Could trigger UI update for money display, drunk effects, etc.
+    }
+
     void handleConnectionRejected(RPCParameters* params) {
         if (!params || !params->input) return;
         RakNet::BitStream bs(reinterpret_cast<unsigned char*>(params->input),
@@ -7389,6 +7490,12 @@ struct SampIOSSession::Impl {
                     handleTrailerSync(packet);
                 } else if (id == kPktPassengerSync) {
                     handlePassengerSync(packet);
+                } else if (id == kPktSpectatorSync) {
+                    handleSpectatorSync(packet);
+                } else if (id == kPktWeaponsUpdate) {
+                    handleWeaponsUpdate(packet);
+                } else if (id == kPktStatsUpdate) {
+                    handleStatsUpdate(packet);
                 } else if (id == kPktSampVoice) {
 #if defined(__APPLE__)
                     if (packet->length > 1) {
