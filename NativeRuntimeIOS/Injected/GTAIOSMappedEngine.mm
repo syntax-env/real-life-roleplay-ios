@@ -2024,25 +2024,44 @@ static void RLHookLoadCollisionFileFirstTime(void* data, uint32_t size, uint8_t 
     if (gOrigLoadCollisionFileFirstTime) {
         gOrigLoadCollisionFileFirstTime(data, size, colId);
     }
-    // Trigger reallife.col loading after the first collision file loads
-    TryLoadReallifeCol(gLimitHookGtasaBase);
+    // Trigger reallife.col loading - call from the safer LoadObjectTypes path instead
+    // (TryLoadReallifeCol called from RLHookCFileLoader_LoadObjectTypes after reallife.ide loads)
 }
 
 static void TryLoadReallifeCol(const uintptr_t base) {
     if (s_bReallifeColLoaded || !base) return;
 
-    // Search for reallife.col in known locations
-    const char* candidates[] = { "SAMP/reallife.col", "SAMP/REALLIFE.COL", "reallife.col" };
+    // Use C API to find reallife.col - search known paths
+    // Use the game data directory that ZonaApplePathRedirect sets up
+    // But use C string ops, not ObjC (avoids runtime crashes before main thread init)
+    const char* candidates[] = { "reallife.col", "SAMP/reallife.col", "SAMP/REALLIFE.COL" };
     char fullPath[512];
 
-    // Get game data directory from ZonaApplePathRedirect
-    NSURL* docs = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
-    NSURL* gamedata = [docs URLByAppendingPathComponent:@"gamedata" isDirectory:YES];
-    NSString* rootPath = [gamedata path];
+    // Get game data directory path - use the cached redirect path if available,
+    // otherwise search common locations
+    // Since we can't safely call ObjC from hooks, search relative to expected locations
+    // The gamedata directory is at: <documents>/gamedata/
+    // We'll search multiple locations
 
     for (const char* relPath : candidates) {
-        snprintf(fullPath, sizeof(fullPath), "%s/%s", [rootPath UTF8String], relPath);
-        if (access(fullPath, R_OK) == 0) {
+        // Try multiple base paths where gamedata might be
+        const char* basePaths[] = {
+            // iOS standard: /private/var/mobile/Containers/Bundle/Application/<UUID>/<App>.app/../Documents/gamedata/
+            // Or via ZonaApple redirect: Documents/gamedata/
+            "",
+            "Documents/gamedata/",
+            "var/mobile/Containers/Bundle/Application/",
+            "/private/var/mobile/Containers/Bundle/Application/"
+        };
+
+        for (const char* basePath : basePaths) {
+            if (basePath && basePath[0] == '\0') {
+                // Try relative - the file might be at Documents/gamedata/reallife.col
+                snprintf(fullPath, sizeof(fullPath), "Documents/gamedata/%s", relPath);
+            } else {
+                snprintf(fullPath, sizeof(fullPath), "%sDocuments/gamedata/%s", basePath, relPath);
+            }
+
             FILE* f = std::fopen(fullPath, "rb");
             if (!f) continue;
             std::fseek(f, 0, SEEK_END);
@@ -2059,9 +2078,7 @@ static void TryLoadReallifeCol(const uintptr_t base) {
             std::fclose(f);
             if (nread != fileSize) continue;
 
-            // Validate COL1/COL2/COL3 chunks before calling LoadCollisionFileFirstTime
-            // (avoids unsigned underflow hang on corrupt/COL4 files and bypasses the
-            // NULL-pointer bug in CFileLoader::LoadCollisionFile(const char*, uint8)).
+            // Validate COL1/COL2/COL3 chunks
             size_t pos = 0;
             int validChunks = 0;
             while (pos + 8 <= buf.size()) {
@@ -2077,21 +2094,18 @@ static void TryLoadReallifeCol(const uintptr_t base) {
             }
 
             if (validChunks == 0) {
-                NSLog(@"[TryLoadReallifeCol] Skipping %s: no valid COLL/COL2/COL3 chunks", relPath);
                 continue;
             }
 
             s_bReallifeColLoaded = true;
-            NSLog(@"[TryLoadReallifeCol] Loading %s (%zu bytes, %d chunks)", relPath, pos, validChunks);
 
             if (gOrigLoadCollisionFileFirstTime) {
                 gOrigLoadCollisionFileFirstTime(buf.data(), static_cast<uint32_t>(pos), 0);
             }
-            NSLog(@"[TryLoadReallifeCol] Loaded %s OK", relPath);
+            // Found and loaded reallife.col
             return;
         }
     }
-    NSLog(@"[TryLoadReallifeCol] reallife.col not found under %@/SAMP/", rootPath);
 }
 
 static void RLHookCFileLoader_LoadObjectTypes(const char* filename) {
