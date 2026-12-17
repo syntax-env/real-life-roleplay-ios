@@ -535,7 +535,7 @@ static void ZAEnsureReallifeEntriesInGtaDat(NSURL *root) {
     // Cache game data directory path for C hooks (e.g. TryLoadReallifeCol)
     const char *cPath = root.fileSystemRepresentation;
     if (cPath) {
-        std::strncpy(gZAGameDataDirectoryPath, cPath, sizeof(gZAGameDataDirectoryPath) - 1);
+        strncpy(gZAGameDataDirectoryPath, cPath, sizeof(gZAGameDataDirectoryPath) - 1);
         gZAGameDataDirectoryPath[sizeof(gZAGameDataDirectoryPath) - 1] = '\0';
     }
     __sync_synchronize();
