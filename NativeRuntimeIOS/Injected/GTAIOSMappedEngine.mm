@@ -1455,6 +1455,23 @@ bool GTAIOSMappedEngine::taskLeaveVehicle(int32_t vehHandle) const {
     return true;
 }
 
+bool GTAIOSMappedEngine::isLocalPlayerUsingJetpack() const {
+    if (!isWorldRunning()) return false;
+    int32_t actor = getLocalPlayerActorHandle();
+    if (!actor) return false;
+    // Verified opcode in Android scripting.h: is_actor_using_jetpack = { 0x0A0C, "i" }
+    return runScriptCommand(0x0A0C, "i", actor) != 0;
+}
+
+int GTAIOSMappedEngine::getActiveInterior() const {
+    if (!isWorldRunning()) return 0;
+    int32_t interior = 0;
+    // Verified opcode in Android scripting.h: get_active_interior = { 0x077E, "v" }
+    runScriptCommand(0x077E, "v", &interior);
+    if (interior < 0 || interior > 255) return 0;
+    return static_cast<int>(interior);
+}
+
 static bool hasFreePtrNodeDoubleLinks(uintptr_t base, int minFree) {
     if (!base) return false;
     const void* pool = *reinterpret_cast<void* const*>(base + kPtrNodeDoubleLinkPoolPtrRVA);

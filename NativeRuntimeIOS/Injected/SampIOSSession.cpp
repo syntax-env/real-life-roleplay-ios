@@ -99,6 +99,7 @@ constexpr int kRpcRemovePlayerMapIcon = 144;
 constexpr int kRpcSetVehicleHealth = 147;
 constexpr int kRpcSetWeather = 152;
 constexpr int kRpcSetPlayerInterior = 156;
+constexpr int kRpcSetInteriorId = 118;
 constexpr int kRpcSetPlayerCameraPos = 157;
 constexpr int kRpcSetPlayerCameraLookAt = 158;
 constexpr int kRpcSetVehiclePos = 159;
@@ -879,6 +880,7 @@ struct SampIOSSession::Impl {
     int rpcSetVehicleHealth = kRpcSetVehicleHealth;
     int rpcSetWeather = kRpcSetWeather;
     int rpcSetPlayerInterior = kRpcSetPlayerInterior;
+    int rpcSetInteriorId = kRpcSetInteriorId;
     int rpcSetPlayerCameraPos = kRpcSetPlayerCameraPos;
     int rpcSetPlayerCameraLookAt = kRpcSetPlayerCameraLookAt;
     int rpcSetVehiclePos = kRpcSetVehiclePos;
@@ -1025,6 +1027,16 @@ struct SampIOSSession::Impl {
         }
     }
 
+    void detachRenderPedFromVehicles(void* ped) {
+        if (!ped) return;
+        std::lock_guard<std::mutex> lock(renderPedPosesMutex);
+        for (auto& kv : renderVehiclePoses) {
+            if (kv.second.driverPed == ped) kv.second.driverPed = nullptr;
+            auto& pax = kv.second.passengerPeds;
+            pax.erase(std::remove(pax.begin(), pax.end(), ped), pax.end());
+        }
+    }
+
     void removeRenderVehicle(void* veh) {
         if (!veh) return;
         std::lock_guard<std::mutex> lock(renderPedPosesMutex);
@@ -1048,7 +1060,26 @@ struct SampIOSSession::Impl {
     uint16_t lastSyncedAmmo[13]{};
     bool hasLastWeaponsSync = false;
     int32_t lastSyncedMoney = 0;
+    int32_t lastSyncedDrunkLevel = 0;
     bool hasLastStatsSync = false;
+    uint8_t lastSyncedInterior = 0;
+    bool hasLastSyncedInterior = false;
+    std::chrono::steady_clock::time_point lastDrunkDecayTime{};
+
+    // Last sent sync data for change detection + 500ms heartbeat (matches Android CLocalPlayer)
+    OnFootSyncRaw lastSentOnFootSync{};
+    InCarSyncRaw lastSentInCarSync{};
+    PassengerSyncRaw lastSentPassengerSync{};
+    AimSyncRaw lastSentAimSync{};
+    bool hasLastSentOnFootSync = false;
+    bool hasLastSentInCarSync = false;
+    bool hasLastSentPassengerSync = false;
+    bool hasLastSentAimSync = false;
+    std::chrono::steady_clock::time_point lastSentOnFootTime{};
+    std::chrono::steady_clock::time_point lastSentInCarTime{};
+    std::chrono::steady_clock::time_point lastSentPassengerTime{};
+    std::chrono::steady_clock::time_point lastSentAimTime{};
+    std::chrono::steady_clock::time_point lastSpecSyncTime{};
     uint8_t prevLocalHealthForDamage = 100;
     uint8_t prevLocalArmourForDamage = 0;
     bool hasPrevLocalVitals = false;
@@ -2300,6 +2331,8 @@ struct SampIOSSession::Impl {
                              (params->numberOfBitsOfData / 8) + 1, false);
         uint8_t interior = 0;
         if (!bs.Read(interior)) return;
+        lastSyncedInterior = interior;
+        hasLastSyncedInterior = true;
 #if defined(__APPLE__)
         runOnMainSync([interior] { GTAIOSMappedEngine::shared().setPlayerInterior(static_cast<int>(interior)); });
 #endif
@@ -4229,11 +4262,33 @@ struct SampIOSSession::Impl {
         if (!bs.Read(vehId)) return;
         auto it = remoteVehicles.find(vehId);
         if (it == remoteVehicles.end()) return;
+        if (prevSyncedVehicleId == vehId) prevSyncedVehicleId = 0;
+        if (currentLocalVehicleId == vehId) currentLocalVehicleId = 0;
 #if defined(__APPLE__)
+        std::vector<std::pair<void*, GTAVec3>> seatedPeds;
+        for (auto& pkv : remotePeds) {
+            if (pkv.second.inVehicleId == vehId) {
+                pkv.second.inVehicleId = 0;
+                pkv.second.seatId = 0;
+                pkv.second.seatedInVehicle = false;
+                if (pkv.second.ped) {
+                    seatedPeds.push_back({pkv.second.ped, {pkv.second.x, pkv.second.y, pkv.second.z}});
+                }
+            }
+            if (pkv.second.surfingVehicleId == vehId) {
+                pkv.second.surfingVehicleId = 0;
+            }
+        }
         if (it->second.vehicle) {
             void* veh = it->second.vehicle;
             removeRenderVehicle(veh);
-            runOnMainSync([veh] { GTAIOSMappedEngine::shared().destroyVehicle(veh); });
+            runOnMainSync([veh, seatedPeds] {
+                auto& engine = GTAIOSMappedEngine::shared();
+                for (const auto& sp : seatedPeds) {
+                    engine.removePedFromVehicle(sp.first, sp.second.x, sp.second.y, sp.second.z);
+                }
+                engine.destroyVehicle(veh);
+            });
         }
 #endif
         remoteVehicles.erase(it);
@@ -4463,12 +4518,21 @@ struct SampIOSSession::Impl {
         if (!bs.Read(pktId) || pktId != kPktMarkerSync || !bs.Read(playerCount)) return;
         if (playerCount < 0 || playerCount > 1004) return;
 
+        struct MarkerUpdateItem {
+            uint16_t playerId;
+            bool active;
+            int16_t sx, sy, sz;
+            int32_t oldHandle;
+            int32_t newHandle;
+        };
+        std::vector<MarkerUpdateItem> updates;
+        updates.reserve(static_cast<size_t>(playerCount));
         for (int32_t i = 0; i < playerCount; ++i) {
             uint16_t playerId = kInvalidPlayerId;
             bool active = false;
-            if (!bs.Read(playerId) || !bs.ReadCompressed(active)) return;
+            if (!bs.Read(playerId) || !bs.ReadCompressed(active)) break;
             int16_t sx = 0, sy = 0, sz = 0;
-            if (active && (!bs.Read(sx) || !bs.Read(sy) || !bs.Read(sz))) return;
+            if (active && (!bs.Read(sx) || !bs.Read(sy) || !bs.Read(sz))) break;
             if (playerId == kInvalidPlayerId) continue;
 
             int32_t oldHandle = 0;
@@ -4478,27 +4542,30 @@ struct SampIOSSession::Impl {
                 if (it != globalPlayerMarkers.end()) oldHandle = it->second;
                 globalPlayerMarkers.erase(playerId);
             }
+            updates.push_back({playerId, active, sx, sy, sz, oldHandle, 0});
+        }
 #if defined(__APPLE__)
-            const bool shouldShow = active;
-            int32_t newHandle = 0;
+        if (!updates.empty()) {
             runOnMainSync([&] {
                 auto& engine = GTAIOSMappedEngine::shared();
                 if (!engine.isWorldRunning()) return;
-                if (oldHandle) engine.destroyScriptMapIcon(oldHandle);
-                if (shouldShow) {
-                    // Global player markers use the standard SA-MP player blip type.
-                    newHandle = engine.createScriptMapIcon(
-                        static_cast<float>(sx), static_cast<float>(sy), static_cast<float>(sz), 0);
+                for (auto& item : updates) {
+                    if (item.oldHandle) engine.destroyScriptMapIcon(item.oldHandle);
+                    if (item.active) {
+                        // Global player markers use the standard SA-MP player blip type.
+                        item.newHandle = engine.createScriptMapIcon(
+                            static_cast<float>(item.sx), static_cast<float>(item.sy), static_cast<float>(item.sz), 0);
+                    }
                 }
             });
-            if (newHandle) {
-                std::lock_guard<std::mutex> lock(globalPlayerMarkersMutex);
-                globalPlayerMarkers[playerId] = newHandle;
+            std::lock_guard<std::mutex> lock(globalPlayerMarkersMutex);
+            for (const auto& item : updates) {
+                if (item.newHandle) {
+                    globalPlayerMarkers[item.playerId] = item.newHandle;
+                }
             }
-#else
-            (void)oldHandle;
-#endif
         }
+#endif
     }
 
     void handleUnoccupiedSync(Packet* packet) {
@@ -4525,11 +4592,18 @@ struct SampIOSSession::Impl {
             !bs.Read(vx) || !bs.Read(vy) || !bs.Read(vz) ||
             !bs.Read(tx) || !bs.Read(ty) || !bs.Read(tz) ||
             !bs.Read(carHp)) return;
-        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return;
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) ||
+            !std::isfinite(dirX) || !std::isfinite(dirY) ||
+            !std::isfinite(vx) || !std::isfinite(vy) || !std::isfinite(vz) ||
+            !std::isfinite(tx) || !std::isfinite(ty) || !std::isfinite(tz) ||
+            !std::isfinite(carHp)) return;
+        if (currentLocalVehicleId != 0 && vehId == currentLocalVehicleId) return;
         auto it = remoteVehicles.find(vehId);
         if (it == remoteVehicles.end()) return;
         const float yaw = std::atan2(-dirX, dirY);
         it->second.x = x; it->second.y = y; it->second.z = z;
+        it->second.lastUnoccX = x; it->second.lastUnoccY = y; it->second.lastUnoccZ = z;
+        it->second.hasLastUnoccPos = true;
         it->second.vx = vx; it->second.vy = vy; it->second.vz = vz;
         it->second.headingRadians = yaw;
         it->second.health = carHp;
@@ -5617,6 +5691,7 @@ struct SampIOSSession::Impl {
 
         auto it = remotePeds.find(playerId);
         if (it == remotePeds.end()) return;
+        it->second.isSpectating = false;
         it->second.surfingVehicleId = (hasSurf && surf > 0 && surf < 2000) ? surf : 0;
         it->second.surfX = sx;
         it->second.surfY = sy;
@@ -5793,6 +5868,7 @@ struct SampIOSSession::Impl {
             it->second.inVehicleId = 0;
             it->second.seatId = 0;
             it->second.seatedInVehicle = false;
+            detachRenderPedFromVehicles(ped);
         }
         const float distFromRender = it->second.hasRenderPos
             ? std::hypot(x - it->second.renderX, y - it->second.renderY)
@@ -5902,8 +5978,17 @@ struct SampIOSSession::Impl {
 #if defined(__APPLE__)
         bool spawned = false;
         { std::lock_guard<std::mutex> lock(mutex); spawned = current.localSpawned; }
+
+        // Dynamic send rate matching Android GetOptimumOnFootSendRate / GetOptimumInCarSendRate
+        // Android: iNetModeNormalOnFootSendRate = 30, iNetModeNormalInCarSendRate = 30
+        // Plus players in range (bUsedPlayerSlots count)
+        int playersInRange = static_cast<int>(remotePeds.size());
+        uint32_t sendRateMs = 30 + static_cast<uint32_t>(playersInRange);
+        if (sendRateMs < 30) sendRateMs = 30; // Minimum
+        if (sendRateMs > 1000) sendRateMs = 1000; // Maximum
+
         const bool immediateKeySync = forceImmediateLocalSync.exchange(false);
-        if ((!spawned && !localSpectating) || (!immediateKeySync && now - lastLocalSync < std::chrono::milliseconds(40))) return;
+        if ((!spawned && !localSpectating) || (!immediateKeySync && now - lastLocalSync < std::chrono::milliseconds(sendRateMs))) return;
 
         // Read active virtual keys (Y/N/H/ALT/C/F)
         const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
@@ -5936,6 +6021,7 @@ struct SampIOSSession::Impl {
         bool localAiming = false;
         bool localFiring = false;
         bool localCrouching = false;
+        bool localUsingJetpack = false;
         int localMoveState = 1;
         int localVehSeat = 1;
         bool localVehSiren = false;
@@ -5983,6 +6069,7 @@ struct SampIOSSession::Impl {
             hasPhysVel = engine.getPhysicalMoveSpeed(ped, physVel);
             engine.getLocalPlayerCombatState(localAiming, localFiring, localCrouching);
             localMoveState = engine.getLocalPlayerMoveState();
+            localUsingJetpack = engine.isLocalPlayerUsingJetpack();
             ok = true;
         });
         if (!ok) return;
@@ -5997,6 +6084,23 @@ struct SampIOSSession::Impl {
             if (!localDeathSent) {
                 localDeathSent = true;
                 localDeathAtMs = nowMs;
+                localSpecialAction = 0;
+                // If player died while driving a vehicle, send final InCar sync (matches Android CLocalPlayer::Process)
+                if (prevSyncedVehicleId != 0 && hasLastSentInCarSync) {
+                    InCarSyncRaw finalIc = lastSentInCarSync;
+                    finalIc.playerHealth = 0;
+                    finalIc.moveX = 0.0f; finalIc.moveY = 0.0f; finalIc.moveZ = 0.0f;
+                    RakNet::BitStream vbs;
+                    vbs.Write(static_cast<uint8_t>(kPktVehicleSync));
+                    vbs.Write(reinterpret_cast<const char*>(&finalIc), sizeof(finalIc));
+                    client.Send(&vbs, HIGH_PRIORITY, UNRELIABLE_SEQUENCED, 1);
+                }
+                hasLastSentOnFootSync = false;
+                hasLastSentInCarSync = false;
+                hasLastSentPassengerSync = false;
+                hasLastSentAimSync = false;
+                prevSyncedVehicleId = 0;
+                currentLocalVehicleId = 0;
                 RakNet::BitStream bsDeath;
                 const bool hasRecentKiller = (lastAttackerPlayerId != kInvalidPlayerId && (nowMs - lastAttackerMs) < 5000);
                 const uint8_t deathReason = hasRecentKiller ? lastAttackerWeapon : 255u;
@@ -6129,14 +6233,31 @@ struct SampIOSSession::Impl {
         currentLocalVehicleId = sampVehId;
 
         if (localSpectating) {
-            SpectatorSyncRaw sp{};
-            sp.keys = vKeys;
-            sp.x = pos.x; sp.y = pos.y; sp.z = pos.z;
-            RakNet::BitStream packet;
-            packet.Write(static_cast<uint8_t>(kPktSpectatorSync));
-            packet.Write(reinterpret_cast<const char*>(&sp), sizeof(sp));
-            client.Send(&packet, HIGH_PRIORITY, UNRELIABLE_SEQUENCED, 1);
+            // Dynamic send rate for spectator (matches Android GetOptimumOnFootSendRate)
+            if (now - lastSpecSyncTime >= std::chrono::milliseconds(sendRateMs)) {
+                SpectatorSyncRaw sp{};
+                sp.keys = vKeys;
+                sp.x = pos.x; sp.y = pos.y; sp.z = pos.z;
+                RakNet::BitStream packet;
+                packet.Write(static_cast<uint8_t>(kPktSpectatorSync));
+                packet.Write(reinterpret_cast<const char*>(&sp), sizeof(sp));
+                client.Send(&packet, HIGH_PRIORITY, UNRELIABLE_SEQUENCED, 1);
+                lastSpecSyncTime = now;
+            }
         } else if (inVeh && sampVehId > 0 && isDriver) {
+            localSpecialAction = 0;
+            // Enforce server-configured SetPlayerWorldBounds (RPC 17) while in vehicle
+            if (hasWorldBounds && spawned && !localSpectating && vehPtr) {
+                const float clampedX = std::max(worldBoundMinX, std::min(worldBoundMaxX, pos.x));
+                const float clampedY = std::max(worldBoundMinY, std::min(worldBoundMaxY, pos.y));
+                if (clampedX != pos.x || clampedY != pos.y) {
+                    const GTAVec3 clampedPos{clampedX, clampedY, pos.z};
+                    void* vPtr = vehPtr;
+                    runOnMainSync([vPtr, clampedPos] {
+                        GTAIOSMappedEngine::shared().setEntityPosition(vPtr, clampedPos, true);
+                    });
+                }
+            }
             InCarSyncRaw ic{};
             ic.vehicleId = sampVehId;
             uint16_t icKeys = vKeys;
@@ -6159,6 +6280,16 @@ struct SampIOSSession::Impl {
             ic.udAnalog = icUd;
             ic.keys = icKeys;
             ic.quatW = qw; ic.quatX = qx; ic.quatY = qy; ic.quatZ = qz;
+            if (hasLastSentInCarSync &&
+                std::fabs(ic.quatW - lastSentInCarSync.quatW) < 0.00001f &&
+                std::fabs(ic.quatX - lastSentInCarSync.quatX) < 0.00001f &&
+                std::fabs(ic.quatY - lastSentInCarSync.quatY) < 0.00001f &&
+                std::fabs(ic.quatZ - lastSentInCarSync.quatZ) < 0.00001f) {
+                ic.quatW = lastSentInCarSync.quatW;
+                ic.quatX = lastSentInCarSync.quatX;
+                ic.quatY = lastSentInCarSync.quatY;
+                ic.quatZ = lastSentInCarSync.quatZ;
+            }
             ic.x = pos.x; ic.y = pos.y; ic.z = pos.z;
             ic.moveX = vx; ic.moveY = vy; ic.moveZ = vz;
             ic.carHealth = liveVehHp;
@@ -6171,11 +6302,21 @@ struct SampIOSSession::Impl {
                 ic.trailerId = vitIc->second.trailerId;
             }
 
-            RakNet::BitStream packet;
-            packet.Write(static_cast<uint8_t>(kPktVehicleSync));
-            packet.Write(reinterpret_cast<const char*>(&ic), sizeof(ic));
-            client.Send(&packet, HIGH_PRIORITY, UNRELIABLE_SEQUENCED, 1);
+            // Change detection + 500ms heartbeat (matches Android CLocalPlayer::SendInCarFullSyncData)
+            const bool needSendIc = immediateKeySync || !hasLastSentInCarSync ||
+                (now - lastSentInCarTime >= std::chrono::milliseconds(500)) ||
+                std::memcmp(&lastSentInCarSync, &ic, sizeof(InCarSyncRaw)) != 0;
+            if (needSendIc) {
+                RakNet::BitStream packet;
+                packet.Write(static_cast<uint8_t>(kPktVehicleSync));
+                packet.Write(reinterpret_cast<const char*>(&ic), sizeof(ic));
+                client.Send(&packet, HIGH_PRIORITY, UNRELIABLE_SEQUENCED, 1);
+                lastSentInCarSync = ic;
+                hasLastSentInCarSync = true;
+                lastSentInCarTime = now;
+            }
         } else if (inVeh && sampVehId > 0 && !isDriver) {
+            localSpecialAction = 0;
             PassengerSyncRaw ps{};
             ps.vehicleId = sampVehId;
             const uint8_t seatNum = static_cast<uint8_t>(std::max(1, std::min(7, localVehSeat)));
@@ -6190,10 +6331,19 @@ struct SampIOSSession::Impl {
             ps.keys = psKeys;
             ps.x = pos.x; ps.y = pos.y; ps.z = pos.z;
 
-            RakNet::BitStream packet;
-            packet.Write(static_cast<uint8_t>(kPktPassengerSync));
-            packet.Write(reinterpret_cast<const char*>(&ps), sizeof(ps));
-            client.Send(&packet, HIGH_PRIORITY, UNRELIABLE_SEQUENCED, 1);
+            // Change detection + 500ms heartbeat (matches Android CLocalPlayer::SendPassengerFullSyncData)
+            const bool needSendPs = immediateKeySync || !hasLastSentPassengerSync ||
+                (now - lastSentPassengerTime >= std::chrono::milliseconds(500)) ||
+                std::memcmp(&lastSentPassengerSync, &ps, sizeof(PassengerSyncRaw)) != 0;
+            if (needSendPs) {
+                RakNet::BitStream packet;
+                packet.Write(static_cast<uint8_t>(kPktPassengerSync));
+                packet.Write(reinterpret_cast<const char*>(&ps), sizeof(ps));
+                client.Send(&packet, HIGH_PRIORITY, UNRELIABLE_SEQUENCED, 1);
+                lastSentPassengerSync = ps;
+                hasLastSentPassengerSync = true;
+                lastSentPassengerTime = now;
+            }
         } else {
             OnFootSyncRaw sync{};
             uint16_t ofKeys = vKeys;
@@ -6231,10 +6381,24 @@ struct SampIOSSession::Impl {
             sync.keys = ofKeys;
             sync.x = pos.x; sync.y = pos.y; sync.z = pos.z;
             sync.quatW = qw; sync.quatX = qx; sync.quatY = qy; sync.quatZ = qz;
+            if (hasLastSentOnFootSync &&
+                std::fabs(sync.quatW - lastSentOnFootSync.quatW) < 0.00001f &&
+                std::fabs(sync.quatX - lastSentOnFootSync.quatX) < 0.00001f &&
+                std::fabs(sync.quatY - lastSentOnFootSync.quatY) < 0.00001f &&
+                std::fabs(sync.quatZ - lastSentOnFootSync.quatZ) < 0.00001f) {
+                sync.quatW = lastSentOnFootSync.quatW;
+                sync.quatX = lastSentOnFootSync.quatX;
+                sync.quatY = lastSentOnFootSync.quatY;
+                sync.quatZ = lastSentOnFootSync.quatZ;
+            }
             sync.health = localHealth;
             sync.armour = localArmour;
             sync.currentWeapon = weapWithEx;
-            sync.specialAction = localSpecialAction;
+            // Combine live engine crouch/jetpack with server-assigned special action (RPC 88)
+            uint8_t outSpecialAction = localSpecialAction;
+            if (localCrouching) outSpecialAction = 1; // SPECIAL_ACTION_DUCK
+            else if (localUsingJetpack) outSpecialAction = 2; // SPECIAL_ACTION_USEJETPACK
+            sync.specialAction = outSpecialAction;
             sync.moveX = vx; sync.moveY = vy; sync.moveZ = vz;
             // Detect local vehicle surfing (standing on top of a streamed remote vehicle)
             for (const auto& vpair : remoteVehicles) {
@@ -6290,10 +6454,19 @@ struct SampIOSSession::Impl {
                 sync.animation = (0x8004u << 16) | static_cast<uint32_t>(outAnimId);
             }
 
-            RakNet::BitStream packet;
-            packet.Write(static_cast<uint8_t>(ID_PLAYER_SYNC));
-            packet.Write(reinterpret_cast<const char*>(&sync), sizeof(sync));
-            client.Send(&packet, HIGH_PRIORITY, UNRELIABLE_SEQUENCED, 1);
+            // Change detection + 500ms heartbeat (matches Android CLocalPlayer::SendOnFootFullSyncData)
+            const bool needSend = immediateKeySync || !hasLastSentOnFootSync ||
+                (now - lastSentOnFootTime >= std::chrono::milliseconds(500)) ||
+                std::memcmp(&lastSentOnFootSync, &sync, sizeof(OnFootSyncRaw)) != 0;
+            if (needSend) {
+                RakNet::BitStream packet;
+                packet.Write(static_cast<uint8_t>(ID_PLAYER_SYNC));
+                packet.Write(reinterpret_cast<const char*>(&sync), sizeof(sync));
+                client.Send(&packet, HIGH_PRIORITY, UNRELIABLE_SEQUENCED, 1);
+                lastSentOnFootSync = sync;
+                hasLastSentOnFootSync = true;
+                lastSentOnFootTime = now;
+            }
         }
 
         // Update live telemetry snapshot for UIKit HUD & Speedometer
@@ -6375,10 +6548,18 @@ struct SampIOSSession::Impl {
         }
         lastMoveTick = now;
 
-        // 3. Send ID_AIM_SYNC (203): 100ms while aiming/firing (matching PC/Android), 400ms idle
-        const auto aimInterval = (localAiming || localFiring)
-            ? std::chrono::milliseconds(100)
-            : std::chrono::milliseconds(400);
+        // 3. Send ID_AIM_SYNC (203): Dynamic rate matching Android CalculateAimSendRate
+        // Android: baseRate = NETMODE_HEADSYNC_SENDRATE (500), increases when targeting/firing
+        // NETMODE_FIRING_SENDRATE (100) + playersInRange when firing
+        // NETMODE_AIM_SENDRATE (300) + playersInRange when aiming
+        // NETMODE_HEADSYNC_SENDRATE (500) when idle
+        uint32_t aimSendRate = 500; // NETMODE_HEADSYNC_SENDRATE
+        if (localFiring) {
+            aimSendRate = 100 + static_cast<uint32_t>(playersInRange); // NETMODE_FIRING_SENDRATE + playersInRange
+        } else if (localAiming) {
+            aimSendRate = 300 + static_cast<uint32_t>(playersInRange); // NETMODE_AIM_SENDRATE + playersInRange
+        }
+        const auto aimInterval = std::chrono::milliseconds(aimSendRate);
         if (spawned && !localSpectating && now - lastAimSync >= aimInterval) {
             GTAVec3 camPos{}, camLook{};
             bool gotCam = false;
@@ -6390,27 +6571,26 @@ struct SampIOSSession::Impl {
                 const float flen = std::sqrt(fx * fx + fy * fy + fz * fz);
                 if (flen > 1e-4f) {
                     fx /= flen; fy /= flen; fz /= flen;
-                    #pragma pack(push, 1)
-                    struct AimSyncRaw {
-                        uint8_t camMode;
-                        float f1x, f1y, f1z;
-                        float posX, posY, posZ;
-                        float aimZ;
-                        uint8_t camExtZoomWeaponState;
-                        uint8_t aspectRatio;
-                    } aim{};
-                    #pragma pack(pop)
-                    aim.camMode = (localAiming || localFiring) ? 53 : 4; // 53=MODE_AIMWEAPON, 4=MODE_FOLLOWPED
-                    aim.f1x = fx; aim.f1y = fy; aim.f1z = fz;
-                    aim.posX = camPos.x; aim.posY = camPos.y; aim.posZ = camPos.z;
-                    aim.aimZ = std::asin(std::max(-1.0f, std::min(1.0f, fz)));
+                    AimSyncRaw aim{};
+                    aim.cameraMode = (localAiming || localFiring) ? 53 : 4; // 53=MODE_AIMWEAPON, 4=MODE_FOLLOWPED
+                    aim.aimX = fx; aim.aimY = fy; aim.aimZ = fz;
+                    aim.aimPosX = camPos.x; aim.aimPosY = camPos.y; aim.aimPosZ = camPos.z;
+                    aim.aimZAngle = std::asin(std::max(-1.0f, std::min(1.0f, fz)));
                     const uint8_t wepState = localFiring ? 2u : 0u; // 2=WS_MORE_BULLETS
-                    aim.camExtZoomWeaponState = static_cast<uint8_t>((wepState << 6) | 0x3Fu);
+                    aim.cameraExtZoomAndWeaponState = static_cast<uint8_t>((wepState << 6) | 0x3Fu);
                     aim.aspectRatio = 0x55;
-                    RakNet::BitStream abs;
-                    abs.Write(static_cast<uint8_t>(kPktAimSync));
-                    abs.Write(reinterpret_cast<const char*>(&aim), sizeof(aim));
-                    client.Send(&abs, HIGH_PRIORITY, UNRELIABLE_SEQUENCED, 1);
+                    const bool needSendAim = !hasLastSentAimSync ||
+                        (now - lastSentAimTime >= std::chrono::milliseconds(500)) ||
+                        std::memcmp(&lastSentAimSync, &aim, sizeof(AimSyncRaw)) != 0;
+                    if (needSendAim) {
+                        RakNet::BitStream abs;
+                        abs.Write(static_cast<uint8_t>(kPktAimSync));
+                        abs.Write(reinterpret_cast<const char*>(&aim), sizeof(aim));
+                        client.Send(&abs, HIGH_PRIORITY, UNRELIABLE_SEQUENCED, 1);
+                        lastSentAimSync = aim;
+                        hasLastSentAimSync = true;
+                        lastSentAimTime = now;
+                    }
                 }
             }
             lastAimSync = now;
@@ -6567,6 +6747,10 @@ struct SampIOSSession::Impl {
         }
 
         // 6. Outgoing unoccupied sync (ID_UNOCCUPIED_SYNC = 209) for nearby moved unoccupied vehicles
+        // Matches Android CLocalPlayer::ProcessUnoccupiedSync hybrid logic:
+        // - Priority 1: Player pushing/ramming vehicle (distance < 1.5m)
+        // - Priority 2: Closest player to vehicle (if no one pushing)
+        // - Only local player syncs if they have highest priority
         if (spawned && !localSpectating && now - lastUnoccSync >= std::chrono::milliseconds(500)) {
             int sentCount = 0;
             for (auto& kv : remoteVehicles) {
@@ -6579,21 +6763,23 @@ struct SampIOSSession::Impl {
                     if (rp.second.inVehicleId == kv.first) { occupied = true; break; }
                 }
                 if (occupied) continue;
-                const float ddx = rv.x - pos.x, ddy = rv.y - pos.y;
-                if (ddx * ddx + ddy * ddy > 45.0f * 45.0f) continue;
+                // Coarse distance pre-filter (50m) so we don't hop to the main thread for far-away vehicles
+                const float approxDx = rv.x - pos.x, approxDy = rv.y - pos.y;
+                if (approxDx * approxDx + approxDy * approxDy > 50.0f * 50.0f) continue;
 
-                void* vehPtr = rv.vehicle;
+                // Single main-thread query for live position, heading, velocity, turn speed, and health
+                void* unoccVehPtr = rv.vehicle;
                 GTAVec3 vpos{}, vvel{}, vturn{};
                 float vhead = 0.0f, vhp = rv.health;
                 bool okVeh = false;
                 runOnMainSync([&] {
                     auto& eng = GTAIOSMappedEngine::shared();
-                    okVeh = eng.getEntityPosition(vehPtr, vpos);
+                    okVeh = eng.getEntityPosition(unoccVehPtr, vpos);
                     if (okVeh) {
-                        vhead = eng.getEntityHeadingRadians(vehPtr);
-                        eng.getPhysicalMoveSpeed(vehPtr, vvel);
-                        eng.getPhysicalTurnSpeed(vehPtr, vturn);
-                        int32_t vh = eng.getVehicleHandle(vehPtr);
+                        vhead = eng.getEntityHeadingRadians(unoccVehPtr);
+                        eng.getPhysicalMoveSpeed(unoccVehPtr, vvel);
+                        eng.getPhysicalTurnSpeed(unoccVehPtr, vturn);
+                        int32_t vh = eng.getVehicleHandle(unoccVehPtr);
                         if (vh) vhp = eng.getVehicleHealthByHandle(vh);
                     }
                 });
@@ -6606,6 +6792,40 @@ struct SampIOSSession::Impl {
                                false, UNASSIGNED_NETWORK_ID, nullptr);
                     continue;
                 }
+
+                // Calculate distance from local player to vehicle
+                const float dx = vpos.x - pos.x;
+                const float dy = vpos.y - pos.y;
+                const float dz = vpos.z - pos.z;
+                const float distSq = dx * dx + dy * dy + dz * dz;
+                if (distSq > 45.0f * 45.0f) continue;
+
+                // Android hybrid logic: check if local player is pushing/ramming (< 1.5m)
+                const bool isPushing = (distSq < 1.5f * 1.5f);
+
+                // Check if any remote player is closer or pushing
+                bool hasHigherPriorityRemote = false;
+                float closestRemoteDistSq = distSq;
+                for (const auto& rp : remotePeds) {
+                    const float rdx = rp.second.x - vpos.x;
+                    const float rdy = rp.second.y - vpos.y;
+                    const float rdz = rp.second.z - vpos.z;
+                    const float rdistSq = rdx * rdx + rdy * rdy + rdz * rdz;
+
+                    if (rdistSq < 1.5f * 1.5f) {
+                        hasHigherPriorityRemote = true;
+                        break;
+                    }
+                    if (rdistSq < closestRemoteDistSq) {
+                        closestRemoteDistSq = rdistSq;
+                    }
+                }
+
+                // Only sync if local player has priority (pushing or closest when no one pushing)
+                if (hasHigherPriorityRemote) continue;
+                if (!isPushing && closestRemoteDistSq < distSq) continue;
+
+                // Check if vehicle actually moved
                 if (!rv.hasLastUnoccPos) {
                     rv.lastUnoccX = vpos.x; rv.lastUnoccY = vpos.y; rv.lastUnoccZ = vpos.z;
                     rv.hasLastUnoccPos = true;
@@ -6668,47 +6888,72 @@ struct SampIOSSession::Impl {
             hasPrevLocalVitals = false;
         }
 
-        // 8. Outgoing ID_STATS_UPDATE (205) & ID_WEAPONS_UPDATE (204) every 500ms when changed
+        // 8. Outgoing ID_STATS_UPDATE (205), ID_WEAPONS_UPDATE (204), & RPC_SetInteriorId (118) every 500ms when changed
         if (spawned && !localSpectating && now - lastWeaponsStatsSync >= std::chrono::milliseconds(500)) {
+            // Decay localDrunkLevel (~60/sec, matching SA-MP client ProcessDrunk for server FPS & alcohol systems)
+            if (localDrunkLevel > 0) {
+                const float dtSec = (lastDrunkDecayTime.time_since_epoch().count() > 0)
+                    ? std::min(2.0f, std::chrono::duration<float>(now - lastDrunkDecayTime).count())
+                    : 0.5f;
+                const int32_t decay = std::max<int32_t>(1, static_cast<int32_t>(dtSec * 60.0f));
+                localDrunkLevel = std::max<int32_t>(0, localDrunkLevel - decay);
+            }
+            lastDrunkDecayTime = now;
             lastWeaponsStatsSync = now;
-            if (!hasLastStatsSync || localMoney != lastSyncedMoney) {
+            if (!hasLastStatsSync || localMoney != lastSyncedMoney || localDrunkLevel != lastSyncedDrunkLevel) {
                 lastSyncedMoney = localMoney;
+                lastSyncedDrunkLevel = localDrunkLevel;
                 hasLastStatsSync = true;
                 RakNet::BitStream sbs;
                 sbs.Write(static_cast<uint8_t>(kPktStatsUpdate));
                 sbs.Write(static_cast<int32_t>(localMoney));
-                sbs.Write(static_cast<int32_t>(0)); // drunk level
+                sbs.Write(static_cast<int32_t>(localDrunkLevel));
                 client.Send(&sbs, HIGH_PRIORITY, UNRELIABLE, 0);
             }
-            if (!inVeh) {
-                uint8_t curW[13]{};
-                uint16_t curA[13]{};
-                bool gotSlots = false;
-                runOnMainSync([&] {
-                    gotSlots = GTAIOSMappedEngine::shared().getLocalPlayerWeaponSlots(curW, curA);
-                });
-                if (gotSlots) {
-                    bool changed = !hasLastWeaponsSync;
-                    for (int i = 0; i < 13 && !changed; ++i) {
-                        if (curW[i] != lastSyncedWeapons[i] || curA[i] != lastSyncedAmmo[i]) {
-                            changed = true;
-                        }
+            // Outgoing interior sync (RPC_SetInteriorId = 118, matches Android CLocalPlayer::UpdateRemoteInterior)
+            int curInterior = -1;
+            uint8_t curW[13]{};
+            uint16_t curA[13]{};
+            bool gotSlots = false;
+            runOnMainSync([&] {
+                auto& eng = GTAIOSMappedEngine::shared();
+                curInterior = eng.getActiveInterior();
+                if (!inVeh) {
+                    gotSlots = eng.getLocalPlayerWeaponSlots(curW, curA);
+                }
+            });
+            if (curInterior >= 0 && curInterior <= 255) {
+                const uint8_t interiorByte = static_cast<uint8_t>(curInterior);
+                if (!hasLastSyncedInterior || interiorByte != lastSyncedInterior) {
+                    lastSyncedInterior = interiorByte;
+                    hasLastSyncedInterior = true;
+                    RakNet::BitStream ibs;
+                    ibs.Write(interiorByte);
+                    client.RPC(&rpcSetInteriorId, &ibs, HIGH_PRIORITY, RELIABLE, 0,
+                               false, UNASSIGNED_NETWORK_ID, nullptr);
+                }
+            }
+            if (!inVeh && gotSlots) {
+                bool changed = !hasLastWeaponsSync;
+                for (int i = 0; i < 13 && !changed; ++i) {
+                    if (curW[i] != lastSyncedWeapons[i] || curA[i] != lastSyncedAmmo[i]) {
+                        changed = true;
                     }
-                    if (changed) {
-                        std::memcpy(lastSyncedWeapons, curW, sizeof(curW));
-                        std::memcpy(lastSyncedAmmo, curA, sizeof(curA));
-                        hasLastWeaponsSync = true;
-                        RakNet::BitStream wbs;
-                        wbs.Write(static_cast<uint8_t>(kPktWeaponsUpdate));
-                        wbs.Write(static_cast<uint16_t>(kInvalidPlayerId));
-                        wbs.Write(static_cast<uint16_t>(kInvalidPlayerId));
-                        for (uint8_t i = 0; i < 13; ++i) {
-                            wbs.Write(i);
-                            wbs.Write(lastSyncedWeapons[i]);
-                            wbs.Write(lastSyncedAmmo[i]);
-                        }
-                        client.Send(&wbs, HIGH_PRIORITY, RELIABLE, 0);
+                }
+                if (changed) {
+                    std::memcpy(lastSyncedWeapons, curW, sizeof(curW));
+                    std::memcpy(lastSyncedAmmo, curA, sizeof(curA));
+                    hasLastWeaponsSync = true;
+                    RakNet::BitStream wbs;
+                    wbs.Write(static_cast<uint8_t>(kPktWeaponsUpdate));
+                    wbs.Write(static_cast<uint16_t>(kInvalidPlayerId));
+                    wbs.Write(static_cast<uint16_t>(kInvalidPlayerId));
+                    for (uint8_t i = 0; i < 13; ++i) {
+                        wbs.Write(i);
+                        wbs.Write(lastSyncedWeapons[i]);
+                        wbs.Write(lastSyncedAmmo[i]);
                     }
+                    client.Send(&wbs, HIGH_PRIORITY, RELIABLE, 0);
                 }
             }
         }
@@ -7684,6 +7929,23 @@ bool SampIOSSession::start(const std::string& host, unsigned short port, const s
     impl_->localCurrentWeapon = 0;
     impl_->pendingLocalModel = -1;
     impl_->pendingLocalModelAttempts = 0;
+    // Reset sync tracking flags
+    impl_->hasLastSentOnFootSync = false;
+    impl_->hasLastSentInCarSync = false;
+    impl_->hasLastSentPassengerSync = false;
+    impl_->hasLastSentAimSync = false;
+    impl_->hasLastStatsSync = false;
+    impl_->hasLastWeaponsSync = false;
+    impl_->hasLastSyncedInterior = false;
+    impl_->lastSyncedInterior = 0;
+    impl_->lastSyncedDrunkLevel = 0;
+    impl_->localDrunkLevel = 0;
+    impl_->lastDrunkDecayTime = {};
+    impl_->lastSentOnFootTime = {};
+    impl_->lastSentInCarTime = {};
+    impl_->lastSentPassengerTime = {};
+    impl_->lastSentAimTime = {};
+    impl_->lastSpecSyncTime = {};
     impl_->removedBuildings.clear();
     impl_->attachedCameraObjectId = kInvalidPlayerId;
     impl_->worker = std::thread([this, host, port, nickname, password] {
