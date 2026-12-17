@@ -2318,7 +2318,7 @@ bool GTAIOSMappedEngine::installModelLimitAdjusterHooks() const {
                   reinterpret_cast<void*>(&RLHookCFileLoader_LoadObjectTypes),
                   reinterpret_cast<void**>(&gOrigCFileLoader_LoadObjectTypes));
     hooks.install("CFileLoader::LoadCollisionFileFirstTime",
-                  reinterpret_cast<void*>(&TryLoadReallifeCol),
+                  reinterpret_cast<void*>(&RLHookLoadCollisionFileFirstTime),
                   reinterpret_cast<void**>(&gOrigLoadCollisionFileFirstTime));
     hooks.install("CStreaming::InitImageList",
                   reinterpret_cast<void*>(&RLHookInitImageList),
