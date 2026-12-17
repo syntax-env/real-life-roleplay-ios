@@ -2016,6 +2016,9 @@ using CFileLoader_LoadCollisionFileFirstTimeFn = void (*)(void* data, uint32_t s
 static CFileLoader_LoadCollisionFileFirstTimeFn gOrigLoadCollisionFileFirstTime = nullptr;
 static bool s_bReallifeColLoaded = false;
 
+// Forward declaration
+static void TryLoadReallifeCol(const uintptr_t base);
+
 // Static trampoline hook for LoadCollisionFileFirstTime
 static void RLHookLoadCollisionFileFirstTime(void* data, uint32_t size, uint8_t colId) {
     if (gOrigLoadCollisionFileFirstTime) {
