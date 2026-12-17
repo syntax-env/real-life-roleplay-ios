@@ -356,6 +356,12 @@
       "rva": "0x00205F4C",
       "expected_bytes": ["0xF4", "0x4F", "0xBE", "0xA9", "0xFD", "0x7B", "0x01", "0xA9"],
       "enabled": true
+    },
+    {
+      "name": "CFileLoader::LoadCollisionFileFirstTime",
+      "rva": "0x0014662C",
+      "expected_bytes": ["0xFD", "0x7B", "0x48", "0xA9", "0xF4", "0x4F", "0x47", "0xA9"],
+      "enabled": true
     }
   ]
 }

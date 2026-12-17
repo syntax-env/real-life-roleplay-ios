@@ -2010,6 +2010,87 @@ static void RLHookInitImageList() {
 using CFileLoader_LoadObjectTypesFn = void (*)(const char* filename);
 static CFileLoader_LoadObjectTypesFn gOrigCFileLoader_LoadObjectTypes = nullptr;
 
+// CFileLoader::LoadCollisionFileFirstTime hook - matches Android hooks.cpp TryLoadReallifeCol()
+// Loads reallife.col collision data manually since COLFILE line is stripped from gta.dat on iOS.
+using CFileLoader_LoadCollisionFileFirstTimeFn = void (*)(void* data, uint32_t size, uint8_t colId);
+static CFileLoader_LoadCollisionFileFirstTimeFn gOrigLoadCollisionFileFirstTime = nullptr;
+static bool s_bReallifeColLoaded = false;
+
+// Static trampoline hook for LoadCollisionFileFirstTime
+static void RLHookLoadCollisionFileFirstTime(void* data, uint32_t size, uint8_t colId) {
+    if (gOrigLoadCollisionFileFirstTime) {
+        gOrigLoadCollisionFileFirstTime(data, size, colId);
+    }
+    // Trigger reallife.col loading after the first collision file loads
+    TryLoadReallifeCol(gLimitHookGtasaBase);
+}
+
+static void TryLoadReallifeCol(const uintptr_t base) {
+    if (s_bReallifeColLoaded || !base) return;
+
+    // Search for reallife.col in known locations
+    const char* candidates[] = { "SAMP/reallife.col", "SAMP/REALLIFE.COL", "reallife.col" };
+    char fullPath[512];
+
+    // Get game data directory from ZonaApplePathRedirect
+    NSURL* docs = [[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
+    NSURL* gamedata = [docs URLByAppendingPathComponent:@"gamedata" isDirectory:YES];
+    NSString* rootPath = [gamedata path];
+
+    for (const char* relPath : candidates) {
+        snprintf(fullPath, sizeof(fullPath), "%s/%s", [rootPath UTF8String], relPath);
+        if (access(fullPath, R_OK) == 0) {
+            FILE* f = std::fopen(fullPath, "rb");
+            if (!f) continue;
+            std::fseek(f, 0, SEEK_END);
+            const long fszLong = std::ftell(f);
+            if (fszLong < 32 || fszLong > 64 * 1024 * 1024) {
+                std::fclose(f);
+                continue;
+            }
+            const size_t fileSize = static_cast<size_t>(fszLong);
+            std::fseek(f, 0, SEEK_SET);
+
+            std::vector<uint8_t> buf(fileSize);
+            size_t nread = std::fread(buf.data(), 1, fileSize, f);
+            std::fclose(f);
+            if (nread != fileSize) continue;
+
+            // Validate COL1/COL2/COL3 chunks before calling LoadCollisionFileFirstTime
+            // (avoids unsigned underflow hang on corrupt/COL4 files and bypasses the
+            // NULL-pointer bug in CFileLoader::LoadCollisionFile(const char*, uint8)).
+            size_t pos = 0;
+            int validChunks = 0;
+            while (pos + 8 <= buf.size()) {
+                uint32_t fourcc = 0, chunkSize = 0;
+                std::memcpy(&fourcc, buf.data() + pos, 4);
+                std::memcpy(&chunkSize, buf.data() + pos + 4, 4);
+                bool okMagic = (fourcc == 0x4C4C4F43u || fourcc == 0x324C4F43u || fourcc == 0x334C4F43u); // COLL / COL2 / COL3
+                if (!okMagic || chunkSize < 24 || pos + 8 + static_cast<size_t>(chunkSize) > buf.size()) {
+                    break;
+                }
+                pos += 8 + static_cast<size_t>(chunkSize);
+                ++validChunks;
+            }
+
+            if (validChunks == 0) {
+                NSLog(@"[TryLoadReallifeCol] Skipping %s: no valid COLL/COL2/COL3 chunks", relPath);
+                continue;
+            }
+
+            s_bReallifeColLoaded = true;
+            NSLog(@"[TryLoadReallifeCol] Loading %s (%zu bytes, %d chunks)", relPath, pos, validChunks);
+
+            if (gOrigLoadCollisionFileFirstTime) {
+                gOrigLoadCollisionFileFirstTime(buf.data(), static_cast<uint32_t>(pos), 0);
+            }
+            NSLog(@"[TryLoadReallifeCol] Loaded %s OK", relPath);
+            return;
+        }
+    }
+    NSLog(@"[TryLoadReallifeCol] reallife.col not found under %@/SAMP/", rootPath);
+}
+
 static void RLHookCFileLoader_LoadObjectTypes(const char* filename) {
     // Call original first to load the IDE
     if (gOrigCFileLoader_LoadObjectTypes) {
@@ -2025,6 +2106,9 @@ static void RLHookCFileLoader_LoadObjectTypes(const char* filename) {
         // Models should be registered by the original call above.
         // If needed, additional post-processing can be added here.
         NSLog(@"[CFileLoader] LoadObjectTypes: loaded reallife.ide");
+
+        // Also load reallife.col collision data (Android parity)
+        TryLoadReallifeCol(gLimitHookGtasaBase);
     }
 }
 
@@ -2216,6 +2300,9 @@ bool GTAIOSMappedEngine::installModelLimitAdjusterHooks() const {
     hooks.install("CFileLoader::LoadObjectTypes",
                   reinterpret_cast<void*>(&RLHookCFileLoader_LoadObjectTypes),
                   reinterpret_cast<void**>(&gOrigCFileLoader_LoadObjectTypes));
+    hooks.install("CFileLoader::LoadCollisionFileFirstTime",
+                  reinterpret_cast<void*>(&TryLoadReallifeCol),
+                  reinterpret_cast<void**>(&gOrigLoadCollisionFileFirstTime));
     hooks.install("CStreaming::InitImageList",
                   reinterpret_cast<void*>(&RLHookInitImageList),
                   reinterpret_cast<void**>(&gOrigInitImageList));
