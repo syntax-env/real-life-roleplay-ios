@@ -23,6 +23,9 @@ static constexpr int kZARecentLineLen = 140;
 static char gZARecentOpens[kZARecentSlots][kZARecentLineLen];
 static volatile int gZARecentIdx = 0;
 
+// Game data directory path for C hooks (set once during activateRedirect)
+static char gZAGameDataDirectoryPath[512] = {0};
+
 static void ZARecordOpen(const char *tag, const char *rawPath, bool redirected, bool ok) {
     if (!rawPath || !*rawPath) return;
     int slot = __sync_fetch_and_add(&gZARecentIdx, 1) % kZARecentSlots;
@@ -529,6 +532,12 @@ static void ZAEnsureReallifeEntriesInGtaDat(NSURL *root) {
     NSURL *root = [self gameDataDirectory];
     ZAEnsureReallifeEntriesInGtaDat(root);
     ZAInstallNSFileManagerSwizzles();
+    // Cache game data directory path for C hooks (e.g. TryLoadReallifeCol)
+    const char *cPath = root.fileSystemRepresentation;
+    if (cPath) {
+        std::strncpy(gZAGameDataDirectoryPath, cPath, sizeof(gZAGameDataDirectoryPath) - 1);
+        gZAGameDataDirectoryPath[sizeof(gZAGameDataDirectoryPath) - 1] = '\0';
+    }
     __sync_synchronize();
     gZARedirectReady = 1;
 }
@@ -606,3 +615,13 @@ static void ZAEnsureReallifeEntriesInGtaDat(NSURL *root) {
 }
 
 @end
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+const char *ZAGetGameDataDirectoryPath(void) {
+    return gZAGameDataDirectoryPath;
+}
+#ifdef __cplusplus
+}
+#endif

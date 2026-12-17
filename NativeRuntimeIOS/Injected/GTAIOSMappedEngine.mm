@@ -16,6 +16,7 @@
 #include "WeaponSkinIOS.h"
 #include "RealLifeEffectsIOS.h"
 #import "ZonaApplePathRedirect.h"
+extern "C" const char *ZAGetGameDataDirectoryPath(void);
 
 namespace zonaapple {
 namespace {
@@ -2031,80 +2032,60 @@ static void RLHookLoadCollisionFileFirstTime(void* data, uint32_t size, uint8_t 
 static void TryLoadReallifeCol(const uintptr_t base) {
     if (s_bReallifeColLoaded || !base) return;
 
-    // Use C API to find reallife.col - search known paths
-    // Use the game data directory that ZonaApplePathRedirect sets up
-    // But use C string ops, not ObjC (avoids runtime crashes before main thread init)
+    // Use cached game data directory path from ZonaApplePathRedirect
+    const char* gamedataPath = ZAGetGameDataDirectoryPath();
+    if (!gamedataPath || gamedataPath[0] == '\0') {
+        return;
+    }
+
     const char* candidates[] = { "reallife.col", "SAMP/reallife.col", "SAMP/REALLIFE.COL" };
     char fullPath[512];
 
-    // Get game data directory path - use the cached redirect path if available,
-    // otherwise search common locations
-    // Since we can't safely call ObjC from hooks, search relative to expected locations
-    // The gamedata directory is at: <documents>/gamedata/
-    // We'll search multiple locations
-
     for (const char* relPath : candidates) {
-        // Try multiple base paths where gamedata might be
-        const char* basePaths[] = {
-            // iOS standard: /private/var/mobile/Containers/Bundle/Application/<UUID>/<App>.app/../Documents/gamedata/
-            // Or via ZonaApple redirect: Documents/gamedata/
-            "",
-            "Documents/gamedata/",
-            "var/mobile/Containers/Bundle/Application/",
-            "/private/var/mobile/Containers/Bundle/Application/"
-        };
+        snprintf(fullPath, sizeof(fullPath), "%s/%s", gamedataPath, relPath);
 
-        for (const char* basePath : basePaths) {
-            if (basePath && basePath[0] == '\0') {
-                // Try relative - the file might be at Documents/gamedata/reallife.col
-                snprintf(fullPath, sizeof(fullPath), "Documents/gamedata/%s", relPath);
-            } else {
-                snprintf(fullPath, sizeof(fullPath), "%sDocuments/gamedata/%s", basePath, relPath);
-            }
-
-            FILE* f = std::fopen(fullPath, "rb");
-            if (!f) continue;
-            std::fseek(f, 0, SEEK_END);
-            const long fszLong = std::ftell(f);
-            if (fszLong < 32 || fszLong > 64 * 1024 * 1024) {
-                std::fclose(f);
-                continue;
-            }
-            const size_t fileSize = static_cast<size_t>(fszLong);
-            std::fseek(f, 0, SEEK_SET);
-
-            std::vector<uint8_t> buf(fileSize);
-            size_t nread = std::fread(buf.data(), 1, fileSize, f);
+        FILE* f = std::fopen(fullPath, "rb");
+        if (!f) continue;
+        std::fseek(f, 0, SEEK_END);
+        const long fszLong = std::ftell(f);
+        if (fszLong < 32 || fszLong > 64 * 1024 * 1024) {
             std::fclose(f);
-            if (nread != fileSize) continue;
-
-            // Validate COL1/COL2/COL3 chunks
-            size_t pos = 0;
-            int validChunks = 0;
-            while (pos + 8 <= buf.size()) {
-                uint32_t fourcc = 0, chunkSize = 0;
-                std::memcpy(&fourcc, buf.data() + pos, 4);
-                std::memcpy(&chunkSize, buf.data() + pos + 4, 4);
-                bool okMagic = (fourcc == 0x4C4C4F43u || fourcc == 0x324C4F43u || fourcc == 0x334C4F43u); // COLL / COL2 / COL3
-                if (!okMagic || chunkSize < 24 || pos + 8 + static_cast<size_t>(chunkSize) > buf.size()) {
-                    break;
-                }
-                pos += 8 + static_cast<size_t>(chunkSize);
-                ++validChunks;
-            }
-
-            if (validChunks == 0) {
-                continue;
-            }
-
-            s_bReallifeColLoaded = true;
-
-            if (gOrigLoadCollisionFileFirstTime) {
-                gOrigLoadCollisionFileFirstTime(buf.data(), static_cast<uint32_t>(pos), 0);
-            }
-            // Found and loaded reallife.col
-            return;
+            continue;
         }
+        const size_t fileSize = static_cast<size_t>(fszLong);
+        std::fseek(f, 0, SEEK_SET);
+
+        std::vector<uint8_t> buf(fileSize);
+        size_t nread = std::fread(buf.data(), 1, fileSize, f);
+        std::fclose(f);
+        if (nread != fileSize) continue;
+
+        // Validate COL1/COL2/COL3 chunks
+        size_t pos = 0;
+        int validChunks = 0;
+        while (pos + 8 <= buf.size()) {
+            uint32_t fourcc = 0, chunkSize = 0;
+            std::memcpy(&fourcc, buf.data() + pos, 4);
+            std::memcpy(&chunkSize, buf.data() + pos + 4, 4);
+            bool okMagic = (fourcc == 0x4C4C4F43u || fourcc == 0x324C4F43u || fourcc == 0x334C4F43u); // COLL / COL2 / COL3
+            if (!okMagic || chunkSize < 24 || pos + 8 + static_cast<size_t>(chunkSize) > buf.size()) {
+                break;
+            }
+            pos += 8 + static_cast<size_t>(chunkSize);
+            ++validChunks;
+        }
+
+        if (validChunks == 0) {
+            continue;
+        }
+
+        s_bReallifeColLoaded = true;
+
+        if (gOrigLoadCollisionFileFirstTime) {
+            gOrigLoadCollisionFileFirstTime(buf.data(), static_cast<uint32_t>(pos), 0);
+        }
+        // Found and loaded reallife.col
+        return;
     }
 }
 

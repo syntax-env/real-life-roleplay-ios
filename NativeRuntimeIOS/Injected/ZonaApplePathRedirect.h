@@ -8,6 +8,8 @@ extern "C" {
 #endif
 // Async-signal-safe summary of the most recent game file opens/misses for crash diagnostics.
 void ZACopyRecentFileLog(char *buf, size_t size);
+// Game data directory path (Documents/gamedata/) for C hooks that can't call ObjC.
+const char *ZAGetGameDataDirectoryPath(void);
 #ifdef __cplusplus
 }
 #endif
