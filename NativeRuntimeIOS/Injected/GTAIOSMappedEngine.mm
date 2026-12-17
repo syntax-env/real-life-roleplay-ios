@@ -2005,6 +2005,29 @@ static void RLHookInitImageList() {
     }
 }
 
+// CFileLoader::LoadObjectTypes hook - matches Android hooks.cpp CFileLoader__LoadObjectTypes_hook
+// Intercepts IDE file loading to ensure reallife.ide models are properly registered.
+using CFileLoader_LoadObjectTypesFn = void (*)(const char* filename);
+static CFileLoader_LoadObjectTypesFn gOrigCFileLoader_LoadObjectTypes = nullptr;
+
+static void RLHookCFileLoader_LoadObjectTypes(const char* filename) {
+    // Call original first to load the IDE
+    if (gOrigCFileLoader_LoadObjectTypes) {
+        gOrigCFileLoader_LoadObjectTypes(filename);
+    }
+
+    // Android parity: after loading reallife.ide, ensure custom models are registered
+    // The IDE is injected into gta.dat by ZonaApplePathRedirect, so this hook fires when
+    // CFileLoader::LoadLevel parses "IDE SAMP\\REALLIFE.IDE"
+    if (filename && strcasestr(filename, "reallife.ide")) {
+        // On Android, TryLoadReallifeIde() calls CFileLoader__LoadObjectTypes again
+        // and TryLoadReallifeCol(). On iOS, the IDE is already loaded via gta.dat.
+        // Models should be registered by the original call above.
+        // If needed, additional post-processing can be added here.
+        NSLog(@"[CFileLoader] LoadObjectTypes: loaded reallife.ide");
+    }
+}
+
 using PedRenderFn = void (*)(void*);
 static PedRenderFn gOrigPedRender = nullptr;
 
@@ -2190,6 +2213,9 @@ bool GTAIOSMappedEngine::installModelLimitAdjusterHooks() const {
     hooks.install("TextureDatabaseRuntime::Load",
                   reinterpret_cast<void*>(&RLHookTexDbLoad),
                   reinterpret_cast<void**>(&gOrigTexDbLoad));
+    hooks.install("CFileLoader::LoadObjectTypes",
+                  reinterpret_cast<void*>(&RLHookCFileLoader_LoadObjectTypes),
+                  reinterpret_cast<void**>(&gOrigCFileLoader_LoadObjectTypes));
     hooks.install("CStreaming::InitImageList",
                   reinterpret_cast<void*>(&RLHookInitImageList),
                   reinterpret_cast<void**>(&gOrigInitImageList));
